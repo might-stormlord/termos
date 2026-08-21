@@ -58,6 +58,12 @@ viennent du §4 de `docs/REPRISE.md` et du §2 de la spec.
   un commentaire accentué de `proto.cpp` a perdu ses accents en déménageant dans
   `framing.cpp`. **En transcrivant un bloc de code de ce plan, restaurer les accents.**
   « Verbatim » porte sur le code, jamais sur l'orthographe des commentaires.
+- ⚠️ **LES NOMS DE FONCTION SONT EN ANGLAIS, Y COMPRIS LES AIDES LOCALES DES TESTS.**
+  Mesuré sur le code antérieur à ce jalon : **aucune** fonction n'y porte de nom français.
+  Les **variables locales**, elles, en portent (16 occurrences : `vu`, `taille`, `fin`,
+  `vide`, `signaux`…), donc celles-là suivent l'usage établi et se laissent tranquilles.
+  La première rédaction de ce plan introduisait neuf fonctions à nom français ; elles ont
+  été renommées.
 - **Commentaires en français ACCENTUÉ**, identifiants en **anglais** : `PascalCase` types,
   `snake_case` méthodes, `snake_case_` membres, `kPascalCase` constantes, `enum class`
   systématique, API de test suffixées **`_for_tests`** (c'est ce qui rend `balayage.py`
@@ -2643,7 +2649,7 @@ struct FauxMoteur {
 };
 
 template <class T>
-int compte(const std::vector<web::ToEngine>& v) {
+int count_of(const std::vector<web::ToEngine>& v) {
   int n = 0;
   for (const auto& m : v) {
     if (std::get_if<T>(&m) != nullptr) ++n;
@@ -2651,7 +2657,7 @@ int compte(const std::vector<web::ToEngine>& v) {
   return n;
 }
 
-web::Grid grille_disant(uint16_t cols, uint16_t rows, uint16_t y, std::string_view texte) {
+web::Grid grid_saying(uint16_t cols, uint16_t rows, uint16_t y, std::string_view row_text) {
   web::Grid g;
   g.tab = 0;
   g.seq = 1;
@@ -2659,7 +2665,7 @@ web::Grid grille_disant(uint16_t cols, uint16_t rows, uint16_t y, std::string_vi
   g.rows = rows;
   web::WireRow r;
   r.y = y;
-  for (char c : texte) {
+  for (char c : row_text) {
     r.runs.push_back(web::WireRun{static_cast<char32_t>(c), Color::def(), Color::def(), 0, 1});
   }
   g.rows_data.push_back(std::move(r));
@@ -2676,13 +2682,13 @@ TEST(browser_opens_a_tab_and_announces_its_viewport_on_attach) {
   app.on_resize(Size{100, 36});
 
   const auto vus = m.recu();
-  CHECK_EQ(compte<web::Open>(vus), 1);
-  CHECK(compte<web::Viewport>(vus) >= 1);
+  CHECK_EQ(count_of<web::Open>(vus), 1);
+  CHECK(count_of<web::Viewport>(vus) >= 1);
   CHECK_EQ(host.title, std::string("Navigateur"));
 
   // LE VIEWPORT ANNONCE EST CELUI DE LA ZONE DE CONTENU, PAS DE LA FENETRE.
   // Le chrome appartient a l'App (§6.5) : une page qui croirait disposer des
-  // 36 rangees peindrait sous la ligne d'etat, et le decalage ne se
+  // 36 rangees peindrait sous la full_row d'etat, et le decalage ne se
   // rattraperait jamais.
   for (const auto& msg : vus) {
     if (const auto* v = std::get_if<web::Viewport>(&msg)) {
@@ -2706,7 +2712,7 @@ TEST(browser_forwards_a_keystroke_to_the_engine) {
   app.on_key(k);
 
   const auto vus = m.recu();
-  REQUIRE_EQ(compte<web::KeyIn>(vus), 1);
+  REQUIRE_EQ(count_of<web::KeyIn>(vus), 1);
 }
 
 TEST(browser_input_sequence_numbers_strictly_increase) {
@@ -2749,7 +2755,7 @@ TEST(browser_paints_the_grid_it_received) {
   app.on_resize(Size{40, 10});
   (void)m.recu();
 
-  m.envoyer(web::FromEngine{grille_disant(40, 8, 0, "bonjour le monde")});
+  m.envoyer(web::FromEngine{grid_saying(40, 8, 0, "bonjour le monde")});
   CHECK_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
 
   Surface s(40, 10);
@@ -2821,7 +2827,7 @@ TEST(browser_stops_asking_for_wakeups_even_when_the_credit_cannot_be_sent) {
   app.on_resize(Size{40, 10});
   (void)m.recu();
 
-  web::Grid g = grille_disant(40, 8, 0, "salut");
+  web::Grid g = grid_saying(40, 8, 0, "salut");
   g.seq = 3;
   m.envoyer(web::FromEngine{g});
   (void)app.on_io(1, EPOLLIN);
@@ -2865,7 +2871,7 @@ namespace sshos::web {
 // rien de ce qui s'y trouve n'est atteignable par la suite de tests. DEUX
 // defauts de redemarrage se sont deja caches exactement la (le budget
 // d'attente d'une seconde, puis le compteur de redemarrages). Tout ce qui
-// decide quelque chose doit vivre ailleurs. main.cpp n'a donc qu'une ligne :
+// decide quelque chose doit vivre ailleurs. main.cpp n'a donc qu'une full_row :
 // l'appel.
 //
 // `sock_fd` est le descripteur 3, pose par spawn_engine(). Rend le code de
@@ -2879,7 +2885,7 @@ std::string web_journal_path();
 
 // L'ETAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
 // chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
-// viewport, l'URL et les frappes traversent le tuyau dans les deux sens.
+// viewport, l'URL et les frappes traversent le tuyau dans les two_labels sens.
 struct TabState {
   uint16_t cols = 0;
   uint16_t rows = 0;
@@ -2963,15 +2969,15 @@ class RowBuilder {
   WireRow row_;
 };
 
-// Ecrit `texte` (ASCII) a partir de la colonne 0, puis complete la rangee
+// Ecrit `row_text` (ASCII) a partir de la colonne 0, puis complete la rangee
 // avec des espaces jusqu'a `cols`. LA RANGEE EST TOUJOURS PLEINE : une
 // grille complete est ce que le §6.3 transporte, et une rangee courte
 // laisserait a l'App le soin de deviner ce qu'il y a derriere.
-WireRow ligne(uint16_t y, uint16_t cols, std::string_view texte, Color fg, Color bg,
+WireRow full_row(uint16_t y, uint16_t cols, std::string_view row_text, Color fg, Color bg,
               uint16_t attrs) {
   RowBuilder b(y);
   uint16_t x = 0;
-  for (char c : texte) {
+  for (char c : row_text) {
     if (x >= cols) break;
     b.push(static_cast<char32_t>(static_cast<unsigned char>(c)), fg, bg, attrs);
     ++x;
@@ -2980,7 +2986,7 @@ WireRow ligne(uint16_t y, uint16_t cols, std::string_view texte, Color fg, Color
   return b.take();
 }
 
-std::string nombre(unsigned v) {
+std::string to_decimal(unsigned v) {
   if (v == 0) return "0";
   std::string out;
   while (v > 0) {
@@ -3001,18 +3007,18 @@ Grid compose(TabId tab, TabState& st) {
   // Une bande inversee en tete : elle prouve a l'oeil nu que ce qu'on voit
   // est peint par LE MOTEUR, pas par l'App.
   g.rows_data.push_back(
-      ligne(0, st.cols, " moteur termos --web-renderer ", Color::def(), Color::def(),
+      full_row(0, st.cols, " moteur termos --web-renderer ", Color::def(), Color::def(),
             attr::Reverse));
   if (st.rows > 1) {
-    g.rows_data.push_back(ligne(1, st.cols, st.url, Color::def(), Color::def(), 0));
+    g.rows_data.push_back(full_row(1, st.cols, st.url, Color::def(), Color::def(), 0));
   }
   if (st.rows > 3) {
-    g.rows_data.push_back(ligne(3, st.cols, "frappes : " + st.echo, Color::def(),
+    g.rows_data.push_back(full_row(3, st.cols, "frappes : " + st.echo, Color::def(),
                                 Color::def(), 0));
   }
   if (st.rows > 5) {
-    const std::string taille = nombre(st.cols) + " x " + nombre(st.rows);
-    g.rows_data.push_back(ligne(5, st.cols, "viewport : " + taille, Color::def(),
+    const std::string taille = to_decimal(st.cols) + " x " + to_decimal(st.rows);
+    g.rows_data.push_back(full_row(5, st.cols, "viewport : " + taille, Color::def(),
                                 Color::def(), attr::Dim));
   }
   return g;
@@ -3064,10 +3070,10 @@ std::string RendererCore::feed(std::string_view bytes) {
                    [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
                    // Le credit arrive a la tache 4. Le recevoir sans rien en
                    // faire est correct AUJOURD'HUI -- le bouchon ne compose
-                   // que sur evenement -- et ce sera le changement d'une ligne
+                   // que sur evenement -- et ce sera le changement d'une full_row
                    // demain. C'est le motif du §14.1 : on ecrit l'aiguillage
                    // d'abord, l'implementation ensuite, et ce changement d'une
-                   // ligne EST la preuve de l'appelant.
+                   // full_row EST la preuve de l'appelant.
                    [&](const Credit&) {},
                    [&](const Stop&) {},
                },
@@ -3088,7 +3094,7 @@ std::string RendererCore::feed(std::string_view bytes) {
 
 // LA BOUCLE, ET ELLE NE DECIDE DE RIEN. C'est le seul code de ce fichier
 // qu'aucun test unitaire ne peut atteindre : il ne doit donc contenir aucune
-// regle, aucun seuil, aucun compte. Tout cela vit dans RendererCore.
+// regle, aucun seuil, aucun count_of. Tout cela vit dans RendererCore.
 int run_renderer(int sock_fd) {
   RendererCore core;
   char buf[64 * 1024];
@@ -3129,7 +3135,7 @@ namespace sshos {
 // grille de cellules, et elle possede le chrome.
 //
 // LE CHROME LUI APPARTIENT, ET C'EST LA DECISION QUI COMPTE (§6.5) : barre
-// d'URL, ligne d'etat, bande d'erreur doivent rester vivantes et CLIQUABLES
+// d'URL, full_row d'etat, bande d'erreur doivent rester vivantes et CLIQUABLES
 // quand le moteur est mort ou bloque. Un bouton « Recharger » dessine par le
 // processus qu'il doit relancer ne sert a rien. Le fil ne transporte que la
 // zone de contenu, et une page ne peut donc STRUCTURELLEMENT pas peindre
@@ -3304,7 +3310,7 @@ void WebApp::rearm(bool want_write) {
 }
 
 Rect WebApp::content_rect(Size s) const {
-  // Rangee 0 : la barre d'URL. Derniere rangee : la ligne d'etat. Une rangee
+  // Rangee 0 : la barre d'URL. Derniere rangee : la full_row d'etat. Une rangee
   // de plus pour la bande quand le moteur est mort (tache 5).
   const int haut = 1;
   const int bas = error_.empty() ? 1 : 2;
@@ -3398,7 +3404,7 @@ void WebApp::on_child_exit(int) {
 
 int WebApp::refresh_ms() const {
   // -1 AU REPOS, et c'est un critere de fin du jalon. Le seul reveil que ce
-  // navigateur demande est celui qui lui sert a rendre son credit (tache 4).
+  // navigateur request_bytes est celui qui lui sert a rendre son credit (tache 4).
   return -1;
 }
 
@@ -3469,7 +3475,7 @@ using namespace sshos::web;
 namespace {
 
 // Rejoue la sortie du moteur en messages, comme le ferait le demon.
-std::vector<FromEngine> relire(const std::string& octets) {
+std::vector<FromEngine> decode_back(const std::string& octets) {
   FromEngineDecoder d;
   d.feed(octets);
   std::vector<FromEngine> out;
@@ -3477,15 +3483,15 @@ std::vector<FromEngine> relire(const std::string& octets) {
   return out;
 }
 
-const Grid* premiere_grille(const std::vector<FromEngine>& v) {
+const Grid* first_grid(const std::vector<FromEngine>& v) {
   for (const auto& m : v) {
     if (const Grid* g = std::get_if<Grid>(&m)) return g;
   }
   return nullptr;
 }
 
-// Le texte d'une rangee de la grille, plages developpees.
-std::string texte(const Grid& g, uint16_t y) {
+// Le row_text d'une rangee de la grille, plages developpees.
+std::string row_text(const Grid& g, uint16_t y) {
   std::string out;
   for (const WireRow& row : g.rows_data) {
     if (row.y != y) continue;
@@ -3498,7 +3504,7 @@ std::string texte(const Grid& g, uint16_t y) {
   return out;
 }
 
-std::string demande(std::initializer_list<ToEngine> msgs) {
+std::string request_bytes(std::initializer_list<ToEngine> msgs) {
   std::string fil;
   for (const ToEngine& m : msgs) fil += encode(m);
   return fil;
@@ -3510,34 +3516,34 @@ TEST(web_renderer_says_nothing_until_it_has_a_viewport) {
   // UNE GRILLE DE ZERO PAR ZERO N'EST PAS UNE GRILLE. Emettre avant de savoir
   // la taille ferait peindre a l'App une page qui n'a jamais existe.
   RendererCore core;
-  const std::string sortie = core.feed(demande({ToEngine{Open{0}}}));
-  CHECK(relire(sortie).empty());
+  const std::string sortie = core.feed(request_bytes({ToEngine{Open{0}}}));
+  CHECK(decode_back(sortie).empty());
   CHECK(!core.failed());
 }
 
 TEST(web_renderer_paints_the_url_it_was_given) {
   RendererCore core;
-  const std::string sortie = core.feed(demande({
+  const std::string sortie = core.feed(request_bytes({
       ToEngine{Open{0}},
       ToEngine{Viewport{0, 60, 20}},
       ToEngine{Navigate{0, "file:///etc/os-release"}},
   }));
-  const auto msgs = relire(sortie);
-  const Grid* g = premiere_grille(msgs);
+  const auto msgs = decode_back(sortie);
+  const Grid* g = first_grid(msgs);
   REQUIRE(g != nullptr);
-  CHECK(texte(*g, 1).find("file:///etc/os-release") != std::string::npos);
+  CHECK(row_text(*g, 1).find("file:///etc/os-release") != std::string::npos);
 }
 
 TEST(web_renderer_echoes_the_keystrokes_it_receives) {
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
-  const std::string sortie = core.feed(demande({
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const std::string sortie = core.feed(request_bytes({
       ToEngine{KeyIn{0, 1, 2, U'o', 0}},
       ToEngine{KeyIn{0, 2, 2, U'k', 0}},
   }));
-  const Grid* g = premiere_grille(relire(sortie));
+  const Grid* g = first_grid(decode_back(sortie));
   REQUIRE(g != nullptr);
-  CHECK(texte(*g, 3).find("frappes : ok") != std::string::npos);
+  CHECK(row_text(*g, 3).find("frappes : ok") != std::string::npos);
 }
 
 TEST(web_renderer_echoes_the_input_sequence_back_in_its_status) {
@@ -3546,10 +3552,10 @@ TEST(web_renderer_echoes_the_input_sequence_back_in_its_status) {
   // bande d'attente de la tache 11 n'a aucun moyen de se declencher, et une
   // absence de trame pendant dix secondes serait indiscernable d'un blocage.
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
-  const std::string sortie = core.feed(demande({ToEngine{KeyIn{0, 77, 2, U'a', 0}}}));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 77, 2, U'a', 0}}}));
   bool vu = false;
-  for (const auto& m : relire(sortie)) {
+  for (const auto& m : decode_back(sortie)) {
     if (const Status* st = std::get_if<Status>(&m)) {
       CHECK_EQ(st->in_seq, 77u);
       vu = true;
@@ -3563,12 +3569,12 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
   // numero rendraient l'acquittement ambigu, et le moteur pourrait rester
   // bloque sur un credit deja consomme.
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
   uint32_t precedent = 0;
   for (int i = 0; i < 5; ++i) {
     const std::string sortie =
-        core.feed(demande({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'x', 0}}}));
-    const Grid* g = premiere_grille(relire(sortie));
+        core.feed(request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'x', 0}}}));
+    const Grid* g = first_grid(decode_back(sortie));
     REQUIRE(g != nullptr);
     CHECK(g->seq > precedent);
     precedent = g->seq;
@@ -3578,12 +3584,12 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
 TEST(web_renderer_emits_full_rows_so_the_app_never_guesses) {
   // UNE GRILLE COMPLETE, pas une rangee courte. Le §6.3 transporte une grille
   // pleine precisement pour qu'aucun etat ne soit a garder synchronise des
-  // deux cotes d'une frontiere faillible.
+  // two_labels cotes d'une frontiere faillible.
   RendererCore core;
-  const std::string sortie = core.feed(demande({
+  const std::string sortie = core.feed(request_bytes({
       ToEngine{Open{0}}, ToEngine{Viewport{0, 37, 12}}, ToEngine{Navigate{0, "x"}},
   }));
-  const Grid* g = premiere_grille(relire(sortie));
+  const Grid* g = first_grid(decode_back(sortie));
   REQUIRE(g != nullptr);
   REQUIRE(!g->rows_data.empty());
   for (const WireRow& row : g->rows_data) {
@@ -3607,9 +3613,9 @@ TEST(web_renderer_fails_on_a_message_it_does_not_know) {
 
 TEST(web_renderer_forgets_a_closed_tab) {
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
   REQUIRE_EQ(core.tabs_for_tests().size(), static_cast<size_t>(1));
-  (void)core.feed(demande({ToEngine{Close{0}}}));
+  (void)core.feed(request_bytes({ToEngine{Close{0}}}));
   CHECK(core.tabs_for_tests().empty());
 }
 ```
@@ -3803,22 +3809,22 @@ TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
   // moteur qui repeint plus vite que le lien SSH n'absorbe fait deborder
   // l'OutQueue du CLIENT -- 1 Mo -- et un debordement Dirty ferme la session.
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
 
-  const std::string a = core.feed(demande({ToEngine{Navigate{0, "un"}}}));
-  const Grid* g1 = premiere_grille(relire(a));
+  const std::string a = core.feed(request_bytes({ToEngine{Navigate{0, "un"}}}));
+  const Grid* g1 = first_grid(decode_back(a));
   REQUIRE(g1 != nullptr);
   const uint32_t seq1 = g1->seq;
 
-  const std::string b = core.feed(demande({ToEngine{Navigate{0, "deux"}}}));
-  CHECK(premiere_grille(relire(b)) == nullptr);   // pas de credit : rien ne sort
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, "two_labels"}}}));
+  CHECK(first_grid(decode_back(b)) == nullptr);   // pas de credit : rien ne sort
 
-  const std::string c = core.feed(demande({ToEngine{Credit{0, seq1}}}));
-  const Grid* g2 = premiere_grille(relire(c));
+  const std::string c = core.feed(request_bytes({ToEngine{Credit{0, seq1}}}));
+  const Grid* g2 = first_grid(decode_back(c));
   REQUIRE(g2 != nullptr);
-  // SUPERSEDEE, JAMAIS PERDUE : c'est « deux » qui arrive, pas « un » a
-  // nouveau, et surtout pas les deux a la suite.
-  CHECK(texte(*g2, 1).find("deux") != std::string::npos);
+  // SUPERSEDEE, JAMAIS PERDUE : c'est « two_labels » qui arrive, pas « un » a
+  // nouveau, et surtout pas les two_labels a la suite.
+  CHECK(row_text(*g2, 1).find("two_labels") != std::string::npos);
 }
 
 TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
@@ -3828,20 +3834,20 @@ TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
   // sur l'etat d'il y a une heure. Il compose donc quand meme, et n'emet que
   // la derniere.
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
-  const Grid* g1 = premiere_grille(relire(core.feed(demande({ToEngine{Navigate{0, "a"}}}))));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  const Grid* g1 = first_grid(decode_back(core.feed(request_bytes({ToEngine{Navigate{0, "a"}}}))));
   REQUIRE(g1 != nullptr);
   const uint32_t seq1 = g1->seq;
 
   for (int i = 0; i < 50; ++i) {
-    const std::string rien = core.feed(demande({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'z', 0}}}));
-    REQUIRE(premiere_grille(relire(rien)) == nullptr);
+    const std::string rien = core.feed(request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'z', 0}}}));
+    REQUIRE(first_grid(decode_back(rien)) == nullptr);
   }
 
-  const Grid* g2 = premiere_grille(relire(core.feed(demande({ToEngine{Credit{0, seq1}}}))));
+  const Grid* g2 = first_grid(decode_back(core.feed(request_bytes({ToEngine{Credit{0, seq1}}}))));
   REQUIRE(g2 != nullptr);
   // Cinquante frappes, UNE seule grille, et elle porte les cinquante.
-  CHECK(texte(*g2, 3).find("zzz") != std::string::npos);
+  CHECK(row_text(*g2, 3).find("zzz") != std::string::npos);
 }
 
 TEST(web_renderer_ignores_a_credit_for_a_sequence_it_never_sent) {
@@ -3849,12 +3855,12 @@ TEST(web_renderer_ignores_a_credit_for_a_sequence_it_never_sent) {
   // d'acquittement -- redonnerait au moteur le droit d'emettre en boucle,
   // c'est-a-dire exactement ce que ce mecanisme existe pour empecher.
   RendererCore core;
-  (void)core.feed(demande({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
-  const Grid* g1 = premiere_grille(relire(core.feed(demande({ToEngine{Navigate{0, "a"}}}))));
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  const Grid* g1 = first_grid(decode_back(core.feed(request_bytes({ToEngine{Navigate{0, "a"}}}))));
   REQUIRE(g1 != nullptr);
-  (void)core.feed(demande({ToEngine{Navigate{0, "b"}}}));
-  const std::string rien = core.feed(demande({ToEngine{Credit{0, g1->seq + 999}}}));
-  CHECK(premiere_grille(relire(rien)) == nullptr);
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "b"}}}));
+  const std::string rien = core.feed(request_bytes({ToEngine{Credit{0, g1->seq + 999}}}));
+  CHECK(first_grid(decode_back(rien)) == nullptr);
 }
 ```
 
@@ -3944,22 +3950,22 @@ TEST(browser_credits_only_after_the_frame_has_been_composed) {
   app.on_resize(Size{40, 10});
   (void)m.recu();
 
-  web::Grid g = grille_disant(40, 8, 0, "salut");
+  web::Grid g = grid_saying(40, 8, 0, "salut");
   g.seq = 5;
   m.envoyer(web::FromEngine{g});
   (void)app.on_io(1, EPOLLIN);
-  CHECK_EQ(compte<web::Credit>(m.recu()), 0);   // recue, pas encore peinte
+  CHECK_EQ(count_of<web::Credit>(m.recu()), 0);   // recue, pas encore peinte
 
   Surface s(40, 10);
   app.render(s.root());
   // render() N'ECRIT RIEN. Le §6.4 le pose comme une regle, et c'est la meme
   // qui garde le demon vivant : render() ne touche ni au disque ni au reseau.
-  CHECK_EQ(compte<web::Credit>(m.recu()), 0);
+  CHECK_EQ(count_of<web::Credit>(m.recu()), 0);
   CHECK_EQ(app.refresh_ms(), 1);                // un acquittement est du
 
   app.on_refresh();
   const auto vus = m.recu();
-  REQUIRE_EQ(compte<web::Credit>(vus), 1);
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
   for (const auto& msg : vus) {
     if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 5u);
   }
@@ -3977,13 +3983,13 @@ TEST(browser_does_not_credit_a_frame_it_never_painted) {
   app.on_resize(Size{40, 10});
   (void)m.recu();
 
-  web::Grid g = grille_disant(40, 8, 0, "salut");
+  web::Grid g = grid_saying(40, 8, 0, "salut");
   g.seq = 9;
   m.envoyer(web::FromEngine{g});
   (void)app.on_io(1, EPOLLIN);
 
   app.on_refresh();   // reveil sans peinture prealable
-  CHECK_EQ(compte<web::Credit>(m.recu()), 0);
+  CHECK_EQ(count_of<web::Credit>(m.recu()), 0);
   CHECK_EQ(app.refresh_ms(), -1);
 }
 
@@ -3999,9 +4005,9 @@ TEST(browser_credits_the_newest_frame_when_several_arrived_before_a_paint) {
   app.on_resize(Size{40, 10});
   (void)m.recu();
 
-  web::Grid a = grille_disant(40, 8, 0, "un");
+  web::Grid a = grid_saying(40, 8, 0, "un");
   a.seq = 1;
-  web::Grid b = grille_disant(40, 8, 0, "deux");
+  web::Grid b = grid_saying(40, 8, 0, "two_labels");
   b.seq = 2;
   m.envoyer(web::FromEngine{a});
   m.envoyer(web::FromEngine{b});
@@ -4012,7 +4018,7 @@ TEST(browser_credits_the_newest_frame_when_several_arrived_before_a_paint) {
   app.on_refresh();
 
   const auto vus = m.recu();
-  REQUIRE_EQ(compte<web::Credit>(vus), 1);
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
   for (const auto& msg : vus) {
     if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 2u);
   }
@@ -4045,7 +4051,7 @@ void WebApp::render(View v) {
 
 int WebApp::refresh_ms() const {
   // -1 AU REPOS, et c'est un critere de fin du jalon (§14.5, critere 6). Le
-  // seul reveil que ce navigateur demande est celui qui lui sert a rendre le
+  // seul reveil que ce navigateur request_bytes est celui qui lui sert a rendre le
   // credit de la trame qu'il vient de peindre.
   return ack_due_ != 0 ? kCreditWakeMs : -1;
 }
@@ -4060,7 +4066,7 @@ void WebApp::on_refresh() {
   // trait le defaut de boucle active mesure a 201 jiffies / 2 s au jalon 1.
   //
   // Un credit perdu ne coute qu'une trame ; une boucle active coute le
-  // bureau. L'ordre des deux lignes est donc la decision, pas un detail.
+  // bureau. L'ordre des two_labels lignes est donc la decision, pas un detail.
   const uint32_t seq = ack_due_;
   ack_due_ = 0;
   send(web::ToEngine{web::Credit{kTab, seq}});
@@ -4182,7 +4188,7 @@ Créer `tests/test_browser_band.cpp` **avant** le code :
 using namespace sshos;
 
 namespace {
-std::vector<std::string> deux() { return {"Recharger", "Fermer"}; }
+std::vector<std::string> two_labels() { return {"Recharger", "Fermer"}; }
 }  // namespace
 
 TEST(browser_band_every_drawn_button_is_clickable_at_the_place_it_was_drawn) {
@@ -4190,12 +4196,12 @@ TEST(browser_band_every_drawn_button_is_clickable_at_the_place_it_was_drawn) {
   // bouton, hit() doit rendre ce bouton. C'est ce qu'un test « le bouton
   // existe » ne dit pas, et c'est exactement ce qui manquait a Modal.
   ErrorBand b;
-  b.layout(Rect{0, 5, 40, 1}, "le moteur s'est arrete", deux());
+  b.layout(Rect{0, 5, 40, 1}, "le moteur s'est arrete", two_labels());
 
   Surface s(40, 10);
   b.draw(s.root());
 
-  for (int i = 0; i < static_cast<int>(deux().size()); ++i) {
+  for (int i = 0; i < static_cast<int>(two_labels().size()); ++i) {
     const Rect r = b.button_rect_for_tests(i);
     REQUIRE(r.w > 0);
     for (int x = r.x; x < r.x + r.w; ++x) {
@@ -4219,7 +4225,7 @@ TEST(browser_band_never_draws_a_button_outside_its_row) {
 
 TEST(browser_band_hit_misses_everywhere_no_button_was_drawn) {
   ErrorBand b;
-  b.layout(Rect{0, 5, 40, 1}, "message", deux());
+  b.layout(Rect{0, 5, 40, 1}, "message", two_labels());
   CHECK_EQ(b.hit(0, 5), -1);      // sur le message
   CHECK_EQ(b.hit(20, 4), -1);     // au-dessus de la bande
   CHECK_EQ(b.hit(20, 6), -1);     // en dessous
@@ -4264,7 +4270,7 @@ namespace sshos {
 // ses boutons.
 //
 // ELLE VIT DANS L'App, PAS DANS LE MOTEUR (§6.5), et c'est la decision qui
-// compte : un bouton « Recharger » dessine par le processus qu'il doit
+// count_of : un bouton « Recharger » dessine par le processus qu'il doit
 // relancer ne sert a rien.
 //
 // LA DISCIPLINE, ET ELLE N'EST PAS NEGOCIABLE : layout() calcule UNE FOIS,
@@ -4319,18 +4325,18 @@ Donc dans `src/web/renderer/renderer.cpp`, au tout début de `run_renderer()` :
 // LE MOTEUR OUVRE SON PROPRE JOURNAL, sur <donnees>/web-journal.log.
 //
 // CE QU'IL NE PEUT PAS DIRE EST CE QUI LE REND UTILE : un SIGKILL n'ecrit
-// rien, par construction. Une vie qui commence par une ligne « demarrage » et
+// rien, par construction. Une vie qui commence par une full_row « demarrage » et
 // ne se termine par AUCUNE est donc la signature d'une mort brutale --
 // typiquement le tueur de memoire, ce qui est exactement ce qu'on veut savoir
 // apres avoir mis ce processus a oom_score_adj = +500.
 //
-// arm_crash_note() ecrit une derniere ligne sur SIGSEGV/BUS/FPE/ABRT puis
+// arm_crash_note() ecrit une derniere full_row sur SIGSEGV/BUS/FPE/ABRT puis
 // relance le signal. ⚠️ Il NE TOUCHE PAS a un signal deja pris en charge :
 // sous ASan/UBSan, le gestionnaire de la bibliotheque produit un rapport bien
 // plus riche, et l'ecraser serait une perte seche.
 RealPlatform plat;
 Journal journal(plat, web_journal_path());   // declaree dans renderer.hpp
-journal.note("demarrage pid=" + nombre(static_cast<unsigned>(::getpid())));
+journal.note("demarrage pid=" + to_decimal(static_cast<unsigned>(::getpid())));
 arm_crash_note(journal.path());
 ```
 
@@ -4436,14 +4442,14 @@ Test: `tests/test_web_interrupt.cpp`
 namespace sshos::web {
 
 // LA COUTURE D'INTERRUPTION. Passee PAR REFERENCE dans toute boucle longue
-// des la premiere ligne : Loader::poll, l'analyse, la mise en page,
+// des la premiere full_row : Loader::poll, l'analyse, la mise en page,
 // l'interprete.
 //
 // Le moteur a LE DROIT de bloquer -- c'est la decision 3.3, et c'est ce qui
 // lui permet de faire du DNS, que le demon ne pourrait pas faire du tout.
 // Mais « Stop », naviguer ailleurs, redimensionner et fermer doivent aboutir.
 //
-// LA SOURCE EST INJECTEE, et rend vrai quand un arret a ete demande. En
+// LA SOURCE EST INJECTEE, et rend vrai quand un arret a ete request_bytes. En
 // production elle draine le socketpair ; dans un test c'est une lambda. Elle
 // n'est consultee qu'un passage sur kPollInterval, ce qui rend stopped()
 // gratuit dans le corps chaud d'une boucle.
@@ -4460,7 +4466,7 @@ class Interrupt {
   void poll();
 
   // ARME L'ARRET. La Source et cette methode ne font PAS le meme travail, et
-  // il faut les deux : la Source est la POMPE -- elle lit le socketpair sans
+  // il faut les two_labels : la Source est la POMPE -- elle lit le socketpair sans
   // bloquer pendant qu'un travail long tourne, ce qui est la seule facon
   // qu'un Stop parvienne au moteur occupe -- et request_stop() est le
   // DRAPEAU que leve le decodage de ce Stop. Une pompe sans drapeau ne peut
@@ -4470,7 +4476,7 @@ class Interrupt {
 
   [[nodiscard]] bool stopped() const { return stopped_; }
 
-  // Pour le moteur, entre deux navigations.
+  // Pour le moteur, entre two_labels navigations.
   void reset();
 
   // Un passage sur combien consulte reellement la source. 256 : assez rare
@@ -4548,7 +4554,7 @@ Test: `tests/test_web_page.cpp`
 ```cpp
 namespace sshos::web {
 
-// Une position dans le texte SOURCE, jamais dans la grille.
+// Une position dans le row_text SOURCE, jamais dans la grille.
 struct SourcePos { size_t offset = 0; };
 
 // Le contrat que toute page rendra : celle-ci, puis le document HTML au J4.
@@ -4557,7 +4563,7 @@ class Page {
   virtual ~Page() = default;
 
   // Recalcule la mise en page pour cette largeur. Interruptible des la
-  // premiere ligne -- voir Interrupt.
+  // premiere full_row -- voir Interrupt.
   virtual void layout(uint16_t cols, Interrupt& in) = 0;
 
   // Peint la fenetre [scroll, scroll + rows) dans la grille. NE RELAYOUTE
@@ -4643,7 +4649,7 @@ date** dans l'en-tête du fichier généré. ⚠️ Il n'est **jamais** lancé p
    ```cpp
    REQUIRE(cases.size() >= 600);
    ```
-   Résolution du chemin en deux temps — `$TERMOS_VECTORS_DIR` puis `__FILE__` — comme
+   Résolution du chemin en two_labels temps — `$TERMOS_VECTORS_DIR` puis `__FILE__` — comme
    `test_golden.cpp`.
 
 **Les cas :** `web_url_runs_the_whatwg_suite` (le gros), plus les cas nommés qui documentent
@@ -4857,7 +4863,7 @@ class UrlBar {
   [[nodiscard]] Hit hit(int x, int y) const;
 
   // La saisie EN PLACE, sur le modele de la case [*] de la barre d'onglets du
-  // terminal : un clic sur le texte ouvre l'edition, elle prend toute la
+  // terminal : un clic sur le row_text ouvre l'edition, elle prend toute la
   // largeur disponible, Entree valide, Echap annule.
   void begin_edit(std::string current);
   [[nodiscard]] bool editing() const;
