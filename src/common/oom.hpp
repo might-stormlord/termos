@@ -16,6 +16,24 @@ namespace sshos {
 // -1000 est la valeur documentee de « jamais celui-la » (proc(5)).
 inline constexpr int kOomProtected = -1000;
 
+// LE MOTEUR WEB DOIT TOMBER EN PREMIER, et c'est une décision, pas un
+// réglage. Il digère du HTML, du TLS et du JPEG venus d'Internet ; le démon,
+// lui, porte toute la session avec ses terminaux ouverts. +500 place le
+// moteur très au-dessus de tout le reste dans le choix du noyau.
+//
+// REMONTER un oom_score_adj ne demande AUCUNE capacité -- seule la descente
+// exige CAP_SYS_RESOURCE (voir le commentaire de protect_from_oom). Ce
+// réglage-ci réussit donc même là où protect_from_oom échoue.
+inline constexpr int kOomSacrificial = 500;
+
+// Se déclare sacrifiable. Subsume drop_oom_protection() : l'écriture est
+// absolue, pas relative. Rend false si le noyau refuse ou si /proc est
+// absent -- l'échec n'est jamais fatal.
+//
+// SÛRE VIS-A-VIS DES SIGNAUX : n'alloue rien et n'utilise qu'open/write/close.
+// Elle tourne entre fork() et execve().
+bool sacrifice_to_oom();
+
 // Met le processus courant hors d'atteinte. Rend false si le noyau refuse
 // ou si /proc est absent. L'echec n'est jamais fatal : un demon non protege
 // reste un demon.

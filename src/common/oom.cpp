@@ -40,6 +40,12 @@ bool protect_from_oom() {
   return write_setting(valeur, sizeof valeur - 1);
 }
 
+bool sacrifice_to_oom() {
+  static_assert(kOomSacrificial == 500, "le litteral ci-dessous suit kOomSacrificial");
+  constexpr char valeur[] = "500";
+  return write_setting(valeur, sizeof valeur - 1);
+}
+
 void drop_oom_protection() {
   constexpr char valeur[] = "0";
   write_setting(valeur, sizeof valeur - 1);

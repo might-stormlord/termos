@@ -1,5 +1,6 @@
 #include "pty/pty.hpp"
 
+#include "common/errmsg.hpp"
 #include "common/oom.hpp"
 
 #include <csignal>
@@ -22,8 +23,6 @@ constexpr int kMaxSignal = 64;
 
 // Le tampon de ptsname_r. Les noms sont « /dev/pts/NNN » ; on prend large.
 constexpr size_t kNameMax = 128;
-
-std::string strerror_fr(int e) { return std::string(std::strerror(e)); }
 
 // Convertit un vecteur de chaînes en tableau à la execve. Fait AVANT le
 // fork : entre fork et execve, allouer n'est pas sûr vis-à-vis des
