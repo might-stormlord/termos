@@ -2048,7 +2048,25 @@ TEST(browser_spawn_clears_the_inherited_signal_mask) {
   sigset_t avant;
   REQUIRE_EQ(::sigprocmask(SIG_BLOCK, &bloque, &avant), 0);
 
-  const std::string vu = ce_que_lenfant_voit("grep ^SigBlk /proc/self/status >&3");
+  // ⚠️ AUCUN EXECUTABLE EXTERNE DANS CETTE COMMANDE, et c'est la seule chose
+  // qui rend ce cas valable. La premiere redaction de ce plan disait
+  // `grep ^SigBlk /proc/self/status >&3` -- et la campagne de mutation de la
+  // tache 2 a montre qu'elle passait TOUJOURS, meme avec le retablissement du
+  // masque RETIRE du code de production. Raison mesuree a strace : avant
+  // d'exec() une commande EXTERNE, `dash` remet lui-meme son propre masque a
+  // zero, pour ses propres enfants et sans aucun rapport avec notre code. Le
+  // cas ne mesurait donc pas notre reglage, il mesurait le menage de dash.
+  //
+  // `while`, `read`, `case`, `printf` et la redirection sont des BUILTINS :
+  // rien n'est exec(), donc c'est bien le masque de dash LUI-MEME, herite
+  // directement de spawn_engine(), qui est lu.
+  //
+  // La lecon depasse ce cas : sur un test qui passe par un shell, LE VEHICULE
+  // PEUT ANNULER CE QU'ON MESURE. C'est le §9 de REPRISE.md, une entree de
+  // plus.
+  const std::string vu = ce_que_lenfant_voit(
+      "while read -r l; do case \"$l\" in "
+      "SigBlk:*) printf '%s' \"$l\" >&3;; esac; done < /proc/self/status");
 
   ::sigprocmask(SIG_SETMASK, &avant, nullptr);
 
@@ -2388,8 +2406,19 @@ EngineProc spawn_engine(const std::string& exe, std::vector<std::string> args) {
     ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 
     // 6. dup2 EFFACE FD_CLOEXEC, ET C'EST EXACTEMENT L'EFFET VOULU : tout le
-    //    reste des descripteurs du demon naît CLOEXEC et disparaît seul a
+    //    reste des descripteurs du demon nait CLOEXEC et disparait seul a
     //    l'execve. Celui-ci est le seul qui doit traverser.
+    //
+    // ⚠️ LE `close(sv[0])` VIENT AVANT LE `dup2`, ET L'ORDRE INVERSE EST UN
+    // BOGUE -- il etait dans la premiere redaction de ce plan, et la tache 2
+    // l'a trouve a l'execution (strace : « dash: 3: Bad file descriptor »).
+    // Quand sv[0] vaut deja 3 -- ce qui arrive des que ce descripteur est le
+    // premier libre, donc a peu pres a chaque appel dans un processus frais --
+    // `dup2(sv[1], 3)` ferme sv[0] tout seul en reutilisant son numero, et le
+    // `close(sv[0])` qui SUIVRAIT fermerait alors le tuyau flambant neuf. Le
+    // fork et l'exec reussissent quand meme : l'enfant demarre simplement sans
+    // rien sur le descripteur 3. Un defaut intermittent et silencieux.
+    ::close(sv[0]);
     if (sv[1] != kEngineSocketFd) {
       ::dup2(sv[1], kEngineSocketFd);
       ::close(sv[1]);
@@ -2398,7 +2427,6 @@ EngineProc spawn_engine(const std::string& exe, std::vector<std::string> args) {
       // SOCK_CLOEXEC lui a pose a la creation.
       ::fcntl(kEngineSocketFd, F_SETFD, 0);
     }
-    ::close(sv[0]);
 
     // 7. Ni entree, ni sortie, ni erreur : le moteur ne parle que par son
     //    tuyau et par son propre journal.
@@ -2778,6 +2806,32 @@ TEST(browser_closes_the_source_when_the_engine_hangs_up) {
 
   m.nous.reset();  // le moteur ferme son bout
   CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+}
+
+TEST(browser_stops_asking_for_wakeups_even_when_the_credit_cannot_be_sent) {
+  // LA BOUCLE ACTIVE, ET CE QUI LA DECLENCHERAIT. refresh_delay_ms() prend le
+  // MINIMUM sur toutes les fenetres : un ack_due_ qui ne retombe pas fait
+  // tourner le demon ENTIER a un reveil par milliseconde. Ici le moteur est
+  // mort avant qu'on rende la main, donc l'envoi ne peut pas aboutir -- et
+  // refresh_ms() doit RETOMBER A -1 quand meme.
+  FauxMoteur m;
+  WebApp app(m.lanceur());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.recu();
+
+  web::Grid g = grille_disant(40, 8, 0, "salut");
+  g.seq = 3;
+  m.envoyer(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+  Surface s(40, 10);
+  app.render(s.root());
+  REQUIRE_EQ(app.refresh_ms(), 1);
+
+  m.nous.reset();     // le moteur disparait, l'envoi ne peut plus aboutir
+  app.on_refresh();
+  CHECK_EQ(app.refresh_ms(), -1);
 }
 
 TEST(browser_does_not_ask_the_daemon_to_wake_it_when_nothing_is_pending) {
@@ -3205,9 +3259,18 @@ void WebApp::attach(Host& host) {
   start_engine();
   if (error_.empty()) {
     send(web::ToEngine{web::Open{kTab}});
-    on_resize(size_);   // annonce le viewport initial, par le MEME chemin
     send(web::ToEngine{web::Navigate{kTab, url_}});
   }
+  // AUCUN Viewport ICI, et c'est verifie dans le code du demon, pas suppose :
+  // Session::render() appelle on_resize() juste avant le premier render() de
+  // toute fenetre neuve, parce que `sent_size` naît a {0,0} et ne peut donc
+  // pas egaler la taille cliente reelle (session.cpp, la boucle de
+  // composition). Le viewport part donc de la, avec la VRAIE taille.
+  //
+  // En annoncer un ici obligerait a inventer une taille -- 80x24 par defaut --
+  // que le moteur mettrait en page pour rien avant d'etre corrige une trame
+  // plus tard. Une taille inventee sur le fil est un mensonge, meme
+  // supersede.
 }
 
 void WebApp::send(const web::ToEngine& m) {
@@ -3696,11 +3759,25 @@ WebApp::on_refresh() -> emet Credit{seq}, et rend refresh_ms() a -1
 La cadence se cale alors automatiquement sur le plus lent des trois : le moteur, le
 `FrameClock` à 33 ms, et le débit réel du lien.
 
-⚠️ **Le piège du minimisé**, et c'est lui qui décide de la forme côté moteur :
-`App::refresh_ms()` n'est honoré que pour les fenêtres **visibles**. Fenêtre minimisée →
-pas de crédit → **moteur bloqué à vie**. Parade : sans crédit, le moteur **compose quand
-même et garde sa dernière grille**, qu'il émet dès le crédit reçu. Une trame n'est jamais
-perdue, seulement **supersédée**.
+⚠️ **Le piège du minimisé est réel, mais PAS pour la raison qu'annonce le §6.4 de la
+spec** — et une bonne décision accrochée à un mauvais motif finit par être défaite.
+
+Le §6.4 dit « `App::refresh_ms()` n'est honoré que pour les fenêtres visibles ». **C'est
+faux, vérifié dans le code du démon** : `Session::refresh_delay_ms()` compte explicitement
+les fenêtres minimisées, et son commentaire dit pourquoi — *« une application ne demande pas
+d'horloge pour dessiner, elle la demande pour TRAVAILLER ; une copie de fichiers qui
+s'arrête parce qu'on a réduit sa fenêtre serait un piège »*. La boucle qui appelle
+`on_refresh()` ne les saute pas non plus.
+
+**Le vrai mécanisme est ailleurs, et il mord quand même :** la boucle de composition
+**saute les fenêtres minimisées** (`if (w.mode == WinMode::Minimized) continue;`), donc
+`render()` n'est jamais appelée — et c'est `render()` qui pose `ack_due_`. Une fenêtre
+réduite ne crédite donc rien, non parce qu'elle n'est pas réveillée, mais parce qu'elle
+n'est **jamais peinte**.
+
+La parade est inchangée et reste nécessaire : sans crédit, le moteur **compose quand même
+et garde sa dernière grille**, qu'il émet dès le crédit reçu. Une trame n'est jamais perdue,
+seulement **supersédée**.
 
 **Files:**
 - Modify: `src/web/renderer/renderer.hpp`, `src/web/renderer/renderer.cpp`
@@ -3975,8 +4052,18 @@ int WebApp::refresh_ms() const {
 
 void WebApp::on_refresh() {
   if (ack_due_ == 0) return;
-  send(web::ToEngine{web::Credit{kTab, ack_due_}});
+  // VIDER LE DU AVANT D'ENVOYER, jamais apres. `refresh_ms()` rend
+  // kCreditWakeMs tant que ack_due_ est pose, et Session::refresh_delay_ms()
+  // prend le MINIMUM sur toutes les fenetres : un ack_due_ qui ne retomberait
+  // pas -- moteur mort, tuyau plein, envoi echoue -- ferait tourner le demon
+  // entier a un reveil par milliseconde, POUR TOUJOURS. C'est trait pour
+  // trait le defaut de boucle active mesure a 201 jiffies / 2 s au jalon 1.
+  //
+  // Un credit perdu ne coute qu'une trame ; une boucle active coute le
+  // bureau. L'ordre des deux lignes est donc la decision, pas un detail.
+  const uint32_t seq = ack_due_;
   ack_due_ = 0;
+  send(web::ToEngine{web::Credit{kTab, seq}});
 }
 ```
 
