@@ -71,6 +71,11 @@ viennent du §4 de `docs/REPRISE.md` et du §2 de la spec.
   affichés en face.
 - **`[[nodiscard]]` sur tout ce qui vérifie ou parse.** ⚠️ Règle **neuve** dans ce projet :
   `[[nodiscard]]` n'existe nulle part dans `src/` aujourd'hui.
+  ⚠️⚠️ **LES BLOCS DE CODE DE CE PLAN L'ONT DÉJÀ OMIS DEUX FOIS** — `ByteReader::ok()`
+  (tâche 0) et les deux `Decoder::next()` (tâche 1), rattrapés chaque fois par la revue.
+  **En cas de désaccord entre un extrait de code de ce plan et cette règle, LA RÈGLE
+  GAGNE.** Un extrait n'est pas une décision de conception : c'est de la prose que j'ai
+  tapée, et elle se trompe.
 - **Préfixe de test `TEST(web_<module>_…)`** pour tout ce qui vit sous `src/web/`, et
   `TEST(browser_…)` pour `src/apps/browser/` — pour qu'un `FILTERS = ["web_wire_"]` de
   campagne soit mécanique. C'est la parade directe à l'incident du filtre `["files_"]` qui
@@ -963,7 +968,7 @@ divergence de règle est **voulue** : `proto.cpp` saute un tag inconnu, `web::` 
     `using FromEngine = std::variant<Grid, Status>`
   - `std::string encode(const ToEngine&)`, `std::string encode(const FromEngine&)`
   - `class ToEngineDecoder` et `class FromEngineDecoder`, chacune :
-    `void feed(std::string_view)`, `std::optional<T> next()`,
+    `void feed(std::string_view)`, `[[nodiscard]] std::optional<T> next()`,
     `[[nodiscard]] bool failed() const`
 
 ---
@@ -1378,7 +1383,7 @@ std::string encode(const FromEngine& m);
 class ToEngineDecoder {
  public:
   void feed(std::string_view bytes) { frames_.feed(bytes); }
-  std::optional<ToEngine> next();
+  [[nodiscard]] std::optional<ToEngine> next();
   [[nodiscard]] bool failed() const { return frames_.failed(); }
 
  private:
@@ -1388,7 +1393,7 @@ class ToEngineDecoder {
 class FromEngineDecoder {
  public:
   void feed(std::string_view bytes) { frames_.feed(bytes); }
-  std::optional<FromEngine> next();
+  [[nodiscard]] std::optional<FromEngine> next();
   [[nodiscard]] bool failed() const { return frames_.failed(); }
 
  private:
