@@ -1,6 +1,7 @@
 #include "web/wire/wire.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 
 #include "harness.hpp"

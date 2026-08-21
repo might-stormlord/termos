@@ -252,6 +252,11 @@ std::optional<FromEngine> FromEngineDecoder::next() {
       break;
     }
     default:
+      // TAG INCONNU = ÉCHEC. Voir le commentaire de la classe (wire.hpp) --
+      // et c'est ICI, dans le sens moteur -> démon, que ce refus compte le
+      // plus : ce décodeur lit ce que LE MOTEUR a produit, donc un tag
+      // inconnu veut dire que le processus en face n'est pas celui que ce
+      // démon a lancé.
       frames_.fail();
       return std::nullopt;
   }

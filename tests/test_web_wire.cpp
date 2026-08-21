@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "harness.hpp"
+#include "common/proto.hpp"
 #include "common/wirebuf.hpp"
 
 using namespace sshos;

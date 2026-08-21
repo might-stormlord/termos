@@ -122,7 +122,7 @@ std::string encode(const FromEngine& m);
 class ToEngineDecoder {
  public:
   void feed(std::string_view bytes) { frames_.feed(bytes); }
-  std::optional<ToEngine> next();
+  [[nodiscard]] std::optional<ToEngine> next();
   [[nodiscard]] bool failed() const { return frames_.failed(); }
 
  private:
@@ -132,7 +132,7 @@ class ToEngineDecoder {
 class FromEngineDecoder {
  public:
   void feed(std::string_view bytes) { frames_.feed(bytes); }
-  std::optional<FromEngine> next();
+  [[nodiscard]] std::optional<FromEngine> next();
   [[nodiscard]] bool failed() const { return frames_.failed(); }
 
  private:
