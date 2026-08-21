@@ -398,9 +398,25 @@ hit-testing exact sur un média à chasse unique.
 
 Ce que `font-size` pilote :
 
-- **La hauteur de ligne**, arrondie **une fois par bloc**, jamais par ligne. Arrondir par
-  ligne donnerait 1, 2, 1, 2, 1 rangées pour `line-height: 1.5` — un paragraphe qui respire
-  irrégulièrement. **L'uniformité bat l'exactitude** ici.
+- **La hauteur de ligne, RELATIVE à celle de la racine** — jamais en pixels absolus.
+  Un bloc dont la hauteur de ligne calculée vaut `k` fois celle de l'élément racine reçoit
+  `max(1, arrondi(k))` rangées, **arrondi une fois par bloc**, jamais par ligne (arrondir par
+  ligne donnerait 1, 2, 1, 2, 1 rangées — un paragraphe qui respire irrégulièrement ;
+  **l'uniformité bat l'exactitude** ici).
+
+  ⚠️ **Le rapport absolu était un piège, et il est chiffré.** La formule naïve
+  `arrondi(hauteur_de_ligne_px / kCellH)` paraît évidente et elle est fausse : le web
+  ordinaire est à 16 px de corps pour `line-height: 1.5`, soit **24 px = 1,5 cellule**, qui
+  arrondit à **2**. **Chaque paragraphe de chaque page** aurait donc occupé le double de sa
+  hauteur, et un viewport de 36 rangées n'aurait montré que 18 rangées de texte utile — pour
+  un média dont la rangée est *la* ressource rare. Pire, `<h1>` (38 px = 2,4 cellules) et le
+  corps auraient atterri sur la **même** hauteur : la mesure supprimait exactement la
+  distinction qu'elle prétendait rendre.
+
+  La règle relative fait tomber le corps de texte sur **1 rangée quel que soit son `px`**,
+  et ne dépense une rangée de plus que là où l'auteur de la page a réellement demandé une
+  ligne deux fois plus haute — un `<h1>` à `2×`. Le zoom (`CellMetrics`, §8.1) reste le seul
+  réglage qui change quoi que ce soit à cette projection.
 - **Une échelle d'emphase** : ≥ 1,8× racine → `Bold` + filet `─` pleine largeur sous le
   bloc ; 1,2–1,8 → `Bold` ; 0,85–1,2 → normal ; < 0,85 → `Dim`. Plus `font-weight ≥ 600`
   → `Bold`, `italic` → `Italic`, `underline`/`line-through` → `Underline`/`Strike`. **Les
@@ -1073,28 +1089,61 @@ de SAN » : pas du tout. En 2026 c'est la bonne règle, et elle a son test.
 
 ---
 
-## 17. Deux décisions encore ouvertes
+## 17. Les deux dernières décisions, tranchées le 21 août 2026
 
-À trancher **dans ce document**, pas par accident dans le premier fichier qui en a besoin.
+Elles étaient ouvertes, avec la consigne de les fermer **ici** plutôt que par accident dans
+le premier fichier qui en aurait eu besoin. C'est fait. Les options écartées restent écrites :
+ce qui coûte cher, ce n'est pas de choisir, c'est de ne plus savoir ce qu'on n'a pas choisi.
 
-1. **`font-size` sur un média à une seule taille de glyphe.** Le §8.2 pose que l'avance ne
-   change pas. Reste : la taille sert-elle uniquement à l'échelle d'emphase (gras / estompé /
-   filet), ou aussi à donner **deux rangées de hauteur** à un titre ? Les deux réponses sont
-   défendables ; ce qui ne l'est pas, c'est de trancher par accident.
+### 17.1 `font-size` pilote une hauteur RELATIVE, plus une échelle d'emphase
 
-2. **Le bureau doit-il posséder la sélection de texte ?** Le §3 de `REPRISE.md` documente que
-   la question a été explorée, tranchée « non construite », et que **si elle revient**, le
-   point qui décide est que `Maj`+glisser sélectionne la trame **composée** — donc que le
-   bureau devrait posséder la sélection lui-même. Un navigateur rend la question urgente : on
-   copie sans arrêt depuis une page.
-   ⚠️ **Si oui, la peinture doit conserver la correspondance cellule → nœud dès le départ**
-   (§12) ; la reconstituer après coup depuis une grille de cellules est impossible.
-   ⚠️ Et le transport vers le presse-papiers passerait par **OSC 52**, or **aucun octet venu
-   d'une application n'est jamais relayé tel quel** vers le client. Ouvrir une voie « octets
-   bruts » dans `FrameMsg` est une décision à part entière.
-   *Note d'environnement, 21 août 2026* : chez l'utilisateur, **copier depuis le terminal ne
-   fonctionne pas** (coller, si — cause non diagnostiquée). Le repli `Maj`+glisser n'est donc
-   peut-être pas le repli qu'on croyait.
+**Décision : la hauteur de ligne se mesure en multiples de la ligne de la racine**, pas en
+pixels absolus — `max(1, arrondi(k))` rangées, arrondi une fois par bloc. Le §8.2 porte la
+règle et le chiffre qui l'a décidée ; il n'est pas répété ici.
+
+**Ce qui a tranché** : la formule absolue, qui était ce que ce document écrivait, donne
+**2 rangées pour un paragraphe web ordinaire** (16 px × 1,5 = 24 px = 1,5 cellule) et met
+`<h1>` à la même hauteur que le corps. Elle divisait le viewport utile par deux tout en
+supprimant la distinction qu'elle servait. Ce n'était pas un arbitrage, c'était un défaut.
+
+**Écartées, et pourquoi.** *L'emphase seule* (toute ligne à 1 rangée) donne les pages les
+plus denses possibles, mais rend deux niveaux de titre voisins indiscernables — la structure
+verticale d'un document disparaît, et c'est précisément ce qu'un lecteur balaie en premier.
+*La hauteur absolue* est traitée ci-dessus.
+
+### 17.2 Le bureau possède la sélection, et le démon fabrique l'OSC 52
+
+**Décision : oui.** La sélection appartient au bureau ; **la copie lit la liste d'affichage**
+(`PaintedPage::text_in_range`, §12), jamais la grille — sans quoi un îlot pixel rendrait un
+mur de `▀` et un « é » décomposé rendrait « e ».
+
+**Ce qui a tranché**, et ce n'est pas un argument de conception : *chez cet utilisateur,
+copier depuis le terminal ne fonctionne pas* (coller, si — cause non diagnostiquée, note
+d'environnement du 21 août 2026). Le repli `Maj`+glisser sur lequel reposait le « non » de
+`REPRISE.md` §3 **n'existe pas ici**. « Non » ne voulait donc pas dire « la sélection native
+suffit » : ça voulait dire **un navigateur dont on ne peut rien copier**.
+
+**Le transport, et l'invariant qui tient quand même.** Le §12 avertissait qu'une voie
+« octets bruts » dans `FrameMsg` serait une décision à part entière. **On ne l'ouvre pas.**
+Le démon **construit lui-même** la séquence OSC 52, à partir d'une chaîne qu'il a validée, et
+en fait lui-même l'encodage base64. Aucun octet venu d'une application n'est relayé tel quel
+— l'invariant du projet est intact, et la surface offerte à un moteur compromis reste « du
+texte », pas « des octets vers le terminal de l'utilisateur ».
+
+⚠️ **Conséquence à honorer dès le J4, pas après** : la peinture conserve la correspondance
+**cellule → nœud** dès sa première ligne. Le plan `hit` de `PaintedPage` (§12) la porte déjà
+et c'est sa seconde raison d'exister ; la reconstituer après coup depuis une grille de
+cellules est impossible.
+
+⚠️ **Ce que ça n'autorise PAS** : `?1003h`. La sélection se fait bouton enfoncé, et le mode
+1002 délivre déjà les mouvements dans ce cas — c'est exactement le geste pour lequel il a été
+choisi (§12). Le `:hover` reste impossible, pour les raisons chiffrées au §12.
+
+**Écartée, et pourquoi.** *Le presse-papiers interne seul* — copier d'une page, coller dans
+un terminal de `termos` — ne coûtait rien au tuyau démon → client et réglait la moitié du
+problème. Mais l'autre moitié est celle qui se pose : on copie une URL, une commande, un
+extrait, **pour les emmener ailleurs sur sa machine**. S'arrêter à la frontière du bureau
+aurait reconduit le défaut sous une forme plus difficile à voir.
 
 ---
 
@@ -1110,3 +1159,4 @@ deux d'entre elles changeaient une décision.
 | « une cellule d'image coûte ~51 o, un `CUP` en vaut 14 » | **38,8 o/cellule** mesuré, `CUP` moyen **7,5 à 8,3 o** | Le problème reste réel : 3,2 fois une page de texte |
 | « `-Wpedantic` interdit les littéraux > 64 Kio » | **Faux**, sonde du §4 : accepté | Les corpus peuvent tenir en `R"(...)"` |
 | « si `__int128` est refusé, il faut écrire en limbes 32 bits » | **Incomplet** : refusé nu, **accepté via `__extension__`** | Le chemin 32 bits devient l'oracle du fuzzing différentiel, pas un mode dégradé |
+| « la hauteur de ligne s'obtient en divisant la hauteur CSS par `kCellH` » (§8.2, version d'origine) | **Faux en pratique** : le web ordinaire est à 16 px pour `line-height: 1.5`, soit 24 px = **1,5 cellule → 2 rangées**. Tout paragraphe doublait de hauteur, et `<h1>` (2,4 cellules) atterrissait à la **même** hauteur que le corps | La hauteur devient **relative à la ligne de la racine** (§8.2, §17.1). Sur une page d'article, le viewport utile passe de ~18 à ~34 rangées sur 36 |

@@ -18,10 +18,16 @@
 > existent et tournent avant qu'une seule ligne de crypto ne soit écrite. C'est la parade
 > au §9 bis, à l'échelle de ce chantier.
 >
-> ⚠️ **Deux décisions restent OUVERTES** et doivent être tranchées dans la spec, pas par
-> accident dans le premier fichier qui en a besoin : ce que `font-size` pilote sur un média
-> à une seule taille de glyphe, et si le bureau doit posséder la sélection de texte. Voir
-> §17 de la spec.
+> ✅ **Les deux dernières décisions ont été tranchées le 21 août 2026** (§17 de la spec).
+> `font-size` pilote une **hauteur de ligne RELATIVE à celle de la racine** — la formule
+> absolue mettait tout paragraphe web ordinaire à **2 rangées** (16 px × 1,5 = 1,5 cellule)
+> et `<h1>` à la même hauteur que le corps : elle divisait le viewport utile par deux en
+> supprimant la distinction qu'elle servait. Et **le bureau possède la sélection de texte**,
+> le démon **fabriquant lui-même** l'OSC 52 à partir d'une chaîne validée — donc aucune voie
+> « octets bruts » n'est ouverte vers le client. Ce qui a décidé n'est pas un argument de
+> conception : chez l'utilisateur, **copier depuis le terminal ne marche pas**, donc « non »
+> voulait dire « un navigateur dont on ne peut rien copier ». ⚠️ Conséquence à honorer dès
+> le J4 : la peinture garde la correspondance **cellule → nœud** dès sa première ligne.
 
 > ## ⚠️ LE PROJET S'APPELLE `termos` DEPUIS LE 21 AOÛT 2026
 >
