@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include "common/framing.hpp"
+
 namespace sshos {
 
 // Incrémenté à chaque changement incompatible du protocole. Comparé au
@@ -140,21 +142,27 @@ class Decoder {
   // renverra plus jamais rien et feed() n'agrandira plus le tampon —
   // c'est à l'appelant de fermer la connexion, le décodeur n'a pas
   // d'autre moyen de le signaler.
-  bool failed() const { return failed_; }
+  bool failed() const { return frames_.failed(); }
 
   // Diagnostic réservé aux tests : capacité physique actuelle du tampon
   // interne (buf_.capacity()), pour vérifier que la mémoire est bien
   // rendue après un épisode qui l'a fait grossir. N'existe que pour ça —
   // aucun code de production ne doit lire cette valeur.
-  size_t buffer_capacity_for_tests() const { return buf_.capacity(); }
+  size_t buffer_capacity_for_tests() const {
+    return frames_.buffer_capacity_for_tests();
+  }
 
  private:
-  void fail();
-  void compact();
-
-  std::string buf_;
-  size_t pos_ = 0;      // octets déjà consommés en tête de buf_
-  bool failed_ = false;
+  // LES TROIS PLAFONDS DU LIEN CLIENT <-> DEMON, et eux seuls. Le lien du
+  // moteur web en a d'autres, quatre fois plus serres, parce que son pair est
+  // moins digne de confiance (§6.3 de la spec navigateur) : c'est exactement
+  // ce que cette structure rend possible sans dupliquer une ligne de
+  // FrameReader.
+  //
+  // kReleaseCapacityThreshold valait deja kMaxBufferBytes ; le commentaire
+  // qui explique POURQUOI cette valeur-la est reste dans proto.cpp, en face
+  // de la definition.
+  FrameReader frames_{FrameLimits{kMaxMessageBytes, kMaxBufferBytes, kMaxBufferBytes}};
 };
 
 }  // namespace sshos

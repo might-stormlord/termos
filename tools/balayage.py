@@ -85,6 +85,19 @@ EXEMPTES = {
     # invalide, d'ou l'absence d'appelant ; la suffixer serait laid et se
     # retournerait contre le premier site de production qui en aura besoin.
     "valid",
+    # FAUX POSITIF, pas une fonction : ByteReader::str() (wirebuf.hpp) declare
+    # une variable LOCALE `std::string out(...)`, syntaxiquement identique a
+    # une declaration de fonction pour le regex DECL. Ce nom vivait deja tel
+    # quel dans l'espace anonyme de proto.cpp (tache 0, extraction) sans
+    # jamais etre vu par ce script, qui ne scanne que les .hpp -- wirebuf.hpp
+    # doit rester EN-TETE SEUL (voir son commentaire), ce qui expose la ligne
+    # au balayage pour la premiere fois sans que rien n'ait change dans le
+    # code lui-meme.
+    "out",
+    # ByteReader::pos() (wirebuf.hpp) fait partie de l'interface que la tache
+    # 0 de la spec navigateur exige mot pour mot ; son premier appelant est le
+    # lien demon <-> moteur web (tache 1, src/web/wire/), pas encore ecrit.
+    "pos",
 }
 
 
