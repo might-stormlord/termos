@@ -2107,13 +2107,13 @@ TEST(browser_spawn_sets_the_process_limit_to_zero) {
   // Ce que le CODE doit faire, c'est poser la limite ; l'appliquer est
   // l'affaire du noyau. C'est donc exactement ça qu'on mesure, et
   // `/proc/self/limits` le dit sans ambiguïté.
-  const std::string vu = ce_que_lenfant_voit("grep '^Max processes' /proc/self/limits >&3");
-  // « Max processes  0  0  processes »
-  REQUIRE(vu.find("Max processes") != std::string::npos);
-  const size_t apres = vu.find("processes") + 9;
-  const std::string chiffres = vu.substr(apres);
-  CHECK(chiffres.find_first_of("123456789") > chiffres.find_first_of("0") ||
-        chiffres.find_first_of("123456789") == std::string::npos);
+  // La ligne vaut « Max processes  <souple>  <dur>  processes », donc le
+  // troisieme champ est la limite souple. On la fait extraire par l'enfant
+  // lui-meme : decouper la ligne cote C++ ferait porter au test la forme
+  // exacte d'un fichier de /proc, qui n'est pas ce qu'on veut verifier.
+  const std::string vu =
+      ce_que_lenfant_voit("awk '/^Max processes/{print $3}' /proc/self/limits >&3");
+  CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")), std::string("0"));
 }
 
 TEST(browser_spawn_keeps_our_end_of_the_socket_cloexec) {
