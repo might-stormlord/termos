@@ -40,7 +40,7 @@ TEST(wirebuf_reader_fails_instead_of_reading_past_the_end) {
 }
 
 TEST(wirebuf_reader_fails_on_a_string_longer_than_what_remains) {
-  // Longueur annoncee : 1000. Octets disponibles : 3.
+  // Longueur annoncée : 1000. Octets disponibles : 3.
   std::string wire;
   ByteSink w(wire);
   w.u32(1000);

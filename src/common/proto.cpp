@@ -128,13 +128,13 @@ std::optional<Msg> Decoder::next() {
 
     if (!known_tag) {
       frames_.consume();
-      continue;  // ne pas s'arreter sur un message deliberement ignore
+      continue;  // ne pas s'arrêter sur un message délibérément ignoré
     }
 
     // Un tag connu dont le corps ment sur ses propres longueurs internes, ou
-    // qui laisse des octets non consommes dans l'enveloppe qu'il a lui-meme
-    // declaree, est un pair qui viole le protocole qu'il pretend parler. Ce
-    // n'est pas un trou de compatibilite : on ne devine pas ce qu'il voulait
+    // qui laisse des octets non consommés dans l'enveloppe qu'il a lui-même
+    // déclarée, est un pair qui viole le protocole qu'il prétend parler. Ce
+    // n'est pas un trou de compatibilité : on ne devine pas ce qu'il voulait
     // dire, on ferme.
     if (!r.exhausted()) {
       frames_.fail();

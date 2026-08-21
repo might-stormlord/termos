@@ -153,15 +153,15 @@ class Decoder {
   }
 
  private:
-  // LES TROIS PLAFONDS DU LIEN CLIENT <-> DEMON, et eux seuls. Le lien du
-  // moteur web en a d'autres, quatre fois plus serres, parce que son pair est
+  // LES TROIS PLAFONDS DU LIEN CLIENT <-> DÉMON, et eux seuls. Le lien du
+  // moteur web en a d'autres, quatre fois plus serrés, parce que son pair est
   // moins digne de confiance (§6.3 de la spec navigateur) : c'est exactement
   // ce que cette structure rend possible sans dupliquer une ligne de
   // FrameReader.
   //
-  // kReleaseCapacityThreshold valait deja kMaxBufferBytes ; le commentaire
-  // qui explique POURQUOI cette valeur-la est reste dans proto.cpp, en face
-  // de la definition.
+  // kReleaseCapacityThreshold valait déjà kMaxBufferBytes ; le commentaire
+  // qui explique POURQUOI cette valeur-là est resté dans proto.cpp, en face
+  // de la définition.
   FrameReader frames_{FrameLimits{kMaxMessageBytes, kMaxBufferBytes, kMaxBufferBytes}};
 };
 
