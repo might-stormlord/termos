@@ -4386,10 +4386,27 @@ peinture. C'est ce qui rend un défilement fluide possible et une relayout par t
 impossible : repeindre 100×36 depuis une liste d'affichage ≈ **50 µs**, une mise en page
 complète ≈ **1 ms**, le budget de trame est **33 ms**.
 
-⚠️ **`text_in_range()` existe DÈS LE J1**, et ce n'est pas de l'anticipation gratuite : la
-décision §17.2 (le bureau possède la sélection) exige que la peinture conserve la
-correspondance cellule → source **dès sa première ligne**. La reconstituer après coup depuis
-une grille de cellules est impossible.
+⚠️ **`text_in_range()` et `source_at()` existent DÈS LE J1 SANS AUCUN APPELANT DE
+PRODUCTION, et c'est une orpheline DÉCLARÉE — pas un oubli.** Rien ne copie de texte au J1 ;
+leur premier appelant arrive avec la sélection, au J4 au plus tôt. Le §9 bis de
+`REPRISE.md` interdit qu'une méthode naisse sans appelant, donc cette exception doit porter
+sa raison, sur place dans le code, exactement comme `Pty::saw_eof()` et `set_cloexec()`.
+
+**La raison, et ce n'est pas celle qu'on croit.** L'argument faible serait « le §17.2 a
+tranché que le bureau possède la sélection » : un accesseur de lecture peut toujours
+s'ajouter plus tard, donc cela ne justifie rien. **L'argument qui tient est structurel** :
+la seule façon d'implémenter ces deux méthodes est que la mise en page **conserve la
+correspondance entre chaque rangée produite et l'offset source dont elle vient**. Sans
+elles, un implémentateur ne garde que les lignes repliées et jette les offsets — et cette
+correspondance-là, le §12 le dit, **ne se reconstitue pas** après coup depuis une grille de
+cellules. Les deux méthodes ne sont donc pas de l'anticipation : elles sont la **contrainte
+qui force la structure de données à être la bonne**, et leurs deux cas de test
+(`..._returns_the_source_not_the_grid`, `..._survives_a_resize`) sont ce qui la vérifie.
+
+⚠️ **Un test qui appelle la méthode lui-même ne teste jamais son appelant** (§9 bis, défaut
+n° 10) : ces deux cas prouvent que la correspondance existe, **pas** que quelqu'un s'en
+sert. C'est assumé, et c'est pour ça que l'exception est déclarée ici, dans le tableau « ce
+qui reste ouvert » du jalon, et dans le code.
 
 **Files:** Create `src/web/engine/page.hpp`, `src/web/engine/page.cpp` ·
 Test: `tests/test_web_page.cpp`
@@ -4816,8 +4833,24 @@ Une page qui se repeint sans cesse ; l'`OutQueue` du client ne déborde **jamais
 - [ ] 4. `PgDn` et la molette défilent, **dans le moteur** (prouve l'aller-retour de l'entrée)
 - [ ] 5. `ps --ppid <pid du démon>` montre un `termos --web-renderer` ; fermer la fenêtre le fait disparaître, et `ps -o stat` ne montre **aucun `Z`**
 - [ ] 6. `kill -9` sur le moteur : « le moteur s'est arrete », `[Recharger]`, le bureau vit, et `jiffies()` montre que le démon **ne tourne pas à vide**
-- [ ] 7. `./build-release/termos_tests web_` et `browser_` verts en **Release et sous ASan/UBSan**, 0 avertissement ; `balayage.py --strict` et `couches.py --strict` sans candidat
+- [ ] 7. `./build-release/termos_tests web_` et `browser_` verts en **Release et sous ASan/UBSan**, 0 avertissement ; `couches.py --strict` sans candidat ; `balayage.py` sans **candidat NEUF** — voir l'avertissement ci-dessous
 - [ ] 8. Une campagne `tools/mutation.py` sur les fichiers du jalon, chaque survivante devenue un cas ou une équivalence déclarée sur place
+
+> ⚠️ **`balayage.py --strict` SORT DÉJÀ NON NUL SUR CE DÉPÔT, ET CE N'EST PAS UN DÉFAUT DE
+> CE JALON.** Mesuré au commit `eb4674d`, avant la première ligne de `src/web/` : **18
+> candidats, dont 14 à trancher à la main**. Ce sont les API de test qui ne portent pas le
+> suffixe `_for_tests`, que le §9 bis de `REPRISE.md` recense et appelle « le travail qui
+> reste sur ce point ». Exiger « sans candidat » était une **erreur de ce plan** : le
+> critère n'a jamais été atteignable.
+>
+> **Le critère réel est : aucun candidat NEUF par rapport à l'état d'avant la tâche**, et il
+> se mesure, il ne se suppose pas :
+>
+> ```bash
+> git archive <commit d'avant> src tests | tar x -C /var/tmp/essai_bal
+> python3 tools/balayage.py --racine /var/tmp/essai_bal | tail -1   # la reference
+> python3 tools/balayage.py | tail -1                               # apres
+> ```
 
 - [ ] **Step 5 : la vérification qu'aucun outil de ce jalon ne ment**
 
@@ -4869,6 +4902,7 @@ critère est « zéro échec ». Ce dossier a déjà menti trois fois sur des to
 | **`tools/atteignabilite.py`** (§15.2) | Attend le premier satellite : tant que `src/web/` ne porte qu'un chemin, `balayage.py` et `couches.py` suffisent. ⚠️ Quand il arrivera : **lier `termos`, JAMAIS `termos_tests`** — lier le binaire de test garde tout vivant, ce qui est précisément l'illusion qui a caché vingt-quatre défauts |
 | **Les onglets** (`kMaxRenderers = 8`, un moteur par fenêtre) | Le protocole porte `TabId` depuis la tâche 1 ; l'`App` n'en gère qu'un. J7 |
 | **La sélection de texte** (§17.2, tranchée « oui ») | Exige la liste d'affichage du J4. ⚠️ Ce qui doit être honoré **dès le J4** est la correspondance cellule → nœud ; le transport OSC 52 vient après |
+| **`Page::text_in_range()` et `Page::source_at()` sans appelant de production** | **Orphelines déclarées**, tâche 7 : rien ne copie de texte au J1. Elles existent parce qu'elles forcent la mise en page à conserver les offsets source, ce qui ne se reconstitue pas après coup — et leurs tests prouvent la correspondance, pas son usage. Leur premier appelant arrive au J4. ⚠️ **Ne pas les retirer en croyant nettoyer** : ce sont elles qui tiennent la structure de données |
 | **La barre de défilement** | Une colonne à droite, curseur et gouttière **réutilisant `gauge_bar()`** — c'est le seul usage de `█`/`░` du projet et son en-tête dit pourquoi il ne doit pas y en avoir un second. Le glisser du curseur marchera **parce que le mode 1002 délivre les mouvements bouton enfoncé** |
 
 ---
@@ -4894,6 +4928,14 @@ et **ne sont pas de ce plan** — le §14.4 le dit explicitement pour `render/wi
   atteindre, et **deux défauts de redémarrage se sont déjà cachés exactement dans ce
   genre d'endroit**.
 
-**Un piège laissé visible exprès**, et il doit être retiré : `WebApp::announce_viewport()`
-telle qu'écrite à la tâche 3 déréférence un pointeur nul. L'étape 6 de cette tâche dit de la
-supprimer et pourquoi.
+**Deux passes de relecture ont modifié ce plan, et il faut le dire ici** plutôt que de
+laisser croire qu'il est sorti juste du premier jet :
+
+1. Le **balayage pré-vol** (avant la tâche 0) a retiré un `WebApp::announce_viewport()` qui
+   déréférençait un pointeur nul, a fait passer `content_rect()` d'une `View` à une `Size`
+   pour qu'une **seule** fonction calcule la géométrie de la zone de contenu, a donné à
+   `Interrupt` le `request_stop()` qui lui manquait, et a **ajouté la tâche 9 bis** — sans
+   laquelle `Page`, `parse_url` et `Loader` seraient nés sans appelant.
+2. La **revue de la tâche 0** a retiré `ByteReader::pos()` (aucun appelant, et aucun prévu),
+   ajouté `[[nodiscard]]` à `ok()`, et fait apparaître que les blocs de code de ce plan sont
+   écrits **sans accents** — d'où la première ligne des contraintes globales.
