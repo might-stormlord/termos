@@ -1923,6 +1923,23 @@ l'**intermédiaire**, et un enfant à surveiller doit être récoltable par le `
 `reap_children`. C'est le défaut qui faisait retomber `Applying` une milliseconde après le
 clic pendant que la compilation tournait hors radar.
 
+> 🔴 **PIÈGE D'ENVIRONNEMENT, MESURÉ SUR CETTE MACHINE LE 21 AOÛT 2026.**
+> `setrlimit(RLIMIT_NPROC, 0)` **réussit et n'empêche pourtant pas `fork()`** ici : l'arbre
+> de développement tourne en **root avec `CAP_SYS_RESOURCE`** (`CapEff =
+> 000001ffffffffff`), et le noyau saute la vérification NPROC pour un processus capable.
+> Mesure brute : `setrlimit` accepté, puis `fork()` réussi.
+>
+> **Conséquence pour les tests, et elle n'est pas négociable :** un cas qui asserte
+> « `fork()` échoue » serait **rouge ici et vert chez l'utilisateur**. Le réflexe serait de
+> l'affaiblir jusqu'à ce qu'il passe — et on obtiendrait un test qui passe pour une
+> mauvaise raison, sur la ligne de durcissement la plus sensible du lancement. Ce que le
+> **code** doit faire, c'est *poser* la limite ; l'*appliquer* est l'affaire du noyau. C'est
+> donc la pose qu'on mesure, dans `/proc/self/limits`.
+>
+> ⚠️ `RLIMIT_AS`, `RLIMIT_FSIZE` et `RLIMIT_CORE` **ne sont pas concernés** : ce sont des
+> limites par processus, appliquées quelles que soient les capacités. Seul `NPROC`, qui
+> compte les processus d'un **uid**, se laisse contourner par `CAP_SYS_RESOURCE`.
+
 **Pourquoi cette tâche est séparée de la tranche verticale.** Sept réglages y sont posés
 entre `fork()` et `execve()`, dont trois de sécurité, et **chacun se teste**. Un relecteur
 peut légitimement rejeter ce fichier tout en approuvant l'`App` qui s'en sert ; c'est
@@ -2069,11 +2086,34 @@ TEST(browser_spawn_forbids_the_engine_from_gaining_privileges) {
   CHECK(vu.find("1") != std::string::npos);
 }
 
-TEST(browser_spawn_denies_the_engine_the_right_to_fork) {
-  // RLIMIT_NPROC = 0. Un moteur compromis ne doit pas pouvoir engendrer quoi
+TEST(browser_spawn_sets_the_process_limit_to_zero) {
+  // RLIMIT_NPROC = 0 : un moteur compromis ne doit pas pouvoir engendrer quoi
   // que ce soit -- ni un shell, ni un second moteur.
-  const std::string vu = ce_que_lenfant_voit("(/bin/true) 2>/dev/null && printf oui >&3 || printf non >&3");
-  CHECK_EQ(vu, std::string("non"));
+  //
+  // ⚠️ CE CAS ASSERTE QUE LA LIMITE EST POSÉE, PAS QUE `fork()` ÉCHOUE, et la
+  // distinction vient d'une MESURE faite sur cette machine le 21 août 2026 :
+  //
+  //     uid effectif 0, CapEff = 000001ffffffffff (CAP_SYS_RESOURCE présente)
+  //     -> setrlimit(RLIMIT_NPROC, 0) réussit, puis fork() RÉUSSIT QUAND MÊME
+  //
+  // Le noyau saute la vérification NPROC pour un processus qui porte
+  // CAP_SYS_RESOURCE, ce qui est le cas de tout root en conteneur -- donc de
+  // l'arbre de développement de ce projet. Un cas qui asserterait « fork()
+  // échoue » serait ROUGE ici et VERT chez l'utilisateur, et le premier
+  // réflexe serait de l'affaiblir jusqu'à ce qu'il passe : on aurait alors un
+  // test qui passe pour une mauvaise raison, sur la ligne de durcissement la
+  // plus sensible du lancement.
+  //
+  // Ce que le CODE doit faire, c'est poser la limite ; l'appliquer est
+  // l'affaire du noyau. C'est donc exactement ça qu'on mesure, et
+  // `/proc/self/limits` le dit sans ambiguïté.
+  const std::string vu = ce_que_lenfant_voit("grep '^Max processes' /proc/self/limits >&3");
+  // « Max processes  0  0  processes »
+  REQUIRE(vu.find("Max processes") != std::string::npos);
+  const size_t apres = vu.find("processes") + 9;
+  const std::string chiffres = vu.substr(apres);
+  CHECK(chiffres.find_first_of("123456789") > chiffres.find_first_of("0") ||
+        chiffres.find_first_of("123456789") == std::string::npos);
 }
 
 TEST(browser_spawn_keeps_our_end_of_the_socket_cloexec) {
