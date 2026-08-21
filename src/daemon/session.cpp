@@ -14,6 +14,7 @@
 #include "app/catalog.hpp"
 #include "daemon/config.hpp"
 #include "common/oom.hpp"
+#include "common/overloaded.hpp"
 #include "common/paths.hpp"
 #include "daemon/daemonize.hpp"
 #include "daemon/host.hpp"
@@ -24,17 +25,6 @@
 
 namespace sshos {
 namespace {
-
-// L'IDIOME QUI REND L'OUBLI IMPOSSIBLE. Assemble des lambdas en un seul
-// objet appelable ; std::visit exige alors qu'UNE surcharge existe pour
-// chaque alternative du variant, sans quoi la resolution echoue -- a la
-// COMPILATION. Voir la note en tete de Session::on_input.
-template <class... Ts>
-struct overloaded : Ts... {
-  using Ts::operator()...;
-};
-template <class... Ts>
-overloaded(Ts...) -> overloaded<Ts...>;
 
 constexpr int kMinCols = 40;
 constexpr int kMinRows = 12;
