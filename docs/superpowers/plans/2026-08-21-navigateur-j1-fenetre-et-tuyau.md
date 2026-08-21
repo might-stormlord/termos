@@ -164,13 +164,18 @@ récolte. Chaque module ultérieur atterrit dans un chemin d'appel **qui tourne 
 branchement est **le changement d'une ligne** — ce changement d'une ligne *est* la preuve de
 l'appelant.
 
-> **Ce plan compte 13 tâches là où le §14.2 de la spec en annonçait 11.** Deux différences,
+> **Ce plan compte 14 tâches là où le §14.2 de la spec en annonçait 11.** Trois différences,
 > assumées et justifiées : le lancement durci du moteur est sorti de la tranche verticale
 > (tâche 2) parce qu'un relecteur peut légitimement rejeter un `fork`/`execve` de sécurité
 > tout en approuvant l'`App` qui s'en sert ; et la mort du moteur (tâche 5) est sortie de la
 > tranche pour la même raison. Le §14.2 listait par ailleurs le catalogue en **neuvième**
 > position, ce qui aurait laissé huit tâches sans appelant — c'est le §14.1 qui a raison
 > contre le §14.2, et c'est lui qu'on suit.
+>
+> Et la **tâche 9 bis** a été ajoutée par le **balayage pré-vol** de ce plan : ni la spec ni
+> la première rédaction ne branchaient `Page`, `parse_url` et `Loader` dans le moteur. C'est
+> la vingt-cinquième occurrence du défaut signature, trouvée avant d'avoir coûté une ligne
+> de code.
 
 | # | Ce qu'elle livre | Sans processus ? |
 |---|---|---|
@@ -184,6 +189,7 @@ l'appelant.
 | **7** | `Page` + `PlainTextPage` : repli à la largeur, défilement, `text_in_range` | ✅ unité seule |
 | **8** | `web/url` + les ~700 cas WHATWG — le meilleur rapport valeur/effort du chantier | ✅ unité seule |
 | **9** | `Loader` asynchrone (implémenté synchrone), `file:` et `data:` | ✅ unité seule |
+| **9 bis** | **Le moteur charge, met en page et peint pour de vrai.** Ajoutée par le balayage pré-vol : rien ne branchait les tâches 7, 8 et 9 | ✅ unité seule |
 | **10** | La barre d'URL, **souris d'abord** | ✅ unité seule |
 | **11** | Le moteur bloqué : `in_seq`, son écho dans `Status`, bande `[Attendre] [Arreter]` | fork réel |
 | **12** | La mesure de bande passante, les trois sondes, le balayage, la campagne du jalon | sondes |
@@ -2748,6 +2754,11 @@ namespace sshos::web {
 // sortie du processus : 0 quand le demon a ferme proprement, non nul sinon.
 int run_renderer(int sock_fd);
 
+// `<donnees>/web-journal.log`, ou vide si on ne sait pas ou. Jumelle de
+// daemon_journal_path(), et separee d'elle a dessein : un journal tenu par le
+// survivant ne peut pas raconter la mort de l'autre. (Branchee a la tache 5.)
+std::string web_journal_path();
+
 // L'ETAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
 // chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
 // viewport, l'URL et les frappes traversent le tuyau dans les deux sens.
@@ -3036,9 +3047,14 @@ class WebApp : public App {
   void send(const web::ToEngine& m);
   void pump_out();
   void rearm(bool want_write);
-  void announce_viewport();
-  Rect content_rect(const View& v) const;
   void draw_chrome(View v);
+
+  // UNE SEULE DEFINITION DE LA GEOMETRIE, et elle prend une Size, pas une
+  // View : render(), on_resize() et on_mouse() en ont besoin, et seul le
+  // premier a une View sous la main. Deux calculs de la meme geometrie sont
+  // exactement la faute qui a rendu un bouton de Modal incliquable le 20 aout
+  // 2026 -- draw() et hit() doivent lire LE MEME rectangle.
+  Rect content_rect(Size s) const;
 
   std::function<EngineProc()> launcher_;
   Host* host_ = nullptr;
@@ -3125,7 +3141,7 @@ void WebApp::attach(Host& host) {
   start_engine();
   if (error_.empty()) {
     send(web::ToEngine{web::Open{kTab}});
-    announce_viewport();
+    on_resize(size_);   // annonce le viewport initial, par le MEME chemin
     send(web::ToEngine{web::Navigate{kTab, url_}});
   }
 }
@@ -3160,27 +3176,20 @@ void WebApp::rearm(bool want_write) {
   watching_write_ = want_write;
 }
 
-void WebApp::announce_viewport() {
-  const Rect c = content_rect(View(*static_cast<Surface*>(nullptr), Rect{}));
-  (void)c;
-}
-
-Rect WebApp::content_rect(const View& v) const {
+Rect WebApp::content_rect(Size s) const {
   // Rangee 0 : la barre d'URL. Derniere rangee : la ligne d'etat. Une rangee
   // de plus pour la bande quand le moteur est mort (tache 5).
   const int haut = 1;
   const int bas = error_.empty() ? 1 : 2;
-  const int h = v.h() - haut - bas;
-  return Rect{0, haut, v.w(), h > 0 ? h : 0};
+  const int h = s.h - haut - bas;
+  return Rect{0, haut, s.w > 0 ? s.w : 0, h > 0 ? h : 0};
 }
 
 void WebApp::on_resize(Size s) {
   size_ = s;
-  const int haut = 1;
-  const int bas = error_.empty() ? 1 : 2;
-  const int h = s.h - haut - bas;
-  send(web::ToEngine{web::Viewport{kTab, static_cast<uint16_t>(s.w > 0 ? s.w : 0),
-                                   static_cast<uint16_t>(h > 0 ? h : 0)}});
+  const Rect c = content_rect(s);
+  send(web::ToEngine{web::Viewport{kTab, static_cast<uint16_t>(c.w),
+                                   static_cast<uint16_t>(c.h)}});
 }
 
 void WebApp::on_key(const KeyEvent& k) {
@@ -3190,7 +3199,7 @@ void WebApp::on_key(const KeyEvent& k) {
 }
 
 void WebApp::on_mouse(const MouseEvent& m) {
-  const Rect c = Rect{0, 1, size_.w, size_.h - 2};
+  const Rect c = content_rect(size_);
   if (!c.contains(m.x, m.y)) return;   // le chrome sera servi a la tache 10
   ++in_seq_;
   send(web::ToEngine{web::MouseIn{kTab, in_seq_, static_cast<uint8_t>(m.action),
@@ -3283,7 +3292,7 @@ void WebApp::render(View v) {
   draw_chrome(v);
   if (!have_grid_) return;
 
-  const Rect c = content_rect(v);
+  const Rect c = content_rect(Size{v.w(), v.h()});
   if (c.h <= 0 || c.w <= 0) return;
   View page = v.sub(c);
 
@@ -3302,12 +3311,17 @@ void WebApp::render(View v) {
 }  // namespace sshos
 ```
 
-⚠️ **`announce_viewport()` telle qu'écrite ci-dessus est un piège volontairement laissé
-visible : elle déréférence un pointeur nul.** Elle ne doit pas survivre à l'étape 6 — le
-calcul du viewport vit dans `on_resize`, qui a la taille sans avoir besoin d'une `View`.
-**La retirer, ainsi que sa déclaration dans le `.hpp`**, et appeler `on_resize(size_)`
-depuis `attach()` à sa place. Un balayage `tools/balayage.py --strict` la signalerait de
-toute façon comme née sans appelant utile ; autant ne pas la faire naître.
+⚠️ **Une seule fonction calcule la géométrie de la zone de contenu, et les trois appelants
+la relisent.** `render()`, `on_resize()` et `on_mouse()` passent tous par `content_rect()`.
+Ce n'est pas du rangement : deux calculs de la même géométrie sont **exactement** la faute
+qui a rendu un bouton de `Modal` peint sur le bureau et incliquable le 20 août 2026, et
+qu'on retrouvera à la tâche 5 (`ErrorBand`) puis à la tâche 10 (`UrlBar`). La règle du
+projet est `layout()` une fois, `draw()` et `hit()` relisent — ici, `content_rect()` une
+fois, et personne d'autre ne pose de rectangle.
+
+⚠️ **`attach()` annonce le viewport initial en appelant `on_resize(size_)`**, pas en
+recopiant son calcul. Une seconde voie vers le même message serait la même faute, une porte
+plus loin.
 
 - [ ] **Step 5 bis : les tests du cœur du moteur, sans un seul processus**
 
@@ -3977,6 +3991,9 @@ et c'est le genre de chose qu'on croit avoir écrit jusqu'à ce qu'un test le di
 **Files:**
 - Create: `src/apps/browser/band.hpp`, `src/apps/browser/band.cpp`
 - Modify: `src/apps/browser/browser.hpp`, `src/apps/browser/browser.cpp`
+- Modify: `src/web/renderer/renderer.hpp`, `src/web/renderer/renderer.cpp` (le journal **du
+  moteur** — voir l'étape 3)
+- Modify: `tools/couches.py` (l'exception nommée `web/renderer → daemon`)
 - Test: `tests/test_browser_band.cpp`, `tests/test_browser.cpp` *(ajouts)*
 
 **Interfaces:**
@@ -4161,7 +4178,7 @@ Donc dans `src/web/renderer/renderer.cpp`, au tout début de `run_renderer()` :
 // sous ASan/UBSan, le gestionnaire de la bibliotheque produit un rapport bien
 // plus riche, et l'ecraser serait une perte seche.
 RealPlatform plat;
-Journal journal(plat, web_journal_path());
+Journal journal(plat, web_journal_path());   // declaree dans renderer.hpp
 journal.note("demarrage pid=" + nombre(static_cast<unsigned>(::getpid())));
 arm_crash_note(journal.path());
 ```
@@ -4291,6 +4308,15 @@ class Interrupt {
   // A APPELER DANS TOUTE BOUCLE LONGUE.
   void poll();
 
+  // ARME L'ARRET. La Source et cette methode ne font PAS le meme travail, et
+  // il faut les deux : la Source est la POMPE -- elle lit le socketpair sans
+  // bloquer pendant qu'un travail long tourne, ce qui est la seule facon
+  // qu'un Stop parvienne au moteur occupe -- et request_stop() est le
+  // DRAPEAU que leve le decodage de ce Stop. Une pompe sans drapeau ne peut
+  // rien conclure ; un drapeau sans pompe n'est jamais leve pendant le seul
+  // moment ou il servirait.
+  void request_stop() { stopped_ = true; }
+
   [[nodiscard]] bool stopped() const { return stopped_; }
 
   // Pour le moteur, entre deux navigations.
@@ -4320,6 +4346,7 @@ class Interrupt {
 | `web_interrupt_without_a_source_never_stops` | Le défaut sûr : oublier la source ne fabrique pas un moteur qui s'arrête tout seul |
 | `web_interrupt_consults_its_source_once_per_interval` | Le corps chaud ne paie pas : 1 024 `poll()` → 4 consultations |
 | `web_interrupt_stays_stopped_once_stopped` | Un arrêt ne se « dé-demande » pas tout seul ; seul `reset()` le lève |
+| `web_interrupt_request_stop_needs_no_source` | Le drapeau et la pompe sont indépendants : `request_stop()` marche sur une `Interrupt` sans source, et c'est ce que la branche `Stop` du moteur utilise |
 | `web_interrupt_stops_a_ten_second_loop_in_far_less_than_a_hundred_ms` | **Le critère du §14.3**, mesuré : une boucle synthétique de 10 s doit sortir en < 100 ms |
 | `web_interrupt_reset_clears_the_operation_counter` | Sans ça, la première navigation après un arrêt hériterait d'un compteur à 255 et consulterait la source au premier tour — inoffensif, mais le test fige l'intention |
 
@@ -4525,6 +4552,117 @@ une précaution** : sans lui `nftw` suit les liens symboliques.
 
 ---
 
+# Tâche 9 bis — Le moteur charge, met en page et peint pour de vrai
+
+> 🔴 **Cette tâche a été ajoutée après coup, par le balayage pré-vol du plan, et il faut
+> dire pourquoi.** Les tâches 7, 8 et 9 livrent `PlainTextPage`, `parse_url` et `Loader` —
+> et **aucune tâche ne les branchait**. Le moteur serait resté le bouchon de la tâche 3
+> jusqu'à la fin du jalon, le critère n° 2 du §14.5 (« `file:///etc/os-release` s'affiche »)
+> n'aurait pas pu passer, et la branche `Stop` serait restée vide.
+>
+> C'est **le défaut signature du projet, dans le plan écrit pour l'éviter** — vingt-cinquième
+> occurrence, trouvée avant d'avoir coûté une ligne de code. C'est la meilleure démonstration
+> possible qu'il ne faut pas sauter ce balayage.
+
+**Ce que cette tâche livre :** `compose()` cesse de peindre une grille fixe. Le moteur
+**analyse** l'URL, **charge**, **met en page** et **peint** — et `Stop` arrête tout ça.
+
+**Files:**
+- Modify: `src/web/renderer/renderer.hpp`, `src/web/renderer/renderer.cpp`
+- Test: `tests/test_web_renderer.cpp` *(ajouts)*
+
+**Interfaces:**
+- Consumes: `web::Interrupt` (t. 6), `web::PlainTextPage` / `web::Page` (t. 7),
+  `web::parse_url` (t. 8), `web::Loader` / `Request` / `Response` (t. 9).
+- Produces : `RendererCore` gagne `[[nodiscard]] bool pump(int fd)` et un
+  `std::deque<ToEngine> inbox_`.
+
+---
+
+- [ ] **Step 1 : séparer le décodage du traitement**
+
+`RendererCore::feed()` fait aujourd'hui les deux d'un coup. Les séparer est **ce qui rend la
+pompe d'interruption possible** :
+
+```
+feed()   : octets -> inbox_                 (decodage seul)
+run()    : inbox_ -> sortie                 (traitement seul)
+pump(fd) : lecture NON BLOQUANTE -> inbox_, rend vrai si un Stop y est entre
+```
+
+⚠️ **`pump()` ne traite RIEN**, il ne fait qu'alimenter `inbox_`. Un message lu pendant un
+travail long doit être **traité après**, pas au milieu — traiter un `Navigate` depuis
+l'intérieur d'une mise en page ferait bouger le document sous les pieds de celui qui le
+parcourt. C'est la même raison qui fait que `Host::open_app()` attend le tour suivant.
+
+- [ ] **Step 2 : la pompe et le drapeau, branchés**
+
+Dans `run_renderer()` :
+
+```cpp
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(sock_fd); });
+  core.set_interrupt(interrupt);
+```
+
+et dans `RendererCore::run()`, la branche qui était vide depuis la tâche 3 :
+
+```cpp
+                   [&](const Stop&) { interrupt_->request_stop(); },
+```
+
+**C'est le changement d'une ligne annoncé au §14.1, et ce changement d'une ligne *est* la
+preuve de l'appelant.** Quatre autres tombent dans la même étape : `Interrupt` en gagne deux
+(`Loader::poll`, `Page::layout`), `parse_url` un, `Loader::cancel` un.
+
+- [ ] **Step 3 : le vrai `compose()`**
+
+```
+Navigate   -> parse_url(url, base) -> Loader::start(Request{url})   (ne bloque pas)
+run()      -> Loader::poll(*interrupt_) -> Response -> PlainTextPage(body)
+                                        -> page_->layout(cols, *interrupt_) -> dirty
+compose()  -> page_->paint(grid, scroll_, rows)
+Viewport   -> layout a nouveau (la largeur a change)
+defilement -> scroll_ change, dirty, **AUCUN layout**
+```
+
+⚠️ **Le défilement ne relance JAMAIS la mise en page**, et c'est la propriété qui décide de
+tout : repeindre depuis une liste d'affichage ≈ **50 µs**, une mise en page complète ≈
+**1 ms**, le budget de trame est **33 ms**.
+
+⚠️ **Une URL invalide, un fichier absent ou un schéma non supporté peignent une page qui le
+DIT**, avec la raison nommée que porte `Response::error`. Jamais un écran vide : un écran
+vide est indiscernable d'une page vide, et c'est le même argument que la bande de la tâche 5.
+
+**Les cas, et ce que chacun prouve :**
+
+| Cas | Ce qu'il prouve |
+|---|---|
+| `web_renderer_paints_the_contents_of_a_local_file` | **Le critère n° 2 du §14.5**, enfin atteignable |
+| `web_renderer_rewraps_when_the_viewport_narrows` | Le critère n° 3 : `Viewport` → `layout` → grille |
+| `web_renderer_scrolling_does_not_relayout` | Le compteur de `layout()` ne bouge pas après 100 défilements |
+| `web_renderer_names_the_reason_a_url_could_not_be_loaded` | Fichier absent, schéma non supporté, URL invalide : trois raisons **nommées**, aucun écran vide |
+| `web_renderer_stop_aborts_a_long_layout` | **`Stop` a un appelant**, et la couture de la tâche 6 aussi |
+| `web_renderer_a_navigate_arriving_during_a_long_layout_is_handled_after_it` | `pump()` alimente, il ne traite pas — le document ne bouge pas sous les pieds de celui qui le parcourt |
+| `web_renderer_scroll_is_clamped_to_the_document` | Défiler sous la fin ne peint pas du vide au hasard |
+| `web_renderer_a_second_navigate_cancels_the_first` | Le chargement précédent est annulé, pas empilé — et `Loader::cancel()` gagne son appelant de **production** |
+
+- [ ] **Step 4 : campagne de mutation, puis commit**
+
+```bash
+cp tools/mutation.py /var/tmp/camp_t9bis.py
+# FILES = ["src/web/renderer/renderer.cpp"]
+# FILTERS = ["web_renderer"]
+DRY=1 python3 /var/tmp/camp_t9bis.py && python3 -u /var/tmp/camp_t9bis.py > /var/tmp/camp_t9bis.log
+```
+
+```bash
+git add src/web/renderer tests/test_web_renderer.cpp
+git commit -m "feat(navigateur): le moteur charge, met en page et peint -- et Stop arrete tout"
+```
+
+---
+
 # Tâche 10 — La barre d'URL, souris d'abord
 
 ⚠️ **« La souris d'abord » est la règle du projet, et elle a déjà dû être redite une fois**
@@ -4691,7 +4829,7 @@ global dans `src/web/`, `main.cpp` hors de `sshos_core`) · et le **bilan** ci-d
 À remplir en le mesurant, jamais en le citant :
 
 ```
-Taches : 13
+Taches : 14
 Cas ajoutes : ___        (grep -ch '^TEST(' tests/*.cpp | awk '{s+=$1} END {print s}')
 Mutations jouees : ___   morteres : ___   survivantes devenues des cas : ___
 Equivalences declarees sur place : ___    Mutations invalides (-Werror) : ___
