@@ -229,7 +229,12 @@ filet. Aucun cas n'est modifié.
   - `sshos::ByteSink{std::string& out}` — `u8(uint8_t)`, `u16(uint16_t)`, `u32(uint32_t)`,
     `str(std::string_view)`.
   - `sshos::ByteReader{std::string_view}` — `u8()`, `u16()`, `u32()`, `str()`,
-    `bool ok() const`, `size_t pos() const`, `[[nodiscard]] bool exhausted() const`.
+    `[[nodiscard]] bool ok() const`, `[[nodiscard]] bool exhausted() const`.
+    ⚠️ **Pas de `pos()`** : la première rédaction en portait une, et la revue de la tâche 0
+    a montré qu'elle n'avait **aucun appelant** — ni en production, ni en test, ni dans un
+    seul des treize briefs suivants. Une méthode née sans appelant ne doit pas naître ; le
+    jour où un décalage d'octets servira, elle reviendra **avec** son appelant, et ce
+    changement d'une ligne sera la preuve.
   - `sshos::FrameLimits{size_t max_body; size_t max_buffer; size_t release_capacity;}`
   - `sshos::kFrameHeaderSize` (= 5), `sshos::Frame{uint8_t tag; std::string_view body;}`
   - `sshos::FrameReader{FrameLimits}` — `void feed(std::string_view)`,
@@ -319,13 +324,22 @@ class ByteReader {
   std::string str() {
     const uint32_t n = u32();
     if (!ok_ || i_ + n > s_.size()) { ok_ = false; return {}; }
-    std::string out(s_.substr(i_, n));
+    // ACCOLADES, PAS PARENTHESES, et ce n'est pas du style : le motif DECL de
+    // tools/balayage.py (l. 69) exige une parenthese apres l'identifiant, donc
+    // `std::string out(...)` se fait prendre pour une DECLARATION DE FONCTION
+    // et ressort en faux positif a chaque passage du balayage. Les accolades
+    // font disparaitre le probleme a sa source -- ce qui vaut infiniment mieux
+    // que de poser une exemption dans un outil de verification que ce projet a
+    // deja pris en defaut deux fois.
+    std::string out{s_.substr(i_, n)};
     i_ += n;
     return out;
   }
 
-  bool ok() const { return ok_; }
-  size_t pos() const { return i_; }
+  // [[nodiscard]] comme exhausted() juste en dessous et failed() sur la classe
+  // soeur : le §15.1 de la spec pose la regle sur tout ce qui VERIFIE ou parse,
+  // et un resultat de verification ignore devient une erreur de compilation.
+  [[nodiscard]] bool ok() const { return ok_; }
 
   // TOUT a ete lu, et rien n'a echoue. C'est le predicat exact que proto.cpp
   // ecrivait `!r.ok || r.i != len` : un corps qui laisse des octets non
