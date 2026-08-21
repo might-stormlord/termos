@@ -53,6 +53,11 @@ viennent du §4 de `docs/REPRISE.md` et du §2 de la spec.
 - **Un thread, un `epoll`, aucun mutex** *dans le démon*. Le moteur, lui, a le droit de
   bloquer — c'est toute la raison d'être de la décision 3.3.
 - **`render()` ne touche ni au disque ni au réseau.** Vaut pour l'`App` mince.
+- ⚠️ **LES BLOCS DE CODE DE CE PLAN SONT ÉCRITS SANS ACCENTS DANS LEURS COMMENTAIRES.**
+  C'est un artefact de rédaction, **pas une décision** — et la tâche 0 s'y est fait prendre :
+  un commentaire accentué de `proto.cpp` a perdu ses accents en déménageant dans
+  `framing.cpp`. **En transcrivant un bloc de code de ce plan, restaurer les accents.**
+  « Verbatim » porte sur le code, jamais sur l'orthographe des commentaires.
 - **Commentaires en français ACCENTUÉ**, identifiants en **anglais** : `PascalCase` types,
   `snake_case` méthodes, `snake_case_` membres, `kPascalCase` constantes, `enum class`
   systématique, API de test suffixées **`_for_tests`** (c'est ce qui rend `balayage.py`
