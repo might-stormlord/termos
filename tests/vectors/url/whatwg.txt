@@ -1,0 +1,924 @@
+# VECTEURS WHATWG URL -- genere par tools/vecteurs.py, NE PAS EDITER A LA MAIN.
+#
+# Source amont : https://github.com/web-platform-tests/wpt
+#                 fichier url/resources/urltestdata.json
+#                 commit 181476aa16e8b28a07698bef3a0275fa53dd22e5 (2026-07-03),
+#                 dernier commit ayant touche ce fichier au moment de la
+#                 conversion -- pas juste "master", qui bouge.
+# SHA-256 du fichier JSON amont converti : 355c9f1e5f34aae66ba8adfabf3c853f5cd30ea22964ef7a53eb292e7975d81e
+# Date de conversion : 2026-08-22
+# Nombre de cas (hors commentaires) : 891
+#
+# Licence de la source : BSD a 3 clauses, Copyright (c) web-platform-tests
+# contributors (lue dans LICENSE.md du depot le 22 aout 2026). Ce sont des
+# VECTEURS DE TEST -- de la donnee, jamais de l'implementation empruntee ;
+# voir §15.4 de docs/superpowers/specs/2026-08-21-navigateur-design.md.
+#
+# Verifie hors ligne contre une seconde copie independante, plus ancienne,
+# vendue par le crate Rust `url` (819 cas, SHA-256
+# 58d67bea710d5f46324fe6841df5fd82090fe4ec2d882bc0fc7c1784d4771884) : 809 des
+# 819 cas communs concordent a l'identique. Les 10 divergences s'expliquent
+# toutes par une evolution du Standard depuis l'ancienne revision : 8 cas
+# d'hote deja-ASCII en forme "xn--..." (ex. "a.b.c.xn--pokxncvks") que la
+# copie ancienne rejette et que la copie recente accepte -- le Standard
+# accepte desormais tout domaine ASCII tel quel, mis en minuscules, "en
+# raison de la compatibilite web" (section 3.3, "domain parser") -- et 2 cas
+# ou U+005E (^) est desormais dans le path percent-encode set, absent de la
+# copie ancienne. Le fichier ci-dessous suit la revision RECENTE (amont).
+#
+# Format : voir le docstring de tools/vecteurs.py. Une ligne de donnee = 14
+# colonnes separees par une TABULATION :
+#   id  has_base  base  input  outcome  protocol  username  password
+#   hostname  port  pathname  search  hash  href
+# Les lignes commencant par '#' sont des commentaires, ignorees a la lecture.
+0	1	http://example.org/foo/bar	http://example\t.\norg	ok	http:			example.org		/			http://example.org/
+1	1	http://example.org/foo/bar	http://user:pass@foo:21/bar;par?b#c	ok	http:	user	pass	foo	21	/bar;par	?b	#c	http://user:pass@foo:21/bar;par?b#c
+2	0		https://test:@test	ok	https:	test		test		/			https://test@test/
+3	0		https://:@test	ok	https:			test		/			https://test/
+4	0		non-special://test:@test/x	ok	non-special:	test		test		/x			non-special://test@test/x
+5	0		non-special://:@test/x	ok	non-special:			test		/x			non-special://test/x
+6	1	http://example.org/foo/bar	http:foo.com	ok	http:			example.org		/foo/foo.com			http://example.org/foo/foo.com
+7	1	http://example.org/foo/bar	\t   :foo.com   \n	ok	http:			example.org		/foo/:foo.com			http://example.org/foo/:foo.com
+8	1	http://example.org/foo/bar	 foo.com  	ok	http:			example.org		/foo/foo.com			http://example.org/foo/foo.com
+9	1	http://example.org/foo/bar	a:\t foo.com	ok	a:					 foo.com			a: foo.com
+10	1	http://example.org/foo/bar	http://f:21/ b ? d # e 	ok	http:			f	21	/%20b%20	?%20d%20	#%20e	http://f:21/%20b%20?%20d%20#%20e
+11	0		lolscheme:x x#x x	ok	lolscheme:					x x		#x%20x	lolscheme:x x#x%20x
+12	1	http://example.org/foo/bar	http://f:/c	ok	http:			f		/c			http://f/c
+13	1	http://example.org/foo/bar	http://f:0/c	ok	http:			f	0	/c			http://f:0/c
+14	1	http://example.org/foo/bar	http://f:00000000000000/c	ok	http:			f	0	/c			http://f:0/c
+15	1	http://example.org/foo/bar	http://f:00000000000000000000080/c	ok	http:			f		/c			http://f/c
+16	1	http://example.org/foo/bar	http://f:b/c	fail									
+17	1	http://example.org/foo/bar	http://f: /c	fail									
+18	1	http://example.org/foo/bar	http://f:\n/c	ok	http:			f		/c			http://f/c
+19	1	http://example.org/foo/bar	http://f:fifty-two/c	fail									
+20	1	http://example.org/foo/bar	http://f:999999/c	fail									
+21	1	http://example.org/foo/bar	non-special://f:999999/c	fail									
+22	1	http://example.org/foo/bar	http://f: 21 / b ? d # e 	fail									
+23	1	http://example.org/foo/bar		ok	http:			example.org		/foo/bar			http://example.org/foo/bar
+24	1	http://example.org/foo/bar	  \t	ok	http:			example.org		/foo/bar			http://example.org/foo/bar
+25	1	http://example.org/foo/bar	:foo.com/	ok	http:			example.org		/foo/:foo.com/			http://example.org/foo/:foo.com/
+26	1	http://example.org/foo/bar	:foo.com\\	ok	http:			example.org		/foo/:foo.com/			http://example.org/foo/:foo.com/
+27	1	http://example.org/foo/bar	:	ok	http:			example.org		/foo/:			http://example.org/foo/:
+28	1	http://example.org/foo/bar	:a	ok	http:			example.org		/foo/:a			http://example.org/foo/:a
+29	1	http://example.org/foo/bar	:/	ok	http:			example.org		/foo/:/			http://example.org/foo/:/
+30	1	http://example.org/foo/bar	:\\	ok	http:			example.org		/foo/:/			http://example.org/foo/:/
+31	1	http://example.org/foo/bar	:#	ok	http:			example.org		/foo/:			http://example.org/foo/:#
+32	1	http://example.org/foo/bar	#	ok	http:			example.org		/foo/bar			http://example.org/foo/bar#
+33	1	http://example.org/foo/bar	#/	ok	http:			example.org		/foo/bar		#/	http://example.org/foo/bar#/
+34	1	http://example.org/foo/bar	#\\	ok	http:			example.org		/foo/bar		#\\	http://example.org/foo/bar#\\
+35	1	http://example.org/foo/bar	#;?	ok	http:			example.org		/foo/bar		#;?	http://example.org/foo/bar#;?
+36	1	http://example.org/foo/bar	?	ok	http:			example.org		/foo/bar			http://example.org/foo/bar?
+37	1	http://example.org/foo/bar	/	ok	http:			example.org		/			http://example.org/
+38	1	http://example.org/foo/bar	:23	ok	http:			example.org		/foo/:23			http://example.org/foo/:23
+39	1	http://example.org/foo/bar	/:23	ok	http:			example.org		/:23			http://example.org/:23
+40	1	http://example.org/foo/bar	\\x	ok	http:			example.org		/x			http://example.org/x
+41	1	http://example.org/foo/bar	\\\\x\\hello	ok	http:			x		/hello			http://x/hello
+42	1	http://example.org/foo/bar	::	ok	http:			example.org		/foo/::			http://example.org/foo/::
+43	1	http://example.org/foo/bar	::23	ok	http:			example.org		/foo/::23			http://example.org/foo/::23
+44	1	http://example.org/foo/bar	foo://	ok	foo:								foo://
+45	1	http://example.org/foo/bar	http://a:b@c:29/d	ok	http:	a	b	c	29	/d			http://a:b@c:29/d
+46	0		http://é@é	ok	http:	%C3%A9		xn--9ca		/			http://%C3%A9@xn--9ca/
+47	0		http://é@example.com	ok	http:	%C3%A9		example.com		/			http://%C3%A9@example.com/
+48	1	http://example.org/foo/bar	http::@c:29	ok	http:			example.org		/foo/:@c:29			http://example.org/foo/:@c:29
+49	1	http://example.org/foo/bar	http://&a:foo(b]c@d:2/	ok	http:	&a	foo(b%5Dc	d	2	/			http://&a:foo(b%5Dc@d:2/
+50	1	http://example.org/foo/bar	http://::@c@d:2	ok	http:		%3A%40c	d	2	/			http://:%3A%40c@d:2/
+51	1	http://example.org/foo/bar	http://foo.com:b@d/	ok	http:	foo.com	b	d		/			http://foo.com:b@d/
+52	1	http://example.org/foo/bar	http://foo.com/\\@	ok	http:			foo.com		//@			http://foo.com//@
+53	1	http://example.org/foo/bar	http:\\\\foo.com\\	ok	http:			foo.com		/			http://foo.com/
+54	1	http://example.org/foo/bar	http:\\\\a\\b:c\\d@foo.com\\	ok	http:			a		/b:c/d@foo.com/			http://a/b:c/d@foo.com/
+55	0		http://a:b@c\\	ok	http:	a	b	c		/			http://a:b@c/
+56	0		ws://a@b\\c	ok	ws:	a		b		/c			ws://a@b/c
+57	1	http://example.org/foo/bar	foo:/	ok	foo:					/			foo:/
+58	1	http://example.org/foo/bar	foo:/bar.com/	ok	foo:					/bar.com/			foo:/bar.com/
+59	1	http://example.org/foo/bar	foo://///////	ok	foo:					///////			foo://///////
+60	1	http://example.org/foo/bar	foo://///////bar.com/	ok	foo:					///////bar.com/			foo://///////bar.com/
+61	1	http://example.org/foo/bar	foo:////://///	ok	foo:					//://///			foo:////://///
+62	1	http://example.org/foo/bar	c:/foo	ok	c:					/foo			c:/foo
+63	1	http://example.org/foo/bar	//foo/bar	ok	http:			foo		/bar			http://foo/bar
+64	1	http://example.org/foo/bar	http://foo/path;a??e#f#g	ok	http:			foo		/path;a	??e	#f#g	http://foo/path;a??e#f#g
+65	1	http://example.org/foo/bar	http://foo/abcd?efgh?ijkl	ok	http:			foo		/abcd	?efgh?ijkl		http://foo/abcd?efgh?ijkl
+66	1	http://example.org/foo/bar	http://foo/abcd#foo?bar	ok	http:			foo		/abcd		#foo?bar	http://foo/abcd#foo?bar
+67	1	http://example.org/foo/bar	[61:24:74]:98	ok	http:			example.org		/foo/[61:24:74]:98			http://example.org/foo/[61:24:74]:98
+68	1	http://example.org/foo/bar	http:[61:27]/:foo	ok	http:			example.org		/foo/[61:27]/:foo			http://example.org/foo/[61:27]/:foo
+69	1	http://example.org/foo/bar	http://[1::2]:3:4	fail									
+70	1	http://example.org/foo/bar	http://2001::1	fail									
+71	1	http://example.org/foo/bar	http://2001::1]	fail									
+72	1	http://example.org/foo/bar	http://2001::1]:80	fail									
+73	1	http://example.org/foo/bar	http://[2001::1]	ok	http:			[2001::1]		/			http://[2001::1]/
+74	1	http://example.org/foo/bar	http://[::127.0.0.1]	ok	http:			[::7f00:1]		/			http://[::7f00:1]/
+75	1	http://example.org/foo/bar	http://[::127.0.0.1.]	fail									
+76	1	http://example.org/foo/bar	http://[0:0:0:0:0:0:13.1.68.3]	ok	http:			[::d01:4403]		/			http://[::d01:4403]/
+77	1	http://example.org/foo/bar	http://[2001::1]:80	ok	http:			[2001::1]		/			http://[2001::1]/
+78	1	http://example.org/foo/bar	http:/example.com/	ok	http:			example.org		/example.com/			http://example.org/example.com/
+79	1	http://example.com/	http:/	ok	http:			example.com		/			http://example.com/
+80	1	http://example.org/foo/bar	ftp:/example.com/	ok	ftp:			example.com		/			ftp://example.com/
+81	1	http://example.org/foo/bar	https:/example.com/	ok	https:			example.com		/			https://example.com/
+82	1	http://example.org/foo/bar	madeupscheme:/example.com/	ok	madeupscheme:					/example.com/			madeupscheme:/example.com/
+83	1	http://example.org/foo/bar	file:/example.com/	ok	file:					/example.com/			file:///example.com/
+84	0		file://example:1/	fail									
+85	0		file://example:test/	fail									
+86	0		file://example%/	fail									
+87	0		file://[example]/	fail									
+88	1	http://example.org/foo/bar	ftps:/example.com/	ok	ftps:					/example.com/			ftps:/example.com/
+89	1	http://example.org/foo/bar	gopher:/example.com/	ok	gopher:					/example.com/			gopher:/example.com/
+90	1	http://example.org/foo/bar	ws:/example.com/	ok	ws:			example.com		/			ws://example.com/
+91	1	http://example.org/foo/bar	wss:/example.com/	ok	wss:			example.com		/			wss://example.com/
+92	1	http://example.org/foo/bar	data:/example.com/	ok	data:					/example.com/			data:/example.com/
+93	1	http://example.org/foo/bar	javascript:/example.com/	ok	javascript:					/example.com/			javascript:/example.com/
+94	1	http://example.org/foo/bar	mailto:/example.com/	ok	mailto:					/example.com/			mailto:/example.com/
+95	1	http://example.org/foo/bar	http:example.com/	ok	http:			example.org		/foo/example.com/			http://example.org/foo/example.com/
+96	1	http://example.org/foo/bar	ftp:example.com/	ok	ftp:			example.com		/			ftp://example.com/
+97	1	http://example.org/foo/bar	https:example.com/	ok	https:			example.com		/			https://example.com/
+98	1	http://example.org/foo/bar	madeupscheme:example.com/	ok	madeupscheme:					example.com/			madeupscheme:example.com/
+99	1	http://example.org/foo/bar	ftps:example.com/	ok	ftps:					example.com/			ftps:example.com/
+100	1	http://example.org/foo/bar	gopher:example.com/	ok	gopher:					example.com/			gopher:example.com/
+101	1	http://example.org/foo/bar	ws:example.com/	ok	ws:			example.com		/			ws://example.com/
+102	1	http://example.org/foo/bar	wss:example.com/	ok	wss:			example.com		/			wss://example.com/
+103	1	http://example.org/foo/bar	data:example.com/	ok	data:					example.com/			data:example.com/
+104	1	http://example.org/foo/bar	javascript:example.com/	ok	javascript:					example.com/			javascript:example.com/
+105	1	http://example.org/foo/bar	mailto:example.com/	ok	mailto:					example.com/			mailto:example.com/
+106	1	http://example.org/foo/bar	/a/b/c	ok	http:			example.org		/a/b/c			http://example.org/a/b/c
+107	1	http://example.org/foo/bar	/a/ /c	ok	http:			example.org		/a/%20/c			http://example.org/a/%20/c
+108	1	http://example.org/foo/bar	/a%2fc	ok	http:			example.org		/a%2fc			http://example.org/a%2fc
+109	1	http://example.org/foo/bar	/a/%2f/c	ok	http:			example.org		/a/%2f/c			http://example.org/a/%2f/c
+110	1	http://example.org/foo/bar	#β	ok	http:			example.org		/foo/bar		#%CE%B2	http://example.org/foo/bar#%CE%B2
+111	1	http://example.org/foo/bar	data:text/html,test#test	ok	data:					text/html,test		#test	data:text/html,test#test
+112	1	http://example.org/foo/bar	tel:1234567890	ok	tel:					1234567890			tel:1234567890
+113	1	http://example.org/	ssh://example.com/foo/bar.git	ok	ssh:			example.com		/foo/bar.git			ssh://example.com/foo/bar.git
+114	1	file:///tmp/mock/path	file:c:\\foo\\bar.html	ok	file:					/c:/foo/bar.html			file:///c:/foo/bar.html
+115	1	file:///tmp/mock/path	  File:c|////foo\\bar.html	ok	file:					/c:////foo/bar.html			file:///c:////foo/bar.html
+116	1	file:///tmp/mock/path	C|/foo/bar	ok	file:					/C:/foo/bar			file:///C:/foo/bar
+117	1	file:///tmp/mock/path	/C|\\foo\\bar	ok	file:					/C:/foo/bar			file:///C:/foo/bar
+118	1	file:///tmp/mock/path	//C|/foo/bar	ok	file:					/C:/foo/bar			file:///C:/foo/bar
+119	1	file:///tmp/mock/path	//server/file	ok	file:			server		/file			file://server/file
+120	1	file:///tmp/mock/path	\\\\server\\file	ok	file:			server		/file			file://server/file
+121	1	file:///tmp/mock/path	/\\server/file	ok	file:			server		/file			file://server/file
+122	1	file:///tmp/mock/path	file:///foo/bar.txt	ok	file:					/foo/bar.txt			file:///foo/bar.txt
+123	1	file:///tmp/mock/path	file:///home/me	ok	file:					/home/me			file:///home/me
+124	1	file:///tmp/mock/path	//	ok	file:					/			file:///
+125	1	file:///tmp/mock/path	///	ok	file:					/			file:///
+126	1	file:///tmp/mock/path	///test	ok	file:					/test			file:///test
+127	1	file:///tmp/mock/path	file://test	ok	file:			test		/			file://test/
+128	1	file:///tmp/mock/path	file://localhost	ok	file:					/			file:///
+129	1	file:///tmp/mock/path	file://localhost/	ok	file:					/			file:///
+130	1	file:///tmp/mock/path	file://localhost/test	ok	file:					/test			file:///test
+131	1	file:///tmp/mock/path	test	ok	file:					/tmp/mock/test			file:///tmp/mock/test
+132	1	file:///tmp/mock/path	file:test	ok	file:					/tmp/mock/test			file:///tmp/mock/test
+133	0		file:///w|m	ok	file:					/w|m			file:///w|m
+134	0		file:///w||m	ok	file:					/w||m			file:///w||m
+135	0		file:///w|/m	ok	file:					/w:/m			file:///w:/m
+136	0		file:C|/m/	ok	file:					/C:/m/			file:///C:/m/
+137	0		file:C||/m/	ok	file:					/C||/m/			file:///C||/m/
+138	0		http://example.com/././foo	ok	http:			example.com		/foo			http://example.com/foo
+139	0		http://example.com/./.foo	ok	http:			example.com		/.foo			http://example.com/.foo
+140	0		http://example.com/foo/.	ok	http:			example.com		/foo/			http://example.com/foo/
+141	0		http://example.com/foo/./	ok	http:			example.com		/foo/			http://example.com/foo/
+142	0		http://example.com/foo/bar/..	ok	http:			example.com		/foo/			http://example.com/foo/
+143	0		http://example.com/foo/bar/../	ok	http:			example.com		/foo/			http://example.com/foo/
+144	0		http://example.com/foo/..bar	ok	http:			example.com		/foo/..bar			http://example.com/foo/..bar
+145	0		http://example.com/foo/bar/../ton	ok	http:			example.com		/foo/ton			http://example.com/foo/ton
+146	0		http://example.com/foo/bar/../ton/../../a	ok	http:			example.com		/a			http://example.com/a
+147	0		http://example.com/foo/../../..	ok	http:			example.com		/			http://example.com/
+148	0		http://example.com/foo/../../../ton	ok	http:			example.com		/ton			http://example.com/ton
+149	0		http://example.com/foo/%2e	ok	http:			example.com		/foo/			http://example.com/foo/
+150	0		http://example.com/foo/%2e%2	ok	http:			example.com		/foo/%2e%2			http://example.com/foo/%2e%2
+151	0		http://example.com/foo/%2e./%2e%2e/.%2e/%2e.bar	ok	http:			example.com		/%2e.bar			http://example.com/%2e.bar
+152	0		http://example.com////../..	ok	http:			example.com		//			http://example.com//
+153	0		http://example.com/foo/bar//../..	ok	http:			example.com		/foo/			http://example.com/foo/
+154	0		http://example.com/foo/bar//..	ok	http:			example.com		/foo/bar/			http://example.com/foo/bar/
+155	0		http://example.com/foo	ok	http:			example.com		/foo			http://example.com/foo
+156	0		http://example.com/%20foo	ok	http:			example.com		/%20foo			http://example.com/%20foo
+157	0		http://example.com/foo%	ok	http:			example.com		/foo%			http://example.com/foo%
+158	0		http://example.com/foo%2	ok	http:			example.com		/foo%2			http://example.com/foo%2
+159	0		http://example.com/foo%2zbar	ok	http:			example.com		/foo%2zbar			http://example.com/foo%2zbar
+160	0		http://example.com/foo%2Â©zbar	ok	http:			example.com		/foo%2%C3%82%C2%A9zbar			http://example.com/foo%2%C3%82%C2%A9zbar
+161	0		http://example.com/foo%41%7a	ok	http:			example.com		/foo%41%7a			http://example.com/foo%41%7a
+162	0		http://example.com/foo\t%91	ok	http:			example.com		/foo%C2%91%91			http://example.com/foo%C2%91%91
+163	0		http://example.com/foo%00%51	ok	http:			example.com		/foo%00%51			http://example.com/foo%00%51
+164	0		http://example.com/(%28:%3A%29)	ok	http:			example.com		/(%28:%3A%29)			http://example.com/(%28:%3A%29)
+165	0		http://example.com/%3A%3a%3C%3c	ok	http:			example.com		/%3A%3a%3C%3c			http://example.com/%3A%3a%3C%3c
+166	0		http://example.com/foo\tbar	ok	http:			example.com		/foobar			http://example.com/foobar
+167	0		http://example.com\\\\foo\\\\bar	ok	http:			example.com		//foo//bar			http://example.com//foo//bar
+168	0		http://example.com/%7Ffp3%3Eju%3Dduvgw%3Dd	ok	http:			example.com		/%7Ffp3%3Eju%3Dduvgw%3Dd			http://example.com/%7Ffp3%3Eju%3Dduvgw%3Dd
+169	0		http://example.com/@asdf%40	ok	http:			example.com		/@asdf%40			http://example.com/@asdf%40
+170	0		http://example.com/你好你好	ok	http:			example.com		/%E4%BD%A0%E5%A5%BD%E4%BD%A0%E5%A5%BD			http://example.com/%E4%BD%A0%E5%A5%BD%E4%BD%A0%E5%A5%BD
+171	0		http://example.com/‥/foo	ok	http:			example.com		/%E2%80%A5/foo			http://example.com/%E2%80%A5/foo
+172	0		http://example.com/﻿/foo	ok	http:			example.com		/%EF%BB%BF/foo			http://example.com/%EF%BB%BF/foo
+173	0		http://example.com/‮/foo/‭/bar	ok	http:			example.com		/%E2%80%AE/foo/%E2%80%AD/bar			http://example.com/%E2%80%AE/foo/%E2%80%AD/bar
+174	0		http://www.google.com/foo?bar=baz#	ok	http:			www.google.com		/foo	?bar=baz		http://www.google.com/foo?bar=baz#
+175	0		http://www.google.com/foo?bar=baz# »	ok	http:			www.google.com		/foo	?bar=baz	#%20%C2%BB	http://www.google.com/foo?bar=baz#%20%C2%BB
+176	0		data:test# »	ok	data:					test		#%20%C2%BB	data:test#%20%C2%BB
+177	0		http://www.google.com	ok	http:			www.google.com		/			http://www.google.com/
+178	0		http://192.0x00A80001	ok	http:			192.168.0.1		/			http://192.168.0.1/
+179	0		http://www/foo%2Ehtml	ok	http:			www		/foo%2Ehtml			http://www/foo%2Ehtml
+180	0		http://www/foo/%2E/html	ok	http:			www		/foo/html			http://www/foo/html
+181	0		http://user:pass@/	fail									
+182	0		http://%25DOMAIN:foobar@foodomain.com/	ok	http:	%25DOMAIN	foobar	foodomain.com		/			http://%25DOMAIN:foobar@foodomain.com/
+183	0		http:\\\\www.google.com\\foo	ok	http:			www.google.com		/foo			http://www.google.com/foo
+184	0		http://foo:80/	ok	http:			foo		/			http://foo/
+185	0		http://foo:81/	ok	http:			foo	81	/			http://foo:81/
+186	0		httpa://foo:80/	ok	httpa:			foo	80	/			httpa://foo:80/
+187	0		http://foo:-80/	fail									
+188	0		https://foo:443/	ok	https:			foo		/			https://foo/
+189	0		https://foo:80/	ok	https:			foo	80	/			https://foo:80/
+190	0		ftp://foo:21/	ok	ftp:			foo		/			ftp://foo/
+191	0		ftp://foo:80/	ok	ftp:			foo	80	/			ftp://foo:80/
+192	0		gopher://foo:70/	ok	gopher:			foo	70	/			gopher://foo:70/
+193	0		gopher://foo:443/	ok	gopher:			foo	443	/			gopher://foo:443/
+194	0		ws://foo:80/	ok	ws:			foo		/			ws://foo/
+195	0		ws://foo:81/	ok	ws:			foo	81	/			ws://foo:81/
+196	0		ws://foo:443/	ok	ws:			foo	443	/			ws://foo:443/
+197	0		ws://foo:815/	ok	ws:			foo	815	/			ws://foo:815/
+198	0		wss://foo:80/	ok	wss:			foo	80	/			wss://foo:80/
+199	0		wss://foo:81/	ok	wss:			foo	81	/			wss://foo:81/
+200	0		wss://foo:443/	ok	wss:			foo		/			wss://foo/
+201	0		wss://foo:815/	ok	wss:			foo	815	/			wss://foo:815/
+202	0		http:/example.com/	ok	http:			example.com		/			http://example.com/
+203	0		ftp:/example.com/	ok	ftp:			example.com		/			ftp://example.com/
+204	0		https:/example.com/	ok	https:			example.com		/			https://example.com/
+205	0		madeupscheme:/example.com/	ok	madeupscheme:					/example.com/			madeupscheme:/example.com/
+206	0		file:/example.com/	ok	file:					/example.com/			file:///example.com/
+207	0		ftps:/example.com/	ok	ftps:					/example.com/			ftps:/example.com/
+208	0		gopher:/example.com/	ok	gopher:					/example.com/			gopher:/example.com/
+209	0		ws:/example.com/	ok	ws:			example.com		/			ws://example.com/
+210	0		wss:/example.com/	ok	wss:			example.com		/			wss://example.com/
+211	0		data:/example.com/	ok	data:					/example.com/			data:/example.com/
+212	0		javascript:/example.com/	ok	javascript:					/example.com/			javascript:/example.com/
+213	0		mailto:/example.com/	ok	mailto:					/example.com/			mailto:/example.com/
+214	0		http:example.com/	ok	http:			example.com		/			http://example.com/
+215	0		ftp:example.com/	ok	ftp:			example.com		/			ftp://example.com/
+216	0		https:example.com/	ok	https:			example.com		/			https://example.com/
+217	0		madeupscheme:example.com/	ok	madeupscheme:					example.com/			madeupscheme:example.com/
+218	0		ftps:example.com/	ok	ftps:					example.com/			ftps:example.com/
+219	0		gopher:example.com/	ok	gopher:					example.com/			gopher:example.com/
+220	0		ws:example.com/	ok	ws:			example.com		/			ws://example.com/
+221	0		wss:example.com/	ok	wss:			example.com		/			wss://example.com/
+222	0		data:example.com/	ok	data:					example.com/			data:example.com/
+223	0		javascript:example.com/	ok	javascript:					example.com/			javascript:example.com/
+224	0		mailto:example.com/	ok	mailto:					example.com/			mailto:example.com/
+225	0		https://example.com/aaa/bbb/%2e%2e?query	ok	https:			example.com		/aaa/	?query		https://example.com/aaa/?query
+226	0		http:@www.example.com	ok	http:			www.example.com		/			http://www.example.com/
+227	0		http:/@www.example.com	ok	http:			www.example.com		/			http://www.example.com/
+228	0		http://@www.example.com	ok	http:			www.example.com		/			http://www.example.com/
+229	0		http:a:b@www.example.com	ok	http:	a	b	www.example.com		/			http://a:b@www.example.com/
+230	0		http:/a:b@www.example.com	ok	http:	a	b	www.example.com		/			http://a:b@www.example.com/
+231	0		http://a:b@www.example.com	ok	http:	a	b	www.example.com		/			http://a:b@www.example.com/
+232	0		http://@pple.com	ok	http:			pple.com		/			http://pple.com/
+233	0		http::b@www.example.com	ok	http:		b	www.example.com		/			http://:b@www.example.com/
+234	0		http:/:b@www.example.com	ok	http:		b	www.example.com		/			http://:b@www.example.com/
+235	0		http://:b@www.example.com	ok	http:		b	www.example.com		/			http://:b@www.example.com/
+236	0		http:/:@/www.example.com	fail									
+237	0		http://user@/www.example.com	fail									
+238	0		http:@/www.example.com	fail									
+239	0		http:/@/www.example.com	fail									
+240	0		http://@/www.example.com	fail									
+241	0		https:@/www.example.com	fail									
+242	0		http:a:b@/www.example.com	fail									
+243	0		http:/a:b@/www.example.com	fail									
+244	0		http://a:b@/www.example.com	fail									
+245	0		http::@/www.example.com	fail									
+246	0		http:a:@www.example.com	ok	http:	a		www.example.com		/			http://a@www.example.com/
+247	0		http:/a:@www.example.com	ok	http:	a		www.example.com		/			http://a@www.example.com/
+248	0		http://a:@www.example.com	ok	http:	a		www.example.com		/			http://a@www.example.com/
+249	0		http://www.@pple.com	ok	http:	www.		pple.com		/			http://www.@pple.com/
+250	0		http:@:www.example.com	fail									
+251	0		http:/@:www.example.com	fail									
+252	0		http://@:www.example.com	fail									
+253	0		http://:@www.example.com	ok	http:			www.example.com		/			http://www.example.com/
+254	1	http://www.example.com/test	/	ok	http:			www.example.com		/			http://www.example.com/
+255	1	http://www.example.com/test	/test.txt	ok	http:			www.example.com		/test.txt			http://www.example.com/test.txt
+256	1	http://www.example.com/test	.	ok	http:			www.example.com		/			http://www.example.com/
+257	1	http://www.example.com/test	..	ok	http:			www.example.com		/			http://www.example.com/
+258	1	http://www.example.com/test	test.txt	ok	http:			www.example.com		/test.txt			http://www.example.com/test.txt
+259	1	http://www.example.com/test	./test.txt	ok	http:			www.example.com		/test.txt			http://www.example.com/test.txt
+260	1	http://www.example.com/test	../test.txt	ok	http:			www.example.com		/test.txt			http://www.example.com/test.txt
+261	1	http://www.example.com/test	../aaa/test.txt	ok	http:			www.example.com		/aaa/test.txt			http://www.example.com/aaa/test.txt
+262	1	http://www.example.com/test	../../test.txt	ok	http:			www.example.com		/test.txt			http://www.example.com/test.txt
+263	1	http://www.example.com/test	中/test.txt	ok	http:			www.example.com		/%E4%B8%AD/test.txt			http://www.example.com/%E4%B8%AD/test.txt
+264	1	http://www.example.com/test	http://www.example2.com	ok	http:			www.example2.com		/			http://www.example2.com/
+265	1	http://www.example.com/test	//www.example2.com	ok	http:			www.example2.com		/			http://www.example2.com/
+266	1	http://www.example.com/test	file:...	ok	file:					/...			file:///...
+267	1	http://www.example.com/test	file:..	ok	file:					/			file:///
+268	1	http://www.example.com/test	file:a	ok	file:					/a			file:///a
+269	0		file:.	ok	file:					/			file:///
+270	1	http://www.example.com/test	file:.	ok	file:					/			file:///
+271	1	http://other.com/	http://ExAmPlE.CoM	ok	http:			example.com		/			http://example.com/
+272	1	http://other.com/	http://example example.com	fail									
+273	1	http://other.com/	http://Goo%20 goo%7C|.com	fail									
+274	1	http://other.com/	http://[]	fail									
+275	1	http://other.com/	http://[:]	fail									
+276	1	http://other.com/	http://GOO 　goo.com	fail									
+277	1	http://other.com/	http://GOO​⁠﻿goo.com	ok	http:			googoo.com		/			http://googoo.com/
+278	0		\x00\x1b\x04\x12 http://example.com/\x1f \r 	ok	http:			example.com		/			http://example.com/
+279	0		non-special:opaque  	ok	non-special:					opaque			non-special:opaque
+280	0		non-special:opaque  ?hi	ok	non-special:					opaque %20	?hi		non-special:opaque %20?hi
+281	0		non-special:opaque  #hi	ok	non-special:					opaque %20		#hi	non-special:opaque %20#hi
+282	0		non-special:opaque  x?hi	ok	non-special:					opaque  x	?hi		non-special:opaque  x?hi
+283	0		non-special:opaque  x#hi	ok	non-special:					opaque  x		#hi	non-special:opaque  x#hi
+284	0		non-special:opaque \t\t  \t#hi	ok	non-special:					opaque  %20		#hi	non-special:opaque  %20#hi
+285	0		non-special:opaque \t\t  #hi	ok	non-special:					opaque  %20		#hi	non-special:opaque  %20#hi
+286	0		non-special:opaque\t\t  \r #hi	ok	non-special:					opaque  %20		#hi	non-special:opaque  %20#hi
+287	1	http://other.com/	http://www.foo。bar.com	ok	http:			www.foo.bar.com		/			http://www.foo.bar.com/
+288	1	http://other.com/	http://﷐zyx.com	fail									
+289	1	http://other.com/	http://%ef%b7%90zyx.com	fail									
+290	0		https://�	fail									
+291	0		https://%EF%BF%BD	fail									
+292	0		https://x/�?�#�	ok	https:			x		/%EF%BF%BD	?%EF%BF%BD	#%EF%BF%BD	https://x/%EF%BF%BD?%EF%BF%BD#%EF%BF%BD
+293	0		http://a.b.c.xn--pokxncvks	ok	http:			a.b.c.xn--pokxncvks		/			http://a.b.c.xn--pokxncvks/
+294	0		http://10.0.0.xn--pokxncvks	ok	http:			10.0.0.xn--pokxncvks		/			http://10.0.0.xn--pokxncvks/
+295	0		http://a.b.c.XN--pokxncvks	ok	http:			a.b.c.xn--pokxncvks		/			http://a.b.c.xn--pokxncvks/
+296	0		http://a.b.c.Xn--pokxncvks	ok	http:			a.b.c.xn--pokxncvks		/			http://a.b.c.xn--pokxncvks/
+297	0		http://10.0.0.XN--pokxncvks	ok	http:			10.0.0.xn--pokxncvks		/			http://10.0.0.xn--pokxncvks/
+298	0		http://10.0.0.xN--pokxncvks	ok	http:			10.0.0.xn--pokxncvks		/			http://10.0.0.xn--pokxncvks/
+299	1	http://other.com/	http://Ｇｏ.com	ok	http:			go.com		/			http://go.com/
+300	1	http://other.com/	http://％４１.com	fail									
+301	1	http://other.com/	http://%ef%bc%85%ef%bc%94%ef%bc%91.com	fail									
+302	1	http://other.com/	http://％００.com	fail									
+303	1	http://other.com/	http://%ef%bc%85%ef%bc%90%ef%bc%90.com	fail									
+304	1	http://other.com/	http://你好你好	ok	http:			xn--6qqa088eba		/			http://xn--6qqa088eba/
+305	0		https://faß.ExAmPlE/	ok	https:			xn--fa-hia.example		/			https://xn--fa-hia.example/
+306	0		sc://faß.ExAmPlE/	ok	sc:			fa%C3%9F.ExAmPlE		/			sc://fa%C3%9F.ExAmPlE/
+307	1	http://other.com/	http://%zz%66%a.com	fail									
+308	1	http://other.com/	http://%25	fail									
+309	1	http://other.com/	http://hello%00	fail									
+310	1	http://other.com/	http://%30%78%63%30%2e%30%32%35%30.01	ok	http:			192.168.0.1		/			http://192.168.0.1/
+311	1	http://other.com/	http://%30%78%63%30%2e%30%32%35%30.01%2e	ok	http:			192.168.0.1		/			http://192.168.0.1/
+312	1	http://other.com/	http://192.168.0.257	fail									
+313	1	http://other.com/	http://%3g%78%63%30%2e%30%32%35%30%2E.01	fail									
+314	1	http://other.com/	http://192.168.0.1 hello	fail									
+315	0		https://x x:12	fail									
+316	1	http://other.com/	http://０Ｘｃ０．０２５０．０１	ok	http:			192.168.0.1		/			http://192.168.0.1/
+317	0		http://./	ok	http:			.		/			http://./
+318	0		http://../	ok	http:			..		/			http://../
+319	0		h://.	ok	h:			.					h://.
+320	0		http://[www.google.com]/	fail									
+321	1	http://other.com/	http://[google.com]	fail									
+322	1	http://other.com/	http://[::1.2.3.4x]	fail									
+323	1	http://other.com/	http://[::1.2.3.]	fail									
+324	1	http://other.com/	http://[::1.2.]	fail									
+325	1	http://other.com/	http://[::.1.2]	fail									
+326	1	http://other.com/	http://[::1.]	fail									
+327	1	http://other.com/	http://[::.1]	fail									
+328	1	http://other.com/	http://[::%31]	fail									
+329	1	http://other.com/	http://%5B::1]	fail									
+330	1	http://other.com/	http://foo:💩@example.com/bar	ok	http:	foo	%F0%9F%92%A9	example.com		/bar			http://foo:%F0%9F%92%A9@example.com/bar
+331	0		http://😀x@host/	ok	http:	%F0%9F%98%80x		host		/			http://%F0%9F%98%80x@host/
+332	0		http://a:😀x@host/	ok	http:	a	%F0%9F%98%80x	host		/			http://a:%F0%9F%98%80x@host/
+333	0		http://😀@host/	ok	http:	%F0%9F%98%80		host		/			http://%F0%9F%98%80@host/
+334	0		https://localhost?q=🔥	ok	https:			localhost		/	?q=%F0%9F%94%A5		https://localhost/?q=%F0%9F%94%A5
+335	0		https://localhost#🔥	ok	https:			localhost		/		#%F0%9F%94%A5	https://localhost/#%F0%9F%94%A5
+336	1	test:test	#	ok	test:					test			test:test#
+337	1	mailto:x@x.com	#x	ok	mailto:					x@x.com		#x	mailto:x@x.com#x
+338	1	data:,	#x	ok	data:					,		#x	data:,#x
+339	1	about:blank	#x	ok	about:					blank		#x	about:blank#x
+340	1	about:blank	#x:y	ok	about:					blank		#x:y	about:blank#x:y
+341	1	test:test?test	#	ok	test:					test	?test		test:test?test#
+342	1	http://doesnotmatter/	https://@test@test@example:800/	ok	https:	%40test%40test		example	800	/			https://%40test%40test@example:800/
+343	1	http://doesnotmatter/	https://@@@example	ok	https:	%40%40		example		/			https://%40%40@example/
+344	1	http://doesnotmatter/	http://`{}:`{}@h/`{}?`{}	ok	http:	%60%7B%7D	%60%7B%7D	h		/%60%7B%7D	?`{}		http://%60%7B%7D:%60%7B%7D@h/%60%7B%7D?`{}
+345	0		http://host/?'	ok	http:			host		/	?%27		http://host/?%27
+346	0		notspecial://host/?'	ok	notspecial:			host		/	?'		notspecial://host/?'
+347	1	http://user@example.org/smth	/some/path	ok	http:	user		example.org		/some/path			http://user@example.org/some/path
+348	1	http://user:pass@example.org:21/smth		ok	http:	user	pass	example.org	21	/smth			http://user:pass@example.org:21/smth
+349	1	http://user:pass@example.org:21/smth	/some/path	ok	http:	user	pass	example.org	21	/some/path			http://user:pass@example.org:21/some/path
+350	1	sc:sd	i	fail									
+351	1	sc:sd/sd	i	fail									
+352	1	sc:/pa/pa	i	ok	sc:					/pa/i			sc:/pa/i
+353	1	sc://ho/pa	i	ok	sc:			ho		/i			sc://ho/i
+354	1	sc:///pa/pa	i	ok	sc:					/pa/i			sc:///pa/i
+355	1	sc:sd	../i	fail									
+356	1	sc:sd/sd	../i	fail									
+357	1	sc:/pa/pa	../i	ok	sc:					/i			sc:/i
+358	1	sc://ho/pa	../i	ok	sc:			ho		/i			sc://ho/i
+359	1	sc:///pa/pa	../i	ok	sc:					/i			sc:///i
+360	1	sc:sd	/i	fail									
+361	1	sc:sd/sd	/i	fail									
+362	1	sc:/pa/pa	/i	ok	sc:					/i			sc:/i
+363	1	sc://ho/pa	/i	ok	sc:			ho		/i			sc://ho/i
+364	1	sc:///pa/pa	/i	ok	sc:					/i			sc:///i
+365	1	sc:sd	?i	fail									
+366	1	sc:sd/sd	?i	fail									
+367	1	sc:/pa/pa	?i	ok	sc:					/pa/pa	?i		sc:/pa/pa?i
+368	1	sc://ho/pa	?i	ok	sc:			ho		/pa	?i		sc://ho/pa?i
+369	1	sc:///pa/pa	?i	ok	sc:					/pa/pa	?i		sc:///pa/pa?i
+370	1	sc:sd	#i	ok	sc:					sd		#i	sc:sd#i
+371	1	sc:sd/sd	#i	ok	sc:					sd/sd		#i	sc:sd/sd#i
+372	1	sc:/pa/pa	#i	ok	sc:					/pa/pa		#i	sc:/pa/pa#i
+373	1	sc://ho/pa	#i	ok	sc:			ho		/pa		#i	sc://ho/pa#i
+374	1	sc:///pa/pa	#i	ok	sc:					/pa/pa		#i	sc:///pa/pa#i
+375	0		about:/../	ok	about:					/			about:/
+376	0		data:/../	ok	data:					/			data:/
+377	0		javascript:/../	ok	javascript:					/			javascript:/
+378	0		mailto:/../	ok	mailto:					/			mailto:/
+379	0		sc://ñ.test/	ok	sc:			%C3%B1.test		/			sc://%C3%B1.test/
+380	0		sc://%/	ok	sc:			%		/			sc://%/
+381	0		sc://@/	fail									
+382	0		sc://te@s:t@/	fail									
+383	0		sc://:/	fail									
+384	0		sc://:12/	fail									
+385	1	sc://ñ	x	ok	sc:			%C3%B1		/x			sc://%C3%B1/x
+386	0		sc:\\../	ok	sc:					\\../			sc:\\../
+387	0		sc::a@example.net	ok	sc:					:a@example.net			sc::a@example.net
+388	0		wow:%NBD	ok	wow:					%NBD			wow:%NBD
+389	0		wow:%1G	ok	wow:					%1G			wow:%1G
+390	0		wow:￿	ok	wow:					%EF%BF%BF			wow:%EF%BF%BF
+391	0		sc://a\x00b/	fail									
+392	0		sc://a b/	fail									
+393	0		sc://a<b	fail									
+394	0		sc://a>b	fail									
+395	0		sc://a[b/	fail									
+396	0		sc://a\\b/	fail									
+397	0		sc://a]b/	fail									
+398	0		sc://a^b	fail									
+399	0		sc://a|b/	fail									
+400	0		foo://ho\tst/	ok	foo:			host		/			foo://host/
+401	0		foo://ho\nst/	ok	foo:			host		/			foo://host/
+402	0		foo://ho\rst/	ok	foo:			host		/			foo://host/
+403	0		http://a\x00b/	fail									
+404	0		http://a\x01b/	fail									
+405	0		http://a\x02b/	fail									
+406	0		http://a\x03b/	fail									
+407	0		http://a\x04b/	fail									
+408	0		http://a\x05b/	fail									
+409	0		http://a\x06b/	fail									
+410	0		http://a\x07b/	fail									
+411	0		http://a\x08b/	fail									
+412	0		http://a\x0bb/	fail									
+413	0		http://a\x0cb/	fail									
+414	0		http://a\x0eb/	fail									
+415	0		http://a\x0fb/	fail									
+416	0		http://a\x10b/	fail									
+417	0		http://a\x11b/	fail									
+418	0		http://a\x12b/	fail									
+419	0		http://a\x13b/	fail									
+420	0		http://a\x14b/	fail									
+421	0		http://a\x15b/	fail									
+422	0		http://a\x16b/	fail									
+423	0		http://a\x17b/	fail									
+424	0		http://a\x18b/	fail									
+425	0		http://a\x19b/	fail									
+426	0		http://a\x1ab/	fail									
+427	0		http://a\x1bb/	fail									
+428	0		http://a\x1cb/	fail									
+429	0		http://a\x1db/	fail									
+430	0		http://a\x1eb/	fail									
+431	0		http://a\x1fb/	fail									
+432	0		http://a b/	fail									
+433	0		http://a%b/	fail									
+434	0		http://a<b	fail									
+435	0		http://a>b	fail									
+436	0		http://a[b/	fail									
+437	0		http://a]b/	fail									
+438	0		http://a^b	fail									
+439	0		http://a|b/	fail									
+440	0		http://a\x7fb/	fail									
+441	0		http://ho\tst/	ok	http:			host		/			http://host/
+442	0		http://ho\nst/	ok	http:			host		/			http://host/
+443	0		http://ho\rst/	ok	http:			host		/			http://host/
+444	0		http://ho%00st/	fail									
+445	0		http://ho%01st/	fail									
+446	0		http://ho%02st/	fail									
+447	0		http://ho%03st/	fail									
+448	0		http://ho%04st/	fail									
+449	0		http://ho%05st/	fail									
+450	0		http://ho%06st/	fail									
+451	0		http://ho%07st/	fail									
+452	0		http://ho%08st/	fail									
+453	0		http://ho%09st/	fail									
+454	0		http://ho%0Ast/	fail									
+455	0		http://ho%0Bst/	fail									
+456	0		http://ho%0Cst/	fail									
+457	0		http://ho%0Dst/	fail									
+458	0		http://ho%0Est/	fail									
+459	0		http://ho%0Fst/	fail									
+460	0		http://ho%10st/	fail									
+461	0		http://ho%11st/	fail									
+462	0		http://ho%12st/	fail									
+463	0		http://ho%13st/	fail									
+464	0		http://ho%14st/	fail									
+465	0		http://ho%15st/	fail									
+466	0		http://ho%16st/	fail									
+467	0		http://ho%17st/	fail									
+468	0		http://ho%18st/	fail									
+469	0		http://ho%19st/	fail									
+470	0		http://ho%1Ast/	fail									
+471	0		http://ho%1Bst/	fail									
+472	0		http://ho%1Cst/	fail									
+473	0		http://ho%1Dst/	fail									
+474	0		http://ho%1Est/	fail									
+475	0		http://ho%1Fst/	fail									
+476	0		http://ho%20st/	fail									
+477	0		http://ho%23st/	fail									
+478	0		http://ho%25st/	fail									
+479	0		http://ho%2Fst/	fail									
+480	0		http://ho%3Ast/	fail									
+481	0		http://ho%3Cst/	fail									
+482	0		http://ho%3Est/	fail									
+483	0		http://ho%3Fst/	fail									
+484	0		http://ho%40st/	fail									
+485	0		http://ho%5Bst/	fail									
+486	0		http://ho%5Cst/	fail									
+487	0		http://ho%5Dst/	fail									
+488	0		http://ho%7Cst/	fail									
+489	0		http://ho%7Fst/	fail									
+490	0		http://!"$&'()*+,-.;=_`{}~/	ok	http:			!"$&'()*+,-.;=_`{}~		/			http://!"$&'()*+,-.;=_`{}~/
+491	0		sc://\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f!"$%&'()*+,-.;=_`{}~/	ok	sc:			%01%02%03%04%05%06%07%08%0B%0C%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%7F!"$%&'()*+,-.;=_`{}~		/			sc://%01%02%03%04%05%06%07%08%0B%0C%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F%7F!"$%&'()*+,-.;=_`{}~/
+492	0		ftp://example.com%80/	fail									
+493	0		ftp://example.com%A0/	fail									
+494	0		https://example.com%80/	fail									
+495	0		https://example.com%A0/	fail									
+496	0		ftp://%e2%98%83	ok	ftp:			xn--n3h		/			ftp://xn--n3h/
+497	0		https://%e2%98%83	ok	https:			xn--n3h		/			https://xn--n3h/
+498	0		http://127.0.0.1:10100/relative_import.html	ok	http:			127.0.0.1	10100	/relative_import.html			http://127.0.0.1:10100/relative_import.html
+499	0		http://facebook.com/?foo=%7B%22abc%22	ok	http:			facebook.com		/	?foo=%7B%22abc%22		http://facebook.com/?foo=%7B%22abc%22
+500	0		https://localhost:3000/jqueryui@1.2.3	ok	https:			localhost	3000	/jqueryui@1.2.3			https://localhost:3000/jqueryui@1.2.3
+501	0		h\tt\nt\rp://h\to\ns\rt:9\t0\n0\r0/p\ta\nt\rh?q\tu\ne\rry#f\tr\na\rg	ok	http:			host	9000	/path	?query	#frag	http://host:9000/path?query#frag
+502	1	http://example.org/foo/bar	?a=b&c=d	ok	http:			example.org		/foo/bar	?a=b&c=d		http://example.org/foo/bar?a=b&c=d
+503	1	http://example.org/foo/bar	??a=b&c=d	ok	http:			example.org		/foo/bar	??a=b&c=d		http://example.org/foo/bar??a=b&c=d
+504	1	http://example.org/foo/bar	http:	ok	http:			example.org		/foo/bar			http://example.org/foo/bar
+505	1	https://example.org/foo/bar	http:	fail									
+506	1	https://example.org/foo/bar	sc:	ok	sc:								sc:
+507	0		http://foo.bar/baz?qux#foo\x08bar	ok	http:			foo.bar		/baz	?qux	#foo%08bar	http://foo.bar/baz?qux#foo%08bar
+508	0		http://foo.bar/baz?qux#foo"bar	ok	http:			foo.bar		/baz	?qux	#foo%22bar	http://foo.bar/baz?qux#foo%22bar
+509	0		http://foo.bar/baz?qux#foo<bar	ok	http:			foo.bar		/baz	?qux	#foo%3Cbar	http://foo.bar/baz?qux#foo%3Cbar
+510	0		http://foo.bar/baz?qux#foo>bar	ok	http:			foo.bar		/baz	?qux	#foo%3Ebar	http://foo.bar/baz?qux#foo%3Ebar
+511	0		http://foo.bar/baz?qux#foo`bar	ok	http:			foo.bar		/baz	?qux	#foo%60bar	http://foo.bar/baz?qux#foo%60bar
+512	1	http://other.com/	http://1.2.3.4/	ok	http:			1.2.3.4		/			http://1.2.3.4/
+513	1	http://other.com/	http://1.2.3.4./	ok	http:			1.2.3.4		/			http://1.2.3.4/
+514	1	http://other.com/	http://192.168.257	ok	http:			192.168.1.1		/			http://192.168.1.1/
+515	1	http://other.com/	http://192.168.257.	ok	http:			192.168.1.1		/			http://192.168.1.1/
+516	1	http://other.com/	http://192.168.257.com	ok	http:			192.168.257.com		/			http://192.168.257.com/
+517	1	http://other.com/	http://256	ok	http:			0.0.1.0		/			http://0.0.1.0/
+518	1	http://other.com/	http://256.com	ok	http:			256.com		/			http://256.com/
+519	1	http://other.com/	http://999999999	ok	http:			59.154.201.255		/			http://59.154.201.255/
+520	1	http://other.com/	http://999999999.	ok	http:			59.154.201.255		/			http://59.154.201.255/
+521	1	http://other.com/	http://999999999.com	ok	http:			999999999.com		/			http://999999999.com/
+522	1	http://other.com/	http://10000000000	fail									
+523	1	http://other.com/	http://10000000000.com	ok	http:			10000000000.com		/			http://10000000000.com/
+524	1	http://other.com/	http://4294967295	ok	http:			255.255.255.255		/			http://255.255.255.255/
+525	1	http://other.com/	http://4294967296	fail									
+526	1	http://other.com/	http://18446744073709551616	fail									
+527	1	http://other.com/	http://18446744075840258049	fail									
+528	1	http://other.com/	http://0xffffffff	ok	http:			255.255.255.255		/			http://255.255.255.255/
+529	1	http://other.com/	http://0xffffffff1	fail									
+530	1	http://other.com/	http://256.256.256.256	fail									
+531	0		https://0x.0x.0	ok	https:			0.0.0.0		/			https://0.0.0.0/
+532	0		https://0x.0x.0x.0x	ok	https:			0.0.0.0		/			https://0.0.0.0/
+533	0		https://00.00.00.00	ok	https:			0.0.0.0		/			https://0.0.0.0/
+534	0		https://0000000000000000000000000000000000000000177.0.0.1	ok	https:			127.0.0.1		/			https://127.0.0.1/
+535	0		https://0x100000000/test	fail									
+536	0		https://256.0.0.1/test	fail									
+537	0		file:///C%3A/	ok	file:					/C%3A/			file:///C%3A/
+538	0		file:///C%7C/	ok	file:					/C%7C/			file:///C%7C/
+539	0		file://%43%3A	fail									
+540	0		file://%43%7C	fail									
+541	0		file://%43|	fail									
+542	0		file://C%7C	fail									
+543	0		file://%43%7C/	fail									
+544	0		https://%43%7C/	fail									
+545	0		asdf://%43|/	fail									
+546	0		asdf://%43%7C/	ok	asdf:			%43%7C		/			asdf://%43%7C/
+547	1	file:///C:/Users/Domenic/Dropbox/GitHub/tmpvar/jsdom/test/level2/html/files/anchor.html	pix/submit.gif	ok	file:					/C:/Users/Domenic/Dropbox/GitHub/tmpvar/jsdom/test/level2/html/files/pix/submit.gif			file:///C:/Users/Domenic/Dropbox/GitHub/tmpvar/jsdom/test/level2/html/files/pix/submit.gif
+548	1	file:///C:/	..	ok	file:					/C:/			file:///C:/
+549	1	file:///	..	ok	file:					/			file:///
+550	1	file:///C:/a/b	/	ok	file:					/C:/			file:///C:/
+551	1	file://h/C:/a/b	/	ok	file:			h		/C:/			file://h/C:/
+552	1	file://h/a/b	/	ok	file:			h		/			file://h/
+553	1	file:///C:/a/b	//d:	ok	file:					/d:			file:///d:
+554	1	file:///C:/a/b	//d:/..	ok	file:					/d:/			file:///d:/
+555	1	file:///ab:/	..	ok	file:					/			file:///
+556	1	file:///1:/	..	ok	file:					/			file:///
+557	1	file:///test?test#test		ok	file:					/test	?test		file:///test?test
+558	1	file:///test?test#test	file:	ok	file:					/test	?test		file:///test?test
+559	1	file:///test?test#test	?x	ok	file:					/test	?x		file:///test?x
+560	1	file:///test?test#test	file:?x	ok	file:					/test	?x		file:///test?x
+561	1	file:///test?test#test	#x	ok	file:					/test	?test	#x	file:///test?test#x
+562	1	file:///test?test#test	file:#x	ok	file:					/test	?test	#x	file:///test?test#x
+563	0		file:\\\\//	ok	file:					//			file:////
+564	0		file:\\\\\\\\	ok	file:					//			file:////
+565	0		file:\\\\\\\\?fox	ok	file:					//	?fox		file:////?fox
+566	0		file:\\\\\\\\#guppy	ok	file:					//		#guppy	file:////#guppy
+567	0		file://spider///	ok	file:			spider		///			file://spider///
+568	0		file:\\\\localhost//	ok	file:					//			file:////
+569	0		file:///localhost//cat	ok	file:					/localhost//cat			file:///localhost//cat
+570	0		file://\\/localhost//cat	ok	file:					//localhost//cat			file:////localhost//cat
+571	0		file://localhost//a//../..//	ok	file:					///			file://///
+572	1	file:///elephant	/////mouse	ok	file:					///mouse			file://///mouse
+573	1	file://lion/	\\//pig	ok	file:					/pig			file:///pig
+574	1	file://lion/	\\/localhost//pig	ok	file:					//pig			file:////pig
+575	1	file://lion/	//localhost//pig	ok	file:					//pig			file:////pig
+576	1	file://lion/	/..//localhost//pig	ok	file:			lion		//localhost//pig			file://lion//localhost//pig
+577	1	file://ape/	file://	ok	file:					/			file:///
+578	1	file://tea/	/rooibos	ok	file:			tea		/rooibos			file://tea/rooibos
+579	1	file://tea/	/?chai	ok	file:			tea		/	?chai		file://tea/?chai
+580	1	file://host/dir/file	C|	ok	file:			host		/C:			file://host/C:
+581	1	file://host/D:/dir1/dir2/file	C|	ok	file:			host		/C:			file://host/C:
+582	1	file://host/dir/file	C|#	ok	file:			host		/C:			file://host/C:#
+583	1	file://host/dir/file	C|?	ok	file:			host		/C:			file://host/C:?
+584	1	file://host/dir/file	C|/	ok	file:			host		/C:/			file://host/C:/
+585	1	file://host/dir/file	C|\n/	ok	file:			host		/C:/			file://host/C:/
+586	1	file://host/dir/file	C|\\	ok	file:			host		/C:/			file://host/C:/
+587	1	file://host/dir/file	C	ok	file:			host		/dir/C			file://host/dir/C
+588	1	file://host/dir/file	C|a	ok	file:			host		/dir/C|a			file://host/dir/C|a
+589	1	file:///c:/baz/qux	/c:/foo/bar	ok	file:					/c:/foo/bar			file:///c:/foo/bar
+590	1	file:///c:/baz/qux	/c|/foo/bar	ok	file:					/c:/foo/bar			file:///c:/foo/bar
+591	1	file:///c:/baz/qux	file:\\c:\\foo\\bar	ok	file:					/c:/foo/bar			file:///c:/foo/bar
+592	1	file://host/path	/c:/foo/bar	ok	file:			host		/c:/foo/bar			file://host/c:/foo/bar
+593	1	abc://x/y/z/C:/	..	ok	abc:			x		/y/z/			abc://x/y/z/
+594	1	file://x/C:/	..	ok	file:			x		/C:/			file://x/C:/
+595	0		file://example.net/C:/	ok	file:			example.net		/C:/			file://example.net/C:/
+596	0		file://1.2.3.4/C:/	ok	file:			1.2.3.4		/C:/			file://1.2.3.4/C:/
+597	0		file://[1::8]/C:/	ok	file:			[1::8]		/C:/			file://[1::8]/C:/
+598	1	file://host/	C|/	ok	file:			host		/C:/			file://host/C:/
+599	1	file://host/	/C:/	ok	file:			host		/C:/			file://host/C:/
+600	1	file://host/	file:C:/	ok	file:			host		/C:/			file://host/C:/
+601	1	file://host/	file:/C:/	ok	file:			host		/C:/			file://host/C:/
+602	1	file://host/	//C:/	ok	file:					/C:/			file:///C:/
+603	1	file://host/	file://C:/	ok	file:					/C:/			file:///C:/
+604	1	file://host/	///C:/	ok	file:					/C:/			file:///C:/
+605	1	file://host/	file:///C:/	ok	file:					/C:/			file:///C:/
+606	0		file:/C|/	ok	file:					/C:/			file:///C:/
+607	0		file://C|/	ok	file:					/C:/			file:///C:/
+608	0		file:	ok	file:					/			file:///
+609	0		file:?q=v	ok	file:					/	?q=v		file:///?q=v
+610	0		file:#frag	ok	file:					/		#frag	file:///#frag
+611	0		file:///Y:	ok	file:					/Y:			file:///Y:
+612	0		file:///Y:/	ok	file:					/Y:/			file:///Y:/
+613	0		file:///./Y	ok	file:					/Y			file:///Y
+614	0		file:///./Y:	ok	file:					/Y:			file:///Y:
+615	0		\\\\\\.\\Y:	fail									
+616	0		file:///y:	ok	file:					/y:			file:///y:
+617	0		file:///y:/	ok	file:					/y:/			file:///y:/
+618	0		file:///./y	ok	file:					/y			file:///y
+619	0		file:///./y:	ok	file:					/y:			file:///y:
+620	0		\\\\\\.\\y:	fail									
+621	0		file://localhost//a//../..//foo	ok	file:					///foo			file://///foo
+622	0		file://localhost////foo	ok	file:					////foo			file://////foo
+623	0		file:////foo	ok	file:					//foo			file:////foo
+624	1	file:///	file:///one/two	ok	file:					/one/two			file:///one/two
+625	1	file:///	file:////one/two	ok	file:					//one/two			file:////one/two
+626	1	file:///	//one/two	ok	file:			one		/two			file://one/two
+627	1	file:///	///one/two	ok	file:					/one/two			file:///one/two
+628	1	file:///	////one/two	ok	file:					//one/two			file:////one/two
+629	1	file:////	file:///.//	ok	file:					//			file:////
+630	0		file:.//p	ok	file:					//p			file:////p
+631	0		file:/.//p	ok	file:					//p			file:////p
+632	1	http://example.net/	http://[1:0::]	ok	http:			[1::]		/			http://[1::]/
+633	1	http://example.net/	http://[0:1:2:3:4:5:6:7:8]	fail									
+634	0		https://[0::0::0]	fail									
+635	0		https://[0:.0]	fail									
+636	0		https://[0:0:]	fail									
+637	0		https://[0:1:2:3:4:5:6:7.0.0.0.1]	fail									
+638	0		https://[0:1.00.0.0.0]	fail									
+639	0		https://[0:1.290.0.0.0]	fail									
+640	0		https://[0:1.23.23]	fail									
+641	0		http://?	fail									
+642	0		http://#	fail									
+643	1	http://example.org/	http://f:4294967377/c	fail									
+644	1	http://example.org/	http://f:18446744073709551697/c	fail									
+645	1	http://example.org/	http://f:340282366920938463463374607431768211537/c	fail									
+646	0		sc://ñ	ok	sc:			%C3%B1					sc://%C3%B1
+647	0		sc://ñ?x	ok	sc:			%C3%B1			?x		sc://%C3%B1?x
+648	0		sc://ñ#x	ok	sc:			%C3%B1				#x	sc://%C3%B1#x
+649	1	sc://ñ	#x	ok	sc:			%C3%B1				#x	sc://%C3%B1#x
+650	1	sc://ñ	?x	ok	sc:			%C3%B1			?x		sc://%C3%B1?x
+651	0		sc://?	ok	sc:								sc://?
+652	0		sc://#	ok	sc:								sc://#
+653	1	sc://x/	///	ok	sc:					/			sc:///
+654	1	sc://x/	////	ok	sc:					//			sc:////
+655	1	sc://x/	////x/	ok	sc:					//x/			sc:////x/
+656	0		tftp://foobar.com/someconfig;mode=netascii	ok	tftp:			foobar.com		/someconfig;mode=netascii			tftp://foobar.com/someconfig;mode=netascii
+657	0		telnet://user:pass@foobar.com:23/	ok	telnet:	user	pass	foobar.com	23	/			telnet://user:pass@foobar.com:23/
+658	0		ut2004://10.10.10.10:7777/Index.ut2	ok	ut2004:			10.10.10.10	7777	/Index.ut2			ut2004://10.10.10.10:7777/Index.ut2
+659	0		redis://foo:bar@somehost:6379/0?baz=bam&qux=baz	ok	redis:	foo	bar	somehost	6379	/0	?baz=bam&qux=baz		redis://foo:bar@somehost:6379/0?baz=bam&qux=baz
+660	0		rsync://foo@host:911/sup	ok	rsync:	foo		host	911	/sup			rsync://foo@host:911/sup
+661	0		git://github.com/foo/bar.git	ok	git:			github.com		/foo/bar.git			git://github.com/foo/bar.git
+662	0		irc://myserver.com:6999/channel?passwd	ok	irc:			myserver.com	6999	/channel	?passwd		irc://myserver.com:6999/channel?passwd
+663	0		dns://fw.example.org:9999/foo.bar.org?type=TXT	ok	dns:			fw.example.org	9999	/foo.bar.org	?type=TXT		dns://fw.example.org:9999/foo.bar.org?type=TXT
+664	0		ldap://localhost:389/ou=People,o=JNDITutorial	ok	ldap:			localhost	389	/ou=People,o=JNDITutorial			ldap://localhost:389/ou=People,o=JNDITutorial
+665	0		git+https://github.com/foo/bar	ok	git+https:			github.com		/foo/bar			git+https://github.com/foo/bar
+666	0		urn:ietf:rfc:2648	ok	urn:					ietf:rfc:2648			urn:ietf:rfc:2648
+667	0		tag:joe@example.org,2001:foo/bar	ok	tag:					joe@example.org,2001:foo/bar			tag:joe@example.org,2001:foo/bar
+668	0		non-spec:/.//	ok	non-spec:					//			non-spec:/.//
+669	0		non-spec:/..//	ok	non-spec:					//			non-spec:/.//
+670	0		non-spec:/a/..//	ok	non-spec:					//			non-spec:/.//
+671	0		non-spec:/.//path	ok	non-spec:					//path			non-spec:/.//path
+672	0		non-spec:/..//path	ok	non-spec:					//path			non-spec:/.//path
+673	0		non-spec:/a/..//path	ok	non-spec:					//path			non-spec:/.//path
+674	1	non-spec:/p	/.//path	ok	non-spec:					//path			non-spec:/.//path
+675	1	non-spec:/p	/..//path	ok	non-spec:					//path			non-spec:/.//path
+676	1	non-spec:/p	..//path	ok	non-spec:					//path			non-spec:/.//path
+677	1	non-spec:/p	a/..//path	ok	non-spec:					//path			non-spec:/.//path
+678	1	non-spec:/..//p		ok	non-spec:					//p			non-spec:/.//p
+679	1	non-spec:/..//p	path	ok	non-spec:					//path			non-spec:/.//path
+680	1	non-spec:/.//p	../path	ok	non-spec:					/path			non-spec:/path
+681	0		non-special://%E2%80%A0/	ok	non-special:			%E2%80%A0		/			non-special://%E2%80%A0/
+682	0		non-special://H%4fSt/path	ok	non-special:			H%4fSt		/path			non-special://H%4fSt/path
+683	0		non-special://[1:2:0:0:5:0:0:0]/	ok	non-special:			[1:2:0:0:5::]		/			non-special://[1:2:0:0:5::]/
+684	0		non-special://[1:2:0:0:0:0:0:3]/	ok	non-special:			[1:2::3]		/			non-special://[1:2::3]/
+685	0		non-special://[1:2::3]:80/	ok	non-special:			[1:2::3]	80	/			non-special://[1:2::3]:80/
+686	0		non-special://[:80/	fail									
+687	0		blob:https://example.com:443/	ok	blob:					https://example.com:443/			blob:https://example.com:443/
+688	0		blob:http://example.org:88/	ok	blob:					http://example.org:88/			blob:http://example.org:88/
+689	0		blob:d3958f5c-0777-0845-9dcf-2cb28783acaf	ok	blob:					d3958f5c-0777-0845-9dcf-2cb28783acaf			blob:d3958f5c-0777-0845-9dcf-2cb28783acaf
+690	0		blob:	ok	blob:								blob:
+691	0		blob:blob:	ok	blob:					blob:			blob:blob:
+692	0		blob:blob:https://example.org/	ok	blob:					blob:https://example.org/			blob:blob:https://example.org/
+693	0		blob:about:blank	ok	blob:					about:blank			blob:about:blank
+694	0		blob:file://host/path	ok	blob:					file://host/path			blob:file://host/path
+695	0		blob:ftp://host/path	ok	blob:					ftp://host/path			blob:ftp://host/path
+696	0		blob:ws://example.org/	ok	blob:					ws://example.org/			blob:ws://example.org/
+697	0		blob:wss://example.org/	ok	blob:					wss://example.org/			blob:wss://example.org/
+698	0		blob:http%3a//example.org/	ok	blob:					http%3a//example.org/			blob:http%3a//example.org/
+699	0		http://0x7f.0.0.0x7g	ok	http:			0x7f.0.0.0x7g		/			http://0x7f.0.0.0x7g/
+700	0		http://0X7F.0.0.0X7G	ok	http:			0x7f.0.0.0x7g		/			http://0x7f.0.0.0x7g/
+701	0		http://[::127.0.0.0.1]	fail									
+702	0		http://[0:1:0:1:0:1:0:1]	ok	http:			[0:1:0:1:0:1:0:1]		/			http://[0:1:0:1:0:1:0:1]/
+703	0		http://[1:0:1:0:1:0:1:0]	ok	http:			[1:0:1:0:1:0:1:0]		/			http://[1:0:1:0:1:0:1:0]/
+704	0		http://example.org/test?"	ok	http:			example.org		/test	?%22		http://example.org/test?%22
+705	0		http://example.org/test?#	ok	http:			example.org		/test			http://example.org/test?#
+706	0		http://example.org/test?<	ok	http:			example.org		/test	?%3C		http://example.org/test?%3C
+707	0		http://example.org/test?>	ok	http:			example.org		/test	?%3E		http://example.org/test?%3E
+708	0		http://example.org/test?⌣	ok	http:			example.org		/test	?%E2%8C%A3		http://example.org/test?%E2%8C%A3
+709	0		http://example.org/test?%23%23	ok	http:			example.org		/test	?%23%23		http://example.org/test?%23%23
+710	0		http://example.org/test?%GH	ok	http:			example.org		/test	?%GH		http://example.org/test?%GH
+711	0		http://example.org/test?a#%EF	ok	http:			example.org		/test	?a	#%EF	http://example.org/test?a#%EF
+712	0		http://example.org/test?a#%GH	ok	http:			example.org		/test	?a	#%GH	http://example.org/test?a#%GH
+713	0		a	fail									
+714	0		a/	fail									
+715	0		a//	fail									
+716	1	a:	test-a-colon.html	fail									
+717	1	a:b	test-a-colon-b.html	fail									
+718	1	a:/	test-a-colon-slash.html	ok	a:					/test-a-colon-slash.html			a:/test-a-colon-slash.html
+719	1	a://	test-a-colon-slash-slash.html	ok	a:					/test-a-colon-slash-slash.html			a:///test-a-colon-slash-slash.html
+720	1	a:/b	test-a-colon-slash-b.html	ok	a:					/test-a-colon-slash-b.html			a:/test-a-colon-slash-b.html
+721	1	a://b	test-a-colon-slash-slash-b.html	ok	a:			b		/test-a-colon-slash-slash-b.html			a://b/test-a-colon-slash-slash-b.html
+722	0		http://example.org/test?a#b\x00c	ok	http:			example.org		/test	?a	#b%00c	http://example.org/test?a#b%00c
+723	0		non-spec://example.org/test?a#b\x00c	ok	non-spec:			example.org		/test	?a	#b%00c	non-spec://example.org/test?a#b%00c
+724	0		non-spec:/test?a#b\x00c	ok	non-spec:					/test	?a	#b%00c	non-spec:/test?a#b%00c
+725	1	file:///some/dir/bar.html	10.0.0.7:8080/foo.html	ok	file:					/some/dir/10.0.0.7:8080/foo.html			file:///some/dir/10.0.0.7:8080/foo.html
+726	1	file:///some/dir/bar.html	a!@$*=/foo.html	ok	file:					/some/dir/a!@$*=/foo.html			file:///some/dir/a!@$*=/foo.html
+727	1	http://example.com/dir/file	a1234567890-+.:foo/bar	ok	a1234567890-+.:					foo/bar			a1234567890-+.:foo/bar
+728	0		file://a­b/p	ok	file:			ab		/p			file://ab/p
+729	0		file://a%C2%ADb/p	ok	file:			ab		/p			file://ab/p
+730	0		file://loC𝐀𝐋𝐇𝐨𝐬𝐭/usr/bin	ok	file:					/usr/bin			file:///usr/bin
+731	0		file://­/p	fail									
+732	0		file://%C2%AD/p	fail									
+733	0		file://xn--/p	ok	file:			xn--		/p			file://xn--/p
+734	1	https://example.org/##link	#link	ok	https:			example.org		/		#link	https://example.org/#link
+735	0		non-special:cannot-be-a-base-url-\x00\x01\x1f\x1e~\x7f	ok	non-special:					cannot-be-a-base-url-%00%01%1F%1E~%7F%C2%80			non-special:cannot-be-a-base-url-%00%01%1F%1E~%7F%C2%80
+736	0		non-special:cannot-be-a-base-url-!"$%&'()*+,-.;<=>@[\\]^_`{|}~@/	ok	non-special:					cannot-be-a-base-url-!"$%&'()*+,-.;<=>@[\\]^_`{|}~@/			non-special:cannot-be-a-base-url-!"$%&'()*+,-.;<=>@[\\]^_`{|}~@/
+737	0		https://www.example.com/path{\x7fpath.html?query'\x7f=query#fragment<\x7ffragment	ok	https:			www.example.com		/path%7B%7Fpath.html	?query%27%7F=query	#fragment%3C%7Ffragment	https://www.example.com/path%7B%7Fpath.html?query%27%7F=query#fragment%3C%7Ffragment
+738	1	http://example.org	https://user:pass[\x7f@foo/bar	ok	https:	user	pass%5B%7F	foo		/bar			https://user:pass%5B%7F@foo/bar
+739	0		foo:// !"$%&'()*+,-.;<=>@[\\]^_`{|}~@host/	ok	foo:	%20!%22$%&'()*+,-.%3B%3C%3D%3E%40%5B%5C%5D%5E_%60%7B%7C%7D~		host		/			foo://%20!%22$%&'()*+,-.%3B%3C%3D%3E%40%5B%5C%5D%5E_%60%7B%7C%7D~@host/
+740	0		wss:// !"$%&'()*+,-.;<=>@[]^_`{|}~@host/	ok	wss:	%20!%22$%&'()*+,-.%3B%3C%3D%3E%40%5B%5D%5E_%60%7B%7C%7D~		host		/			wss://%20!%22$%&'()*+,-.%3B%3C%3D%3E%40%5B%5D%5E_%60%7B%7C%7D~@host/
+741	0		foo://joe: !"$%&'()*+,-.:;<=>@[\\]^_`{|}~@host/	ok	foo:	joe	%20!%22$%&'()*+,-.%3A%3B%3C%3D%3E%40%5B%5C%5D%5E_%60%7B%7C%7D~	host		/			foo://joe:%20!%22$%&'()*+,-.%3A%3B%3C%3D%3E%40%5B%5C%5D%5E_%60%7B%7C%7D~@host/
+742	0		wss://joe: !"$%&'()*+,-.:;<=>@[]^_`{|}~@host/	ok	wss:	joe	%20!%22$%&'()*+,-.%3A%3B%3C%3D%3E%40%5B%5D%5E_%60%7B%7C%7D~	host		/			wss://joe:%20!%22$%&'()*+,-.%3A%3B%3C%3D%3E%40%5B%5D%5E_%60%7B%7C%7D~@host/
+743	0		foo://!"$%&'()*+,-.;=_`{}~/	ok	foo:			!"$%&'()*+,-.;=_`{}~		/			foo://!"$%&'()*+,-.;=_`{}~/
+744	0		wss://!"$&'()*+,-.;=_`{}~/	ok	wss:			!"$&'()*+,-.;=_`{}~		/			wss://!"$&'()*+,-.;=_`{}~/
+745	0		foo://host/ !"$%&'()*+,-./:;<=>@[\\]^_`{|}~	ok	foo:			host		/%20!%22$%&'()*+,-./:;%3C=%3E@[\\]%5E_%60%7B|%7D~			foo://host/%20!%22$%&'()*+,-./:;%3C=%3E@[\\]%5E_%60%7B|%7D~
+746	0		wss://host/ !"$%&'()*+,-./:;<=>@[\\]^_`{|}~	ok	wss:			host		/%20!%22$%&'()*+,-./:;%3C=%3E@[/]%5E_%60%7B|%7D~			wss://host/%20!%22$%&'()*+,-./:;%3C=%3E@[/]%5E_%60%7B|%7D~
+747	0		foo://host/dir/? !"$%&'()*+,-./:;<=>?@[\\]^_`{|}~	ok	foo:			host		/dir/	?%20!%22$%&'()*+,-./:;%3C=%3E?@[\\]^_`{|}~		foo://host/dir/?%20!%22$%&'()*+,-./:;%3C=%3E?@[\\]^_`{|}~
+748	0		wss://host/dir/? !"$%&'()*+,-./:;<=>?@[\\]^_`{|}~	ok	wss:			host		/dir/	?%20!%22$%&%27()*+,-./:;%3C=%3E?@[\\]^_`{|}~		wss://host/dir/?%20!%22$%&%27()*+,-./:;%3C=%3E?@[\\]^_`{|}~
+749	0		foo://host/dir/# !"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~	ok	foo:			host		/dir/		#%20!%22#$%&'()*+,-./:;%3C=%3E?@[\\]^_%60{|}~	foo://host/dir/#%20!%22#$%&'()*+,-./:;%3C=%3E?@[\\]^_%60{|}~
+750	0		wss://host/dir/# !"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~	ok	wss:			host		/dir/		#%20!%22#$%&'()*+,-./:;%3C=%3E?@[\\]^_%60{|}~	wss://host/dir/#%20!%22#$%&'()*+,-./:;%3C=%3E?@[\\]^_%60{|}~
+751	1	abc://host/path	abc:rootless	ok	abc:					rootless			abc:rootless
+752	1	abc:/path	abc:rootless	ok	abc:					rootless			abc:rootless
+753	1	abc:path	abc:rootless	ok	abc:					rootless			abc:rootless
+754	1	abc://host/path	abc:/rooted	ok	abc:					/rooted			abc:/rooted
+755	0		#	fail									
+756	0		?	fail									
+757	1	http://other.com/	http://1.2.3.4.5	fail									
+758	1	http://other.com/	http://1.2.3.4.5.	fail									
+759	0		http://0..0x300/	fail									
+760	0		http://0..0x300./	fail									
+761	1	http://other.com/	http://256.256.256.256.256	fail									
+762	1	http://other.com/	http://256.256.256.256.256.	fail									
+763	0		http://1.2.3.08	fail									
+764	0		http://1.2.3.08.	fail									
+765	0		http://1.2.3.09	fail									
+766	0		http://09.2.3.4	fail									
+767	0		http://09.2.3.4.	fail									
+768	0		http://01.2.3.4.5	fail									
+769	0		http://01.2.3.4.5.	fail									
+770	0		http://0x100.2.3.4	fail									
+771	0		http://0x100.2.3.4.	fail									
+772	0		http://0x1.2.3.4.5	fail									
+773	0		http://0x1.2.3.4.5.	fail									
+774	0		http://foo.1.2.3.4	fail									
+775	0		http://foo.1.2.3.4.	fail									
+776	0		http://foo.2.3.4	fail									
+777	0		http://foo.2.3.4.	fail									
+778	0		http://foo.09	fail									
+779	0		http://foo.09.	fail									
+780	0		http://foo.0x4	fail									
+781	0		http://foo.0x4.	fail									
+782	0		http://foo.09..	ok	http:			foo.09..		/			http://foo.09../
+783	0		http://0999999999999999999/	fail									
+784	0		http://foo.0x	fail									
+785	0		http://foo.0XFfFfFfFfFfFfFfFfFfAcE123	fail									
+786	0		http://💩.123/	fail									
+787	0		https://\x00y	fail									
+788	0		https://x/\x00y	ok	https:			x		/%00y			https://x/%00y
+789	0		https://x/?\x00y	ok	https:			x		/	?%00y		https://x/?%00y
+790	0		https://x/?#\x00y	ok	https:			x		/		#%00y	https://x/?#%00y
+791	0		https://￿y	fail									
+792	0		https://x/￿y	ok	https:			x		/%EF%BF%BFy			https://x/%EF%BF%BFy
+793	0		https://x/?￿y	ok	https:			x		/	?%EF%BF%BFy		https://x/?%EF%BF%BFy
+794	0		https://x/?#￿y	ok	https:			x		/		#%EF%BF%BFy	https://x/?#%EF%BF%BFy
+795	0		non-special:\x00y	ok	non-special:					%00y			non-special:%00y
+796	0		non-special:x/\x00y	ok	non-special:					x/%00y			non-special:x/%00y
+797	0		non-special:x/?\x00y	ok	non-special:					x/	?%00y		non-special:x/?%00y
+798	0		non-special:x/?#\x00y	ok	non-special:					x/		#%00y	non-special:x/?#%00y
+799	0		non-special:￿y	ok	non-special:					%EF%BF%BFy			non-special:%EF%BF%BFy
+800	0		non-special:x/￿y	ok	non-special:					x/%EF%BF%BFy			non-special:x/%EF%BF%BFy
+801	0		non-special:x/?￿y	ok	non-special:					x/	?%EF%BF%BFy		non-special:x/?%EF%BF%BFy
+802	0		non-special:x/?#￿y	ok	non-special:					x/		#%EF%BF%BFy	non-special:x/?#%EF%BF%BFy
+803	0			fail									
+804	0		https://example.com/"quoted"	ok	https:			example.com		/%22quoted%22			https://example.com/%22quoted%22
+805	0		https://a%C2%ADb/	ok	https:			ab		/			https://ab/
+806	0		https://­/	fail									
+807	0		https://%C2%AD/	fail									
+808	0		https://xn--/	ok	https:			xn--		/			https://xn--/
+809	0		data://example.com:8080/pathname?search#hash	ok	data:			example.com	8080	/pathname	?search	#hash	data://example.com:8080/pathname?search#hash
+810	0		data:///test	ok	data:					/test			data:///test
+811	0		data://test/a/../b	ok	data:			test		/b			data://test/b
+812	0		data://:443	fail									
+813	0		data://test:test	fail									
+814	0		data://[:1]	fail									
+815	0		javascript://example.com:8080/pathname?search#hash	ok	javascript:			example.com	8080	/pathname	?search	#hash	javascript://example.com:8080/pathname?search#hash
+816	0		javascript:///test	ok	javascript:					/test			javascript:///test
+817	0		javascript://test/a/../b	ok	javascript:			test		/b			javascript://test/b
+818	0		javascript://:443	fail									
+819	0		javascript://test:test	fail									
+820	0		javascript://[:1]	fail									
+821	0		mailto://example.com:8080/pathname?search#hash	ok	mailto:			example.com	8080	/pathname	?search	#hash	mailto://example.com:8080/pathname?search#hash
+822	0		mailto:///test	ok	mailto:					/test			mailto:///test
+823	0		mailto://test/a/../b	ok	mailto:			test		/b			mailto://test/b
+824	0		mailto://:443	fail									
+825	0		mailto://test:test	fail									
+826	0		mailto://[:1]	fail									
+827	0		intent://example.com:8080/pathname?search#hash	ok	intent:			example.com	8080	/pathname	?search	#hash	intent://example.com:8080/pathname?search#hash
+828	0		intent:///test	ok	intent:					/test			intent:///test
+829	0		intent://test/a/../b	ok	intent:			test		/b			intent://test/b
+830	0		intent://:443	fail									
+831	0		intent://test:test	fail									
+832	0		intent://[:1]	fail									
+833	0		urn://example.com:8080/pathname?search#hash	ok	urn:			example.com	8080	/pathname	?search	#hash	urn://example.com:8080/pathname?search#hash
+834	0		urn:///test	ok	urn:					/test			urn:///test
+835	0		urn://test/a/../b	ok	urn:			test		/b			urn://test/b
+836	0		urn://:443	fail									
+837	0		urn://test:test	fail									
+838	0		urn://[:1]	fail									
+839	0		turn://example.com:8080/pathname?search#hash	ok	turn:			example.com	8080	/pathname	?search	#hash	turn://example.com:8080/pathname?search#hash
+840	0		turn:///test	ok	turn:					/test			turn:///test
+841	0		turn://test/a/../b	ok	turn:			test		/b			turn://test/b
+842	0		turn://:443	fail									
+843	0		turn://test:test	fail									
+844	0		turn://[:1]	fail									
+845	0		stun://example.com:8080/pathname?search#hash	ok	stun:			example.com	8080	/pathname	?search	#hash	stun://example.com:8080/pathname?search#hash
+846	0		stun:///test	ok	stun:					/test			stun:///test
+847	0		stun://test/a/../b	ok	stun:			test		/b			stun://test/b
+848	0		stun://:443	fail									
+849	0		stun://test:test	fail									
+850	0		stun://[:1]	fail									
+851	0		w://x:0	ok	w:			x	0				w://x:0
+852	0		west://x:0	ok	west:			x	0				west://x:0
+853	0		android://x:0/a	ok	android:			x	0	/a			android://x:0/a
+854	0		drivefs://x:0/a	ok	drivefs:			x	0	/a			drivefs://x:0/a
+855	0		chromeos-steam://x:0/a	ok	chromeos-steam:			x	0	/a			chromeos-steam://x:0/a
+856	0		steam://x:0/a	ok	steam:			x	0	/a			steam://x:0/a
+857	0		materialized-view://x:0/a	ok	materialized-view:			x	0	/a			materialized-view://x:0/a
+858	0		android-app://x:0	ok	android-app:			x	0				android-app://x:0
+859	0		chrome-distiller://x:0	ok	chrome-distiller:			x	0				chrome-distiller://x:0
+860	0		chrome-extension://x:0	ok	chrome-extension:			x	0				chrome-extension://x:0
+861	0		chrome-native://x:0	ok	chrome-native:			x	0				chrome-native://x:0
+862	0		chrome-resource://x:0	ok	chrome-resource:			x	0				chrome-resource://x:0
+863	0		chrome-search://x:0	ok	chrome-search:			x	0				chrome-search://x:0
+864	0		fuchsia-dir://x:0	ok	fuchsia-dir:			x	0				fuchsia-dir://x:0
+865	0		isolated-app://x:0	ok	isolated-app:			x	0				isolated-app://x:0
+866	1	http://example.org/	///test	ok	http:			test		/			http://test/
+867	1	http://example.org/	///\\//\\//test	ok	http:			test		/			http://test/
+868	1	http://example.org/	///example.org/path	ok	http:			example.org		/path			http://example.org/path
+869	1	http://example.org/	///example.org/../path	ok	http:			example.org		/path			http://example.org/path
+870	1	http://example.org/	///example.org/../../	ok	http:			example.org		/			http://example.org/
+871	1	http://example.org/	///example.org/../path/../../	ok	http:			example.org		/			http://example.org/
+872	1	http://example.org/	///example.org/../path/../../path	ok	http:			example.org		/path			http://example.org/path
+873	1	http://example.org/	/\\/\\//example.org/../path	ok	http:			example.org		/path			http://example.org/path
+874	1	file:///	///abcdef/../	ok	file:					/			file:///
+875	1	file:///	/\\//\\/a/../	ok	file:					////			file://////
+876	1	file:///	//a/../	ok	file:			a		/			file://a/
+877	0		non-special:\\\\opaque	ok	non-special:					\\\\opaque			non-special:\\\\opaque
+878	0		non-special:\\\\opaque/path	ok	non-special:					\\\\opaque/path			non-special:\\\\opaque/path
+879	0		non-special:\\\\opaque\\path	ok	non-special:					\\\\opaque\\path			non-special:\\\\opaque\\path
+880	0		non-special:\\/opaque	ok	non-special:					\\/opaque			non-special:\\/opaque
+881	0		non-special:/\\path	ok	non-special:					/\\path			non-special:/\\path
+882	0		non-special://host\\a	fail									
+883	0		non-special://host/a\\b	ok	non-special:			host		/a\\b			non-special://host/a\\b
+884	1	foo://foo/a	\\a	ok	foo:			foo		/\\a			foo://foo/\\a
+885	1	foo://foo/a	\\/a	ok	foo:			foo		/\\/a			foo://foo/\\/a
+886	1	foo://foo/a	\\\\a	ok	foo:			foo		/\\\\a			foo://foo/\\\\a
+887	0		data:text/plain,test#<foo> <bar>	ok	data:					text/plain,test		#%3Cfoo%3E%20%3Cbar%3E	data:text/plain,test#%3Cfoo%3E%20%3Cbar%3E
+888	0		about:blank#<foo> <bar>	ok	about:					blank		#%3Cfoo%3E%20%3Cbar%3E	about:blank#%3Cfoo%3E%20%3Cbar%3E
+889	0		data:text/plain,test#\x00\x01\t\n\r\x1f !"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\x7fÉé	ok	data:					text/plain,test		#%00%01%1F%20!%22#$%&'()*+,-./09:;%3C=%3E?@AZ[\\]^_%60az{|}~%7F%C2%80%C2%81%C3%89%C3%A9	data:text/plain,test#%00%01%1F%20!%22#$%&'()*+,-./09:;%3C=%3E?@AZ[\\]^_%60az{|}~%7F%C2%80%C2%81%C3%89%C3%A9
+890	0		about:blank#\x00\x01\t\n\r\x1f !"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\x7fÉé	ok	about:					blank		#%00%01%1F%20!%22#$%&'()*+,-./09:;%3C=%3E?@AZ[\\]^_%60az{|}~%7F%C2%80%C2%81%C3%89%C3%A9	about:blank#%00%01%1F%20!%22#$%&'()*+,-./09:;%3C=%3E?@AZ[\\]^_%60az{|}~%7F%C2%80%C2%81%C3%89%C3%A9
