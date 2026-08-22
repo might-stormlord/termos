@@ -168,6 +168,18 @@ void load_file(const std::string& raw_path, Response& resp, Interrupt& in) {
     return;
   }
 
+  // LE PLAFOND, ANNONCÉ AVANT D'ALLOUER QUOI QUE CE SOIT quand la taille est
+  // connue -- c'est-à-dire pour un fichier RÉGULIER. `st_size` était déjà lu
+  // ici et n'était utilisé par personne (revue finale, I3 de la tranche 2).
+  const std::string trop_gros =
+      path + " depasse la limite de " + std::to_string(Loader::kMaxFileBytes) + " octets";
+  if (S_ISREG(st.st_mode) && st.st_size >= 0 &&
+      static_cast<size_t>(st.st_size) > Loader::kMaxFileBytes) {
+    resp.ok = false;
+    resp.error = trop_gros;
+    return;
+  }
+
   std::string body;
   std::array<char, 1 << 16> buffer{};
   for (;;) {
@@ -200,6 +212,16 @@ void load_file(const std::string& raw_path, Response& resp, Interrupt& in) {
       return;
     }
     if (n == 0) break;  // EOF
+    // ET LE MÊME PLAFOND PENDANT LA LECTURE, parce que `st_size` NE DIT
+    // RIEN pour un fichier de caractères : `/dev/zero` est un S_ISCHR de
+    // taille 0 qui rend 65 536 octets indéfiniment. Sans ce contrôle-ci, la
+    // garde ci-dessus ne couvrait que la moitié des cas -- et c'est
+    // justement l'autre moitié qui faisait tomber le moteur.
+    if (body.size() + static_cast<size_t>(n) > Loader::kMaxFileBytes) {
+      resp.ok = false;
+      resp.error = trop_gros;
+      return;
+    }
     body.append(buffer.data(), static_cast<size_t>(n));
   }
 

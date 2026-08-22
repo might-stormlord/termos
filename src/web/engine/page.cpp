@@ -68,6 +68,16 @@ void push_cell(WireRow& row, char32_t ch, Color fg, Color bg, uint16_t attrs) {
   row.runs.push_back(WireRun{ch, fg, bg, attrs, 1});
 }
 
+// LA TAILLE D'UN BLOC DE BALAYAGE. Les deux traversées qui n'ont rien à
+// décoder -- la recherche du prochain `\n` et le calcul d'étendue d'un mot
+// -- cèdent la main tous les kScanChunk éléments plutôt qu'à chaque
+// élément : elles ne font qu'avancer un indice, et une consultation par
+// octet coûterait plus que le balayage lui-même. 4096 borne leur pire
+// intervalle à une fraction de milliseconde tout en laissant intacte la
+// cadence des boucles voisines (Interrupt ne consulte sa source qu'un
+// passage sur kPollInterval).
+constexpr size_t kScanChunk = 4096;
+
 }  // namespace
 
 PlainTextPage::PlainTextPage(std::string source) : source_(std::move(source)) {}
@@ -153,12 +163,36 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
     }
 
     // Étendue du MOT (suite de caractères non-espace) commençant à i.
+    //
+    // ⚠️ CETTE BOUCLE CONSULTE LA SOURCE, ELLE AUSSI (revue finale du jalon
+    // 1, I2 de la tranche 2). Elle ne le faisait pas, et le commentaire du
+    // cas dégénéré plus bas affirmait qu'elle n'en avait pas besoin, « déjà
+    // bornée par le poll du décodage » -- c'était faux : le poll du décodage
+    // borne la boucle DE DÉCODAGE, pas cette SECONDE traversée complète des
+    // n glyphes. Mesuré : 61,0 ms sans une seule consultation, sur un
+    // document de 32 Mio d'un seul mot, contre 3,5 ms sur le même document
+    // coupé en lignes.
     size_t j = i;
     int word_width = 0;
     while (j < n && glyphs[j].ch != U' ') {
       word_width += glyphs[j].width;
       ++j;
+      // PAR BLOCS, PAS PAR GLYPHE, et pour deux raisons : ce balayage ne
+      // fait qu'additionner des largeurs déjà calculées, et une
+      // consultation par glyphe changerait la CADENCE de tout le reste --
+      // Interrupt ne consulte sa source qu'un passage sur kPollInterval,
+      // donc des poll() ajoutés dans une boucle courte décaleraient les
+      // consultations des boucles voisines. Un mot de trois lettres ne
+      // consulte donc rien du tout ; un mot de 32 Mio consulte 8 192 fois.
+      if ((j - i) % kScanChunk == 0) {
+        in.poll();
+        if (in.stopped()) break;
+      }
     }
+    // Le balayage a pu s'arrêter au milieu du mot : `word_width` et `j` sont
+    // alors partiels. On ne s'en sert pas -- la ligne est abandonnée, comme
+    // partout ailleurs dès que stopped() est vrai.
+    if (in.stopped()) break;
 
     if (width + word_width <= cols) {
       // Le mot entier tient sur la rangée courante.
@@ -183,11 +217,15 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
       // rangées produites pour un document d'un seul caractère. Une rangée
       // déjà vide n'a rien à gagner à être « flushée ».
       for (size_t k = i; k < j; ++k) {
-        // LA SEULE BOUCLE INTERNE QUI PEUT DURER, puisque le mot fait à lui
-        // seul tout le document. Les deux autres sont bornées : celle du
-        // mot qui TIENT est bornée par `cols`, et le balayage d'étendue
-        // ci-dessus n'est qu'une passe d'additions sur des glyphes déjà
-        // décodés -- donc déjà bornée par le poll du décodage.
+        // CHACUNE DES TROIS BOUCLES INTERNES CÈDE LA MAIN, et il a fallu la
+        // revue finale pour que ce soit vrai. Celle du mot qui TIENT est
+        // bornée par `cols` (au plus une largeur de viewport). Celle-ci peut
+        // durer tout le document, et consulte donc à chaque glyphe. Et le
+        // balayage d'étendue, juste au-dessus, consulte lui aussi désormais
+        // -- ce commentaire affirmait qu'il n'en avait pas besoin, « déjà
+        // borné par le poll du décodage », ce qui était FAUX : le poll du
+        // décodage borne la boucle de décodage, jamais une SECONDE
+        // traversée des mêmes glyphes.
         in.poll();
         if (in.stopped()) break;
         if (width > 0 && width + glyphs[k].width > cols) flush();
@@ -224,8 +262,25 @@ void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
   while (true) {
     // Étendue [i, line_end) de la PROCHAINE ligne logique : \n la termine,
     // et un \r qui le précède immédiatement (CRLF) est retiré du contenu.
+    //
+    // ⚠️ CE BALAYAGE CÈDE LA MAIN, PAR BLOCS (revue finale, I2 de la tranche
+    // 2). Il s'exécute AVANT tout poll de cette ligne : sur un document
+    // d'un seul mot sans le moindre \n, il parcourait le fichier ENTIER
+    // sans une consultation. Par blocs plutôt que par octet parce qu'il ne
+    // fait qu'avancer un indice -- consulter une source std::function à
+    // chaque octet coûterait plus que le balayage lui-même.
     size_t line_end = i;
-    while (line_end < n && source_[line_end] != '\n') ++line_end;
+    while (line_end < n && source_[line_end] != '\n') {
+      const size_t fin_bloc = std::min(n, line_end + kScanChunk);
+      while (line_end < fin_bloc && source_[line_end] != '\n') ++line_end;
+      // SEULEMENT SI LE BALAYAGE CONTINUE AU-DELÀ DU BLOC : une ligne
+      // ordinaire ne consulte rien, et un arrêt DÉJÀ ARMÉ laisse toujours
+      // wrap_line() produire sa rangée vide (« au moins une rangée par
+      // ligne logique », cas web_page_layout_stops_when_interrupted).
+      if (line_end >= n || source_[line_end] == '\n') break;
+      in.poll();
+      if (in.stopped()) return;
+    }
     size_t content_end = line_end;
     if (content_end > i && source_[content_end - 1] == '\r') --content_end;
 

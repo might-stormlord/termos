@@ -106,6 +106,34 @@ class Loader {
   // exactement à la limite, plutôt que de recopier la valeur.
   static constexpr size_t kMaxDataUrlBytes = 2u * 1024u * 1024u;
 
+  // LA BORNE DE `file:`, SYMÉTRIQUE DE CELLE DE `data:` (revue finale du
+  // jalon 1, I3 de la tranche 2). Elle n'existait pas : `load_file()`
+  // appelait `body.append()` jusqu'à EOF, sans borne, alors que le `fstat`
+  // était déjà fait et que `st_size` était lu puis JETÉ. Deux conséquences
+  // mesurées :
+  //   - `file:///dev/zero` passe le contrôle S_ISDIR (c'est un S_ISCHR) et
+  //     ne finit JAMAIS : sous le RLIMIT_AS de 2 Gio du bac à sable, le
+  //     moteur mourait par SIGABRT (std::bad_alloc non rattrapée), sans
+  //     qu'aucun message ne nomme la raison -- alors que NOMMER LA RAISON
+  //     est le principe explicite de ce module ;
+  //   - la mise en page amplifie de 2x à 15,5x, donc un fichier local de
+  //     ~130 Mio suffisait à franchir ce même RLIMIT_AS.
+  //
+  // ⚠️ LA VALEUR EST CHOISIE PAR LA MESURE, PAS PAR LE GOÛT. Le §14.3 exige
+  // qu'un « Stop » aboutisse en moins de 100 ms. Pire intervalle entre deux
+  // consultations d'Interrupt pendant `layout()`, min-of-max sur trois
+  // passes, quatre formes de document (lignes courtes, un seul mot, mots de
+  // 1023 octets, un mot par ligne de 1 Mio) :
+  //     8 Mio  ->  2,4 à 32,6 ms     <- sous le budget, avec de la marge
+  //    16 Mio  ->  9,5 à 78,8 ms     <- sous le budget, sans marge
+  //    32 Mio  ->  3,1 à 230,0 ms    <- BUDGET FRANCHI
+  // 8 Mio est donc la plus grande borne qui tienne le §14.3 sur TOUTES les
+  // formes. Le jour où `layout()` cédera la main pendant la croissance de
+  // `rows_` et pendant la construction du vecteur de glyphes d'une ligne
+  // logique -- les deux seuls tronçons qui dominent encore ces chiffres --
+  // cette borne pourra remonter, et c'est la mesure qui le dira.
+  static constexpr size_t kMaxFileBytes = 8u * 1024u * 1024u;
+
  private:
   struct Pending {
     RequestId id = 0;

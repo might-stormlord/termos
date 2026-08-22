@@ -327,7 +327,11 @@ TEST(web_loader_poll_returns_nothing_when_nothing_was_started) {
 TEST(web_loader_stops_reading_a_huge_file_when_interrupted) {
   TempDir dir;
   REQUIRE(dir.valid());
-  const off_t taille = 64 * 1024 * 1024;  // creux : instantané même sur disque réel
+  // SOUS LE PLAFOND DE Loader::kMaxFileBytes, ET C'EST NÉCESSAIRE : au-delà,
+  // load_file() refuse AVANT la boucle de lecture (sur st_size), et ce cas
+  // ne mesurerait plus l'interruption mais la borne de taille -- vert pour
+  // la mauvaise raison. Creux : instantané même sur disque réel.
+  const off_t taille = static_cast<off_t>(Loader::kMaxFileBytes) / 2;
   const std::string path = dir.make_sparse_file("enorme.bin", taille);
 
   Loader loader;
@@ -344,6 +348,66 @@ TEST(web_loader_stops_reading_a_huge_file_when_interrupted) {
   CHECK(!r->ok);
   CHECK(!r->error.empty());
   CHECK(r->body.size() < static_cast<size_t>(taille));
+}
+
+TEST(web_loader_refuses_a_file_over_the_ceiling_and_names_the_limit) {
+  // LE DÉFAUT (revue finale du jalon 1, I3 de la tranche 2) : `file:`
+  // n'avait AUCUN plafond, là où `data:` en a un -- et le `fstat` était déjà
+  // fait, `st_size` lu puis JETÉ. La mise en page amplifie de 2x à 15,5x, si
+  // bien qu'un fichier local suffisait à franchir le RLIMIT_AS de 2 Gio du
+  // bac à sable et à faire tomber le moteur, SANS que rien ne nomme la
+  // raison -- alors que nommer la raison est le principe explicite de ce
+  // module.
+  TempDir dir;
+  REQUIRE(dir.valid());
+
+  // PILE à la limite : acceptée.
+  {
+    const std::string path =
+        dir.make_sparse_file("pile.bin", static_cast<off_t>(Loader::kMaxFileBytes));
+    Loader loader;
+    (void)loader.start(Request{file_url(path)});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(r->ok);
+    CHECK_EQ(r->body.size(), Loader::kMaxFileBytes);
+  }
+
+  // UN OCTET DE TROP : refusée, et la BORNE est nommée, pas seulement le
+  // refus.
+  {
+    const std::string path =
+        dir.make_sparse_file("trop.bin", static_cast<off_t>(Loader::kMaxFileBytes) + 1);
+    Loader loader;
+    (void)loader.start(Request{file_url(path)});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(!r->ok);
+    CHECK(r->error.find("limite") != std::string::npos);
+    CHECK(r->error.find(std::to_string(Loader::kMaxFileBytes)) != std::string::npos);
+    CHECK(r->body.empty());
+  }
+}
+
+TEST(web_loader_refuses_a_character_device_that_never_ends) {
+  // `/dev/zero` PASSE LE CONTRÔLE S_ISDIR -- c'est un S_ISCHR -- et rend
+  // 65 536 octets INDÉFINIMENT. Son `st_size` vaut 0, donc la garde posée
+  // sur `st_size` ne le voit pas : c'est le contrôle POSTÉ DANS LA BOUCLE
+  // qui l'arrête. Sans lui, `load_file()` bouclait jusqu'à `std::bad_alloc`,
+  // non rattrapée, et le moteur mourait par SIGABRT.
+  //
+  // ⚠️ ET CE CAS SE TERMINE : c'est justement ce qu'il vérifie. Sans le
+  // plafond, il ne rendrait jamais la main.
+  Loader loader;
+  (void)loader.start(Request{file_url("/dev/zero")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  CHECK(r->error.find("limite") != std::string::npos);
+  CHECK(r->error.find("/dev/zero") != std::string::npos);
 }
 
 TEST(web_loader_guesses_text_plain_for_an_unknown_extension) {

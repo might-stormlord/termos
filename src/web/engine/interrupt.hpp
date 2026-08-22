@@ -43,9 +43,26 @@ class Interrupt {
   void request_stop() { stopped_ = true; }
 
   // LE DRAPEAU, LU PAR LES BOUCLES LONGUES. Premier appelant de production :
-  // `PlainTextPage::layout` (tâche 7), qui la consulte après chaque ligne
-  // logique repliée -- ce qui a retiré, ici, l'orpheline déclarée que la
-  // tâche 6 y avait posée (ruling T6-R2).
+  // `PlainTextPage::layout` (tâche 7) -- ce qui a retiré, ici, l'orpheline
+  // déclarée que la tâche 6 y avait posée (ruling T6-R2).
+  //
+  // ⚠️ AU GRAIN DU GLYPHE, PAS DE LA LIGNE. Ce commentaire disait « après
+  // chaque ligne logique repliée » : c'était vrai de `layout()` elle-même,
+  // et faux du fichier entier depuis le ruling T7-R3, qui a posé le poll
+  // DANS `wrap_line` (par glyphe au décodage, par glyphe dans la branche
+  // dégénérée) -- et la revue finale du jalon 1 y a ajouté les deux
+  // balayages qui n'en avaient aucun (recherche du prochain `\n`, étendue
+  // d'un mot), par blocs de 4096. Un lecteur qui n'ouvrait que cet en-tête
+  // concluait que le moteur n'est interruptible qu'entre deux lignes de
+  // texte, ce que page.hpp et page.cpp existent tous les deux pour
+  // démentir.
+  //
+  // ⚠️ ET CE QUI RESTE VRAI MALGRÉ TOUT : la GRANULARITÉ n'est pas la
+  // LATENCE. Deux tronçons dominent encore le pire intervalle et ne cèdent
+  // la main nulle part -- la croissance de `rows_` et la construction du
+  // vecteur de glyphes d'UNE ligne logique. C'est pourquoi le budget de
+  // 100 ms du §14.3 est tenu par une BORNE SUR L'ENTRÉE
+  // (`Loader::kMaxFileBytes`, mesurée) et pas seulement par cette couture.
   [[nodiscard]] bool stopped() const { return stopped_; }
 
   // Pour le moteur, entre deux navigations.
