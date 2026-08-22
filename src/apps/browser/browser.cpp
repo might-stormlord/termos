@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <utility>
 
 #include "common/overloaded.hpp"
@@ -30,10 +31,19 @@ constexpr size_t kEngineOutCeiling = 256u * 1024u;
 // JAMAIS de réveil au repos.
 constexpr int kCreditWakeMs = 1;
 
+// SANS ÉCHO DE GESTE DEPUIS CE DÉLAI, LE MOTEUR "SEMBLE" BLOQUÉ (tâche 11,
+// §7.3.3) : dix secondes, la valeur du brief. « Semble » compte : rien ici
+// ne PROUVE que le moteur est mort ou en boucle, seulement qu'il n'a pas
+// traité un geste depuis ce temps -- ce qui est son droit (décision 3.3),
+// mais que le CHROME doit signaler pour offrir [Arrêter], jamais l'exécuter
+// tout seul.
+constexpr auto kBlockedThreshold = std::chrono::seconds(10);
+
 }  // namespace
 
-WebApp::WebApp(std::function<EngineProc()> launcher)
-    : launcher_(std::move(launcher)), out_(kEngineOutCeiling) {}
+WebApp::WebApp(std::function<EngineProc()> launcher,
+               std::function<std::chrono::steady_clock::time_point()> now)
+    : launcher_(std::move(launcher)), out_(kEngineOutCeiling), now_fn_(std::move(now)) {}
 
 WebApp::~WebApp() {
   // Le moteur meurt avec sa fenêtre. SIGKILL AU GROUPE : setsid() a été
@@ -48,6 +58,13 @@ void WebApp::start_engine() {
   // (reload_engine(), qui lit served_ juste AVANT cet appel pour savoir si
   // le moteur PRÉCÉDENT, lui, avait servi).
   served_ = false;
+  // CE MOTEUR-CI N'A PAS ENCORE ÉTÉ SOUPÇONNÉ NON PLUS (tâche 11) : il a
+  // droit à kBlockedThreshold COMPLET avant qu'engine_seems_blocked() ne
+  // s'alarme, même s'il n'a encore rien dit -- sans cette remise à zéro, un
+  // moteur qui redémarre après une longue attente hériterait du compte à
+  // rebours de son prédécesseur et pourrait se voir accuser d'être bloqué
+  // avant même d'avoir eu la chance de répondre à quoi que ce soit.
+  last_progress_ = now_fn_();
   engine_ = launcher_();
   if (!engine_.ok()) {
     error_ = engine_.error.empty() ? "le moteur n'a pas demarre" : engine_.error;
@@ -224,11 +241,57 @@ void WebApp::drop_source() {
 
 Rect WebApp::content_rect(Size s) const {
   // Rangée 0 : la barre d'URL. Dernière rangée : la ligne d'état. Une rangée
-  // de plus pour la bande quand le moteur est mort (tâche 5).
+  // de plus pour la bande quand le moteur est mort (tâche 5) OU semble
+  // bloqué (tâche 11) -- JAMAIS deux de plus : les deux bandes sont
+  // mutuellement exclusives (voir draw_chrome()), et `||` court-circuite
+  // avant même d'appeler engine_seems_blocked() dès que error_ n'est pas
+  // vide, ce qui est aussi ce qui garde cette méthode bon marché pour ses
+  // appelants les plus fréquents (on_mouse(), à chaque clic).
   const int haut = 1;
-  const int bas = error_.empty() ? 1 : 2;
+  const int bas = (!error_.empty() || engine_seems_blocked()) ? 2 : 1;
   const int h = s.h - haut - bas;
   return Rect{0, haut, s.w > 0 ? s.w : 0, h > 0 ? h : 0};
+}
+
+bool WebApp::engine_seems_blocked() const {
+  // LE MOTEUR A LE DROIT DE BLOQUER (décision 3.3) : `in_seq_ !=
+  // echoed_in_seq_` dit qu'AU MOINS un geste attend encore sa réponse --
+  // rien à voir avec le silence des trames, qui n'est jamais examiné ici.
+  // `now_fn_() - last_progress_` mesure depuis la DERNIÈRE preuve de vie
+  // reçue (n'importe quel Status, voir son lambda dans on_io()), jamais
+  // depuis une minuterie à nous : cette méthode ne DEMANDE aucun réveil,
+  // elle est relue par render()/content_rect()/on_mouse() quand ILS
+  // tournent déjà -- voir refresh_ms(), qui ne dépend jamais de son
+  // résultat, et le critère 6 du §14.5 que ce découplage protège.
+  return in_seq_ != echoed_in_seq_ && (now_fn_() - last_progress_) >= kBlockedThreshold;
+}
+
+void WebApp::stop_blocked_engine() {
+  // LE SEUL CHEMIN QUI TUE UN MOTEUR BLOQUÉ (§7 de la tâche 11) : jamais un
+  // réveil, jamais un délai écoulé tout seul -- uniquement ce clic
+  // utilisateur sur [Arrêter]. Le moteur est probablement figé dans un
+  // appel bloquant légitime (getaddrinfo, p. ex.) : lui écrire sur le fil
+  // ne le réveillerait pas, seul un signal le peut. Même geste que le
+  // félon (kill au GROUPE, cf ~WebApp() et le décodage félon d'on_io()), et
+  // le même enchaînement SYNCHRONE : on ne compte pas sur un futur
+  // on_child_exit() pour faire apparaître la bande -- il pourrait tarder,
+  // et un test qui ne fait tourner aucun vrai processus (FauxMoteur, pid=0)
+  // ne l'enverrait jamais.
+  // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI, POUR CETTE LIGNE SEULE (campagne
+  // de la tâche 11, M6_stop_blocked_engine_skips_the_kill) : la retirer
+  // survit à la suite filtrée `browser_`. Vérifié inobservable, PAS
+  // supposé : FauxMoteur (tests/test_browser.cpp) rend toujours `pid = 0`,
+  // donc `engine_.pid > 0` est faux dans TOUS les cas de ce fichier -- même
+  // structure, même limite déjà acceptée pour ~WebApp() et pour le kill du
+  // décodage félon d'on_io(), ni l'un ni l'autre non plus vérifiés au
+  // niveau unitaire. Ce que l'unitaire ne peut pas voir (un VRAI SIGKILL
+  // sur un VRAI processus), la sonde bout-en-bout le voit : tools/verif_
+  // moteur_bloque.py tue pour de vrai un moteur SIGSTOPé et vérifie qu'il
+  // ne reste pas zombie.
+  if (engine_.pid > 0) ::kill(-engine_.pid, SIGKILL);
+  error_ = "le moteur a ete arrete (il ne repondait plus)";
+  drop_source();
+  if (host_ != nullptr) host_->invalidate();
 }
 
 void WebApp::on_resize(Size s) {
@@ -337,6 +400,23 @@ void WebApp::on_mouse(const MouseEvent& m) {
   // qu'il faut revenir.
   if (!error_.empty()) {
     if (m.action == MouseAction::Press && band_.hit(m.x, m.y) == 0) reload_engine();
+    return;
+  }
+
+  // LA BANDE D'ATTENTE (tache 11) : atteinte seulement si error_ est vide
+  // (la branche ci-dessus vient de rendre la main sinon), donc le moteur
+  // est encore, autant qu'on le sache, vivant -- juste sans reponse a un
+  // geste depuis kBlockedThreshold. DEUX boutons, UN SEUL qui agit :
+  // [Attendre] (index 0) ne fait RIEN -- il n'existe que pour offrir un
+  // choix explicite plutot que de laisser la bande muette -- et JAMAIS
+  // aucune tuerie automatique (§7) : seul l'index 1, [Arreter], appelle
+  // stop_blocked_engine(). Meme motif que la garde `== 0` du bloc
+  // precedent : un index qui rate (-1, ou 0) ne fait rien de plus qu'
+  // avaler le clic.
+  if (engine_seems_blocked()) {
+    if (m.action == MouseAction::Press && wait_band_.hit(m.x, m.y) == 1) {
+      stop_blocked_engine();
+    }
     return;
   }
 
@@ -525,6 +605,35 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
                        title_ = s.title;
                        url_ = s.url;
                        echoed_in_seq_ = s.in_seq;
+
+                       // N'IMPORTE QUEL Status EST UNE PREUVE DE VIE
+                       // (tache 11) : le moteur a du executer du code pour
+                       // le produire, donc il n'est structurellement PAS
+                       // bloque a cet instant, meme si echoed_in_seq_ ne
+                       // rattrape pas encore le dernier geste envoye. C'est
+                       // ce qui efface la bande d'attente des qu'un moteur
+                       // fige repart, SANS exiger un rattrapage complet --
+                       // voir engine_seems_blocked() et le cas
+                       // browser_waiting_band_disappears_when_the_echo_
+                       // resumes.
+                       last_progress_ = now_fn_();
+
+                       // served_ S'ETEND ICI (decision de la tache 11,
+                       // laissee en suspens par la tache 5 -- voir le
+                       // commentaire du membre dans browser.hpp) : un geste
+                       // ECHOE prouve que ce moteur fonctionne, exactement
+                       // comme un Grid le prouve, MEME s'il ne peint
+                       // jamais rien -- le cas d'un moteur legitimement
+                       // bloque sur un DNS lent (droit reconnu, decision
+                       // 3.3) qu'on tue ensuite via [Arreter]. `!= 0` EST
+                       // LA GARDE QUI COMPTE : in_seq_ commence a 1 pour le
+                       // premier geste REEL (browser.hpp: `++in_seq_`
+                       // precede toujours l'envoi), donc un Status qui
+                       // n'echo encore RIEN (0, la valeur initiale des deux
+                       // cotes) ne credite personne -- meme motif que
+                       // `ack_due_ == 0` plus bas : aucun geste reel ne
+                       // porte ce numero.
+                       if (s.in_seq != 0) served_ = true;
                      },
                  },
                  *msg);
@@ -646,6 +755,19 @@ int WebApp::refresh_ms() const {
   // navigateur demande est celui qui lui sert à rendre son crédit (tâche 4) :
   // court (kCreditWakeMs), et seulement tant qu'une grille reçue attend son
   // accusé de réception.
+  //
+  // ⚠️ VOLONTAIREMENT INDIFFÉRENT À engine_seems_blocked() (tâche 11) : la
+  // bande d'attente ne coûte AUCUN réveil supplémentaire, ni ici ni
+  // ailleurs. Elle se décide dans render()/content_rect()/on_mouse(),
+  // relus sur l'horloge (now_fn_()) uniquement quand CES méthodes tournent
+  // déjà pour une tout autre raison -- le plancher d'une seconde que
+  // Session::refresh_delay_ms() impose de toute façon (daemon/session.cpp,
+  // « best = 1000 »). Ajouter kBlockedThreshold, ou tout autre délai, à ce
+  // qui suit ferait tourner le démon ENTIER à ce réveil, POUR TOUJOURS
+  // (Session::refresh_delay_ms() prend le MINIMUM sur toutes les fenêtres) :
+  // exactement le piège que le critère 6 du §14.5 mesure, et qu'un
+  // navigateur qui coderait « au bout de 10 s » avec une minuterie neuve
+  // s'y ferait prendre tout droit.
   return ack_due_ != 0 ? kCreditWakeMs : -1;
 }
 
@@ -673,6 +795,18 @@ void WebApp::draw_chrome(View v) {
   if (!error_.empty() && v.h() >= 2) {
     band_.layout(Rect{0, v.h() - 2, v.w(), 1}, error_, {"Recharger"});
     band_.draw(v);
+  } else if (engine_seems_blocked() && v.h() >= 2) {
+    // LA BANDE D'ATTENTE (tache 11) : MEME RANGEE, jamais peinte EN MEME
+    // TEMPS que band_ ci-dessus -- les deux etats sont mutuellement
+    // exclusifs (error_ vide est une precondition d'engine_seems_blocked()
+    // pour qui compte, voir son commentaire). L'ORDRE DES LIBELLES EST
+    // CELUI DE L'ECRAN : layout() colle le DERNIER de la liste au bord
+    // droit (band.hpp), donc {"Attendre", "Arreter"} peint bien
+    // « [ Attendre ] [ Arreter ] », Arreter a droite -- l'index que
+    // on_mouse() attend (1) pour agir.
+    wait_band_.layout(Rect{0, v.h() - 2, v.w(), 1},
+                      "le moteur ne repond plus aux gestes", {"Attendre", "Arreter"});
+    wait_band_.draw(v);
   }
 }
 

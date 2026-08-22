@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <string>
 
 #include "harness.hpp"
@@ -95,6 +96,40 @@ web::Grid grid_saying(uint16_t cols, uint16_t rows, uint16_t y, std::string_view
   }
   g.rows_data.push_back(std::move(r));
   return g;
+}
+
+web::Status status_echoing(uint32_t in_seq) {
+  web::Status s;
+  s.tab = 0;
+  s.in_seq = in_seq;
+  return s;
+}
+
+// L'HORLOGE DE TEST (tache 11) : PAS de sommeil reel de dix secondes --
+// `advance()` avance un compteur, jamais l'horloge de la machine. Meme
+// motif que FakePlatform (tests/test_update_service.cpp) : un membre
+// mutable qu'on avance a la main, passe par reference (`std::ref`) au
+// `std::function` que WebApp attend.
+struct FakeClock {
+  std::chrono::steady_clock::duration ecoule{};
+
+  std::chrono::steady_clock::time_point operator()() const {
+    return std::chrono::steady_clock::time_point(ecoule);
+  }
+
+  void advance(std::chrono::milliseconds ms) { ecoule += ms; }
+};
+
+// LA COLONNE OU UN MOT APPARAIT DANS UNE RANGEE PEINTE, OU -1. Cherche par
+// LE TEXTE, jamais par un index de bouton suppose : trouve par la campagne
+// de mutation de la tache 11 (M13) -- un test qui clique
+// button_rect_for_tests(1) sans jamais VERIFIER que ce qui s'y trouve
+// s'appelle bien « Arreter » ne remarque pas un libelle permute avec
+// « Attendre » tant que l'ORDRE DES INDEX reste correct. Chercher le mot
+// lui-meme ferme ce trou.
+int text_x(const Surface& s, int y, const std::string& mot) {
+  const auto pos = s.text_row(y).find(mot);
+  return pos == std::string::npos ? -1 : static_cast<int>(pos);
 }
 
 }  // namespace
@@ -1602,4 +1637,458 @@ TEST(browser_right_click_while_editing_resolves_the_edit_before_opening_the_menu
 
   CHECK(!app.urlbar_for_tests().editing());
   CHECK(app.menu_open_for_tests());
+}
+
+// -------------------------------------------------- le moteur bloque (tache 11)
+
+// LE MOTEUR A LE DROIT DE BLOQUER (decision 3.3) : c'est ce qui rend le DNS
+// possible, et « pas de trame depuis 10 s » n'est donc JAMAIS, a lui seul,
+// une anomalie. Ce qui l'est : ne plus repondre aux GESTES -- d'ou in_seq_
+// croissant et son echo dans Status. Les cinq cas ci-dessous, dans l'ordre
+// du brief.
+
+TEST(browser_stays_silent_while_the_engine_merely_works) {
+  // Dix secondes SANS TRAME mais AVEC l'echo d'in_seq : aucune bande. C'est
+  // le cas qui empeche la bande d'etre du harcelement.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);   // in_seq_ = 1
+
+  m.send(web::FromEngine{status_echoing(1)});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);   // rattrape aussitot
+
+  horloge.advance(std::chrono::seconds(10));   // dix secondes de silence radio
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(8).find("Attendre") == std::string::npos);
+  CHECK(s.text_row(8).find("Arreter") == std::string::npos);
+}
+
+TEST(browser_shows_the_waiting_band_when_gestures_stop_being_echoed) {
+  // L'INVERSE : trames ou pas, un in_seq qui n'est plus renvoye declenche
+  // la bande. Des trames continuent d'arriver ici expres : elles ne
+  // doivent ni masquer ni retarder la bande -- seul l'echo de geste compte.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);   // in_seq_ = 1, jamais echoe
+
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "toujours vivant")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  horloge.advance(std::chrono::seconds(10));
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(8).find("Attendre") != std::string::npos);
+  CHECK(s.text_row(8).find("Arreter") != std::string::npos);
+}
+
+TEST(browser_reserves_an_extra_row_for_the_wait_band_when_the_engine_seems_blocked) {
+  // MEME GEOMETRIE QUE LA BANDE MORTE (tache 5) : la zone de contenu perd
+  // une rangee des que la bande d'attente apparait, jamais deux.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  const Rect avant = app.content_rect_for_tests();
+  CHECK_EQ(avant.h, 8);   // bas=1 tant que rien n'est signale
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  horloge.advance(std::chrono::seconds(10));
+
+  const Rect apres = app.content_rect_for_tests();
+  CHECK_EQ(apres.h, 7);   // bas=2 : une rangee de plus pour la bande
+}
+
+TEST(browser_never_kills_a_blocked_engine_by_itself) {
+  // LE BOUTON [Arreter] EST LE SEUL CHEMIN (§7) : dix tours de
+  // rafraichissement une fois le seuil largement depasse ne doivent ni
+  // tuer le moteur, ni le declarer mort tout seul, ni cesser de lui parler.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  (void)m.received();   // draine le premier geste : seul le second compte plus bas
+  horloge.advance(std::chrono::seconds(30));   // largement au-dela du seuil
+
+  for (int i = 0; i < 5; ++i) {
+    app.on_refresh();
+    Surface s(40, 10);
+    app.render(s.root());
+  }
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(8).find("Attendre") != std::string::npos);
+  CHECK(s.text_row(8).find("Recharger") == std::string::npos);   // jamais bascule seule vers "mort"
+  CHECK(host.unwatched.empty());   // drop_source() jamais appele tout seul
+
+  KeyEvent k2{Key::Char, U'y', 0};
+  app.on_key(k2);
+  CHECK_EQ(count_of<web::KeyIn>(m.received()), 1);   // le moteur recoit toujours : jamais tue tout seul
+}
+
+TEST(browser_clicking_attendre_does_nothing) {
+  // [Attendre] EST LE BOUTON QUI N'AGIT PAS : il n'existe que pour offrir
+  // un choix explicite plutot que de laisser la bande muette.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  horloge.advance(std::chrono::seconds(10));
+
+  Surface s(40, 10);
+  app.render(s.root());
+  // CHERCHE LE BOUTON PAR SON TEXTE, jamais par un index suppose (M13 de la
+  // campagne de mutation de cette tache : un index qui reste correct mais
+  // dont le LIBELLE aurait ete permute avec [Arreter] ne se remarque pas
+  // autrement).
+  const int x = text_x(s, 8, "Attendre");
+  REQUIRE(x >= 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, x, 8, 0});
+
+  Surface s2(40, 10);
+  app.render(s2.root());
+  CHECK(s2.text_row(8).find("Attendre") != std::string::npos);   // la bande est toujours la
+  CHECK(host.unwatched.empty());
+}
+
+TEST(browser_clicking_arreter_kills_a_blocked_engine) {
+  // LE SEUL CHEMIN QUI TUE (§7). Sans processus reel derriere FauxMoteur
+  // (pid=0), ce qu'on peut observer est l'enchainement SYNCHRONE de
+  // stop_blocked_engine() : error_ se pose, drop_source() retire la
+  // surveillance, et la bande MORTE (avec [Recharger]) remplace la bande
+  // d'attente -- exactement comme apres n'importe quelle autre mort.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  horloge.advance(std::chrono::seconds(10));
+
+  Surface avant(40, 10);
+  app.render(avant.root());
+  // CHERCHE LE BOUTON PAR SON TEXTE (M13 de la campagne de mutation de
+  // cette tache -- voir text_x() et son commentaire) : un clic qui vise le
+  // MOT « Arreter » plutot qu'un index verifie aussi que c'est bien LUI qui
+  // tue, pas son voisin.
+  const int x = text_x(avant, 8, "Arreter");
+  REQUIRE(x >= 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, x, 8, 0});
+
+  REQUIRE_EQ(host.unwatched.size(), static_cast<size_t>(1));   // drop_source() est passe
+
+  Surface apres(40, 10);
+  app.render(apres.root());
+  CHECK(apres.text_row(9).find("arrete") != std::string::npos);
+  CHECK(apres.text_row(8).find("Recharger") != std::string::npos);
+  CHECK(apres.text_row(8).find("Attendre") == std::string::npos);   // plus la bande d'attente
+
+  // ET LE RECHARGEMENT MARCHE ENCORE : la mort par [Arreter] suit le meme
+  // chemin que toute autre mort, jusqu'au bout.
+  const Rect recharger = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(recharger.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, recharger.x, recharger.y, 0});
+  CHECK_EQ(count_of<web::Open>(m.received()), 1);
+}
+
+TEST(browser_waiting_band_disappears_when_the_echo_resumes) {
+  // ELLE NE COLLE PAS : un moteur qui repart efface sa bande.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);   // in_seq_ = 1
+  horloge.advance(std::chrono::seconds(10));
+
+  Surface avant(40, 10);
+  app.render(avant.root());
+  REQUIRE(avant.text_row(8).find("Attendre") != std::string::npos);
+
+  m.send(web::FromEngine{status_echoing(1)});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface apres(40, 10);
+  app.render(apres.root());
+  CHECK(apres.text_row(8).find("Attendre") == std::string::npos);
+  CHECK(apres.text_row(8).find("Arreter") == std::string::npos);
+
+  // ELLE NE COLLE PAS NON PLUS SANS RATTRAPAGE COMPLET : un second geste
+  // part avant tout echo (in_seq_ = 2), puis un echo arrive qui ne
+  // rattrape que le PREMIER (in_seq=1, deja vu) -- ce qui suffit deja a
+  // prouver que le moteur tourne, et donc a effacer la bande tout de
+  // suite, meme si in_seq_ != echoed_in_seq_ reste vrai.
+  app.on_key(k);   // in_seq_ = 2, encore non echo
+  horloge.advance(std::chrono::seconds(10));
+  Surface s3(40, 10);
+  app.render(s3.root());
+  REQUIRE(s3.text_row(8).find("Attendre") != std::string::npos);   // de nouveau bloque
+
+  m.send(web::FromEngine{status_echoing(1)});   // ne rattrape PAS le second geste
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface s4(40, 10);
+  app.render(s4.root());
+  CHECK(s4.text_row(8).find("Attendre") == std::string::npos);   // efface quand meme
+}
+
+TEST(browser_wakes_no_more_often_while_waiting_than_at_rest) {
+  // LE PIEGE DE LA TACHE : coder la bande avec une minuterie neuve ferait
+  // tourner le bureau ENTIER a un reveil periodique pour toujours --
+  // Session::refresh_delay_ms() prend le MINIMUM sur toutes les fenetres.
+  // refresh_ms() doit donc rendre EXACTEMENT CE QU'IL REND AU REPOS (-1),
+  // que le moteur soit sain, en train de travailler, ou bloque depuis
+  // longtemps : la bande se decide ailleurs (render()/content_rect(), sur
+  // l'horloge DEJA relue par le plancher d'une seconde du demon), jamais
+  // dans refresh_ms().
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  CHECK_EQ(app.refresh_ms(), -1);   // au repos, avant tout geste
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  CHECK_EQ(app.refresh_ms(), -1);   // un geste part, mais aucun credit n'est du
+
+  horloge.advance(std::chrono::seconds(10));
+  Surface s(40, 10);
+  app.render(s.root());
+  REQUIRE(s.text_row(8).find("Attendre") != std::string::npos);   // la bande est bien la
+
+  CHECK_EQ(app.refresh_ms(), -1);   // MEME CADENCE QU'AU REPOS
+
+  horloge.advance(std::chrono::hours(1));   // une heure de plus : rien ne change
+  Surface s2(40, 10);
+  app.render(s2.root());
+  CHECK_EQ(app.refresh_ms(), -1);
+}
+
+// TROUVE PAR MOI, PAS DANS LES CINQ CAS DU BRIEF : la bande MORTE doit
+// gagner sur la bande d'ATTENTE si jamais les deux conditions se
+// trouvaient vraies en meme temps -- error_ prend toujours le pas, et
+// content_rect()/draw_chrome()/on_mouse() court-circuitent tous les trois
+// avant meme d'appeler engine_seems_blocked() des que error_ n'est pas
+// vide.
+TEST(browser_a_dead_engine_never_shows_the_waiting_band_even_with_an_old_unanswered_gesture) {
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  horloge.advance(std::chrono::seconds(10));   // le geste serait bien bloque...
+
+  m.nous.reset();   // ...mais le moteur meurt POUR DE VRAI avant tout render()
+  REQUIRE_EQ(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(9).find("arrete") != std::string::npos);
+  CHECK(s.text_row(8).find("Recharger") != std::string::npos);
+  CHECK(s.text_row(8).find("Attendre") == std::string::npos);
+}
+
+// LA DECISION DE served_ (heritee de la tache 5, qui l'a explicitement
+// laissee en suspens -- voir le commentaire du membre dans browser.hpp) :
+// un geste ECHOE compte desormais pour le budget de redemarrage, pas
+// seulement un Grid recu.
+TEST(browser_a_gesture_echo_counts_as_service_for_the_restart_budget) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // Moteur 1 : repond a UN geste (echo recu), ne peint JAMAIS de grille,
+  // puis meurt -- sterile au sens du Grid seul, fructueux au sens du geste
+  // echo.
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);
+  m.send(web::FromEngine{status_echoing(1)});
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN) == IoStatus::Ok, true);
+
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);
+
+  // Moteur 2 : NE REPOND A RIEN, ne peint rien, meurt. Premiere mort
+  // sterile d'affilee -- encore accordee par le budget par defaut (2).
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);
+
+  // Moteur 3 : NE REPOND A RIEN NON PLUS, meurt. Seconde mort sterile
+  // d'affilee -- refusee. SANS LE CREDIT DE L'ECHO DE GESTE au moteur 1,
+  // celui-ci aurait deja compte comme sterile (aucun Grid), et cette
+  // troisieme mort aurait ete la TROISIEME sterile d'affilee -- deja
+  // refusee au moteur precedent. Ce test prouve donc que le moteur 1 a
+  // bien remis le compteur a zero.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  CHECK_EQ(count_of<web::Open>(m.received()), 0);
+}
+
+TEST(browser_a_status_with_no_real_gesture_does_not_count_as_service) {
+  // `!= 0` EST LA GARDE QUI COMPTE (voir le commentaire du lambda Status
+  // dans browser.cpp) : un Status qui n'echo encore RIEN (in_seq=0, la
+  // valeur initiale des deux cotes) ne credite PAS served_ -- distinct du
+  // cas precedent (browser_a_gesture_echo_counts_as_service_for_the_
+  // restart_budget), ou un VRAI geste (in_seq=1) le fait.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // AUCUN GESTE ENVOYE : le moteur annonce juste son etat initial, in_seq=0.
+  m.send(web::FromEngine{status_echoing(0)});
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN) == IoStatus::Ok, true);
+
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);   // premiere mort sterile, encore accordee
+
+  // Moteur 2 : meurt sterile aussi. Refuse SEULEMENT SI le moteur 1 n'a
+  // PAS ete credite -- ce qui est le comportement attendu ici.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  CHECK_EQ(count_of<web::Open>(m.received()), 0);
+}
+
+TEST(browser_a_freshly_restarted_engine_is_not_immediately_accused_of_being_blocked) {
+  // SANS LA REMISE A ZERO DE last_progress_ DANS start_engine(), un moteur
+  // neuf herite du compte a rebours de son predecesseur : in_seq_ ne
+  // redescend jamais (ce n'est pas un identifiant de moteur), donc
+  // in_seq_ != echoed_in_seq_ peut deja etre vrai des la naissance du
+  // second moteur si le premier n'a jamais echo -- et sans la remise a
+  // zero, la bande d'attente apparaitrait IMMEDIATEMENT apres un
+  // redemarrage, sur un moteur qui n'a pourtant pas eu une seconde pour
+  // repondre a quoi que ce soit.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);   // in_seq_ = 1, jamais echo par le moteur 1
+  horloge.advance(std::chrono::seconds(10));
+
+  Surface avant(40, 10);
+  app.render(avant.root());
+  REQUIRE(avant.text_row(8).find("Attendre") != std::string::npos);   // bloque, comme attendu
+
+  const int x = text_x(avant, 8, "Arreter");   // cherche par le texte, voir text_x()
+  REQUIRE(x >= 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, x, 8, 0});   // tue le moteur 1
+
+  // UN render() POUR POSER LA GEOMETRIE DE band_ (la bande MORTE, avec
+  // [Recharger]) : elle n'existe qu'a partir du PROCHAIN draw_chrome(),
+  // jamais posee par on_mouse() lui-meme.
+  Surface geometrie(40, 10);
+  app.render(geometrie.root());
+  const Rect recharger = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(recharger.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, recharger.x, recharger.y, 0});   // moteur 2
+
+  // AUCUN TEMPS N'A PASSE depuis le redemarrage : le moteur 2 vient de
+  // naitre, et in_seq_ (toujours 1, jamais remis a zero -- ce n'est pas un
+  // identifiant de moteur) reste different d'echoed_in_seq_ (toujours 0
+  // aussi). Sans la remise a zero de last_progress_, la bande
+  // reapparaitrait immediatement.
+  Surface apres(40, 10);
+  app.render(apres.root());
+  CHECK(apres.text_row(8).find("Attendre") == std::string::npos);
 }

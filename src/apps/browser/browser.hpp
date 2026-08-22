@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -35,7 +36,21 @@ class WebApp : public App {
   //
   // Effet de bord heureux : il n'existe plus de branche « lanceur absent »,
   // donc plus de branche qu'aucun test ne couvre.
-  explicit WebApp(std::function<EngineProc()> launcher);
+  // `now` EST LA SECONDE COUTURE D'INJECTION (tache 11), et son defaut
+  // (l'horloge REELLE) est deliberement un POINTEUR DE FONCTION, jamais un
+  // objet global : un `static const RealPlatform` a portee de fichier
+  // construirait un constructeur global non trivial (vtable oblige) --
+  // exactement ce que §4 des contraintes interdit sous src/apps/browser/.
+  // MEME PATRON QUE UpdateService (src/shell/update_service.hpp), mais SANS
+  // le type Platform : le brancher ici obligerait CatalogEntry::make (un
+  // simple pointeur de fonction SANS capture, app/catalog.hpp) a apprendre a
+  // fournir un Platform, ce qu'aucune tache ne demande. Voir
+  // engine_seems_blocked() (browser.cpp) pour ce que cette horloge sert a
+  // mesurer, et son commentaire pour ce qu'elle NE sert PAS a faire (aucun
+  // reveil n'en depend -- voir refresh_ms()).
+  explicit WebApp(std::function<EngineProc()> launcher,
+                  std::function<std::chrono::steady_clock::time_point()> now =
+                      std::chrono::steady_clock::now);
   ~WebApp() override;
 
   void attach(Host& host) override;
@@ -97,6 +112,17 @@ class WebApp : public App {
   // ce chemin ne fait rien si le moteur vient de mourir entre le dernier
   // render() et ce clic.
   void reload_page();
+
+  // LE MOTEUR NE REPOND PLUS AUX GESTES DEPUIS kBlockedThreshold (tache 11,
+  // browser.cpp) : PAS une anomalie tant que ca reste faux -- le moteur A
+  // LE DROIT de bloquer (decision 3.3). Requete PURE, jamais de minuterie a
+  // elle : voir son commentaire dans browser.cpp, et refresh_ms() plus bas,
+  // qui ne depend JAMAIS de cette methode.
+  [[nodiscard]] bool engine_seems_blocked() const;
+
+  // LE CLIC SUR [Arreter] DE LA BANDE D'ATTENTE : LE SEUL CHEMIN QUI TUE UN
+  // MOTEUR BLOQUE (§7). Voir son commentaire dans browser.cpp.
+  void stop_blocked_engine();
 
   // UNE NOUVELLE ADRESSE, TAPEE PAR L'UTILISATEUR (barre d'URL, tache 10).
   // serialize() NORMALISE CE QUE LA BARRE AFFICHE ENSUITE -- voir le
@@ -198,6 +224,22 @@ class WebApp : public App {
   ErrorBand band_;
   EngineRestartBudget restarts_;
 
+  // LA BANDE D'ATTENTE (tache 11) : meme discipline que band_ ci-dessus,
+  // mais une instance SEPAREE -- error_ vide et engine_seems_blocked() vrai
+  // sont l'unique condition qui la peint, jamais en meme temps que band_
+  // (voir draw_chrome()).
+  ErrorBand wait_band_;
+
+  // L'HORLOGE INJECTEE (tache 11) : voir le commentaire du constructeur.
+  std::function<std::chrono::steady_clock::time_point()> now_fn_;
+
+  // LA DERNIERE PREUVE DE VIE RECUE DU MOTEUR EN COURS : posee a chaque
+  // Status (n'importe lequel, voir le lambda Status d'on_io()) et remise a
+  // l'instant du demarrage par start_engine() -- un moteur tout neuf a
+  // droit a kBlockedThreshold complet avant d'etre soupconne, meme s'il n'a
+  // encore rien dit. engine_seems_blocked() la compare a now_fn_().
+  std::chrono::steady_clock::time_point last_progress_{};
+
   // LA BARRE D'URL (tache 10) -- meme discipline. ascii_only reste a son
   // defaut (false, glyphes Unicode) : voir la declaration ORPHELINE
   // complete dans urlbar.cpp (UrlBar::draw(), la branche `ascii_only_`) --
@@ -218,7 +260,8 @@ class WebApp : public App {
   std::vector<ContextMenuItem> menu_items_;
 
   // CE MOTEUR-CI (celui qui tourne EN CE MOMENT) A-T-IL SERVI : au moins
-  // une grille REÇUE DE LUI depuis qu'il a démarré. Remis à faux par
+  // une grille REÇUE DE LUI depuis qu'il a démarré, OU AU MOINS UN GESTE
+  // ÉCHOÉ (voir plus bas -- décision de la tâche 11). Remis à faux par
   // start_engine(), posé à vrai dans on_io() dès qu'une Grid arrive --
   // PAS dans render(). Ce dernier point n'est pas cosmétique : have_grid_
   // ne redevient jamais faux (§7, pas d'écran blanc), donc render() re-
@@ -231,6 +274,22 @@ class WebApp : public App {
   // réception, elle, vient toujours du décodeur de l'engine EN VIE
   // (dec_ est réinitialisé à chaque reload_engine()), donc elle ne peut
   // pas être polluée par un moteur précédent.
+  //
+  // DÉCISION DE LA TÂCHE 11, EXPLICITEMENT LAISSÉE EN SUSPENS PAR LA
+  // TÂCHE 5 (qui ne posait `served_` qu'au Grid, alors que sa propre prose
+  // nommait aussi le geste traité) : `served_` se pose ICI AUSSI, dans le
+  // lambda Status d'on_io(), dès qu'un écho porte un `in_seq` réel (`!= 0`
+  // -- jamais le 0 initial, qui ne correspond à aucun geste envoyé, même
+  // motif que `ack_due_ == 0` plus bas : aucun geste réel ne porte ce
+  // numéro). RAISON : le moteur A LE DROIT DE BLOQUER (décision 3.3), et un
+  // moteur qui a ÉCHOÉ un geste avant de se figer sur un appel bloquant
+  // légitime (DNS lent, puis [Arrêter] par l'utilisateur) a PROUVÉ qu'il
+  // fonctionne, exactement comme un Grid le prouve -- le compter comme
+  // STÉRILE punirait un budget de redémarrage pour un comportement que ce
+  // même projet reconnaît comme un droit, pas un défaut. Voir le rapport de
+  // la tâche 11 pour l'alternative écartée (ne compter QUE le Grid) et le
+  // cas qui distingue les deux :
+  // browser_a_gesture_echo_counts_as_service_for_the_restart_budget.
   //
   // reload_engine() lit cette valeur AVANT d'appeler start_engine() :
   // c'est elle qui dit si CE moteur qui vient de mourir a servi, et donc
