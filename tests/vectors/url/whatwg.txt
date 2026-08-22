@@ -1,36 +1,36 @@
-# VECTEURS WHATWG URL -- genere par tools/vecteurs.py, NE PAS EDITER A LA MAIN.
+# VECTEURS WHATWG URL -- généré par tools/vecteurs.py, NE PAS ÉDITER À LA MAIN.
 #
 # Source amont : https://github.com/web-platform-tests/wpt
 #                 fichier url/resources/urltestdata.json
 #                 commit 181476aa16e8b28a07698bef3a0275fa53dd22e5 (2026-07-03),
-#                 dernier commit ayant touche ce fichier au moment de la
+#                 dernier commit ayant touché ce fichier au moment de la
 #                 conversion -- pas juste "master", qui bouge.
 # SHA-256 du fichier JSON amont converti : 355c9f1e5f34aae66ba8adfabf3c853f5cd30ea22964ef7a53eb292e7975d81e
 # Date de conversion : 2026-08-22
 # Nombre de cas (hors commentaires) : 891
 #
-# Licence de la source : BSD a 3 clauses, Copyright (c) web-platform-tests
-# contributors (lue dans LICENSE.md du depot le 22 aout 2026). Ce sont des
-# VECTEURS DE TEST -- de la donnee, jamais de l'implementation empruntee ;
+# Licence de la source : BSD à 3 clauses, Copyright (c) web-platform-tests
+# contributors (lue dans LICENSE.md du dépôt le 22 août 2026). Ce sont des
+# VECTEURS DE TEST -- de la donnée, jamais de l'implémentation empruntée ;
 # voir §15.4 de docs/superpowers/specs/2026-08-21-navigateur-design.md.
 #
-# Verifie hors ligne contre une seconde copie independante, plus ancienne,
+# Vérifié hors ligne contre une seconde copie indépendante, plus ancienne,
 # vendue par le crate Rust `url` (819 cas, SHA-256
 # 58d67bea710d5f46324fe6841df5fd82090fe4ec2d882bc0fc7c1784d4771884) : 809 des
-# 819 cas communs concordent a l'identique. Les 10 divergences s'expliquent
-# toutes par une evolution du Standard depuis l'ancienne revision : 8 cas
-# d'hote deja-ASCII en forme "xn--..." (ex. "a.b.c.xn--pokxncvks") que la
-# copie ancienne rejette et que la copie recente accepte -- le Standard
-# accepte desormais tout domaine ASCII tel quel, mis en minuscules, "en
-# raison de la compatibilite web" (section 3.3, "domain parser") -- et 2 cas
-# ou U+005E (^) est desormais dans le path percent-encode set, absent de la
-# copie ancienne. Le fichier ci-dessous suit la revision RECENTE (amont).
+# 819 cas communs concordent à l'identique. Les 10 divergences s'expliquent
+# toutes par une évolution du Standard depuis l'ancienne révision : 8 cas
+# d'hôte déjà-ASCII en forme "xn--..." (ex. "a.b.c.xn--pokxncvks") que la
+# copie ancienne rejette et que la copie récente accepte -- le Standard
+# accepte désormais tout domaine ASCII tel quel, mis en minuscules, "en
+# raison de la compatibilité web" (section 3.3, "domain parser") -- et 2 cas
+# où U+005E (^) est désormais dans le path percent-encode set, absent de la
+# copie ancienne. Le fichier ci-dessous suit la révision RÉCENTE (amont).
 #
-# Format : voir le docstring de tools/vecteurs.py. Une ligne de donnee = 14
-# colonnes separees par une TABULATION :
+# Format : voir le docstring de tools/vecteurs.py. Une ligne de donnée = 14
+# colonnes séparées par une TABULATION :
 #   id  has_base  base  input  outcome  protocol  username  password
 #   hostname  port  pathname  search  hash  href
-# Les lignes commencant par '#' sont des commentaires, ignorees a la lecture.
+# Les lignes commençant par '#' sont des commentaires, ignorées à la lecture.
 0	1	http://example.org/foo/bar	http://example\t.\norg	ok	http:			example.org		/			http://example.org/
 1	1	http://example.org/foo/bar	http://user:pass@foo:21/bar;par?b#c	ok	http:	user	pass	foo	21	/bar;par	?b	#c	http://user:pass@foo:21/bar;par?b#c
 2	0		https://test:@test	ok	https:	test		test		/			https://test@test/

@@ -15,10 +15,10 @@ using sshos::web::parse_url;
 
 namespace {
 
-// TERMOS_VECTORS_DIR d'abord, __FILE__ ensuite -- meme raisonnement que
+// TERMOS_VECTORS_DIR d'abord, __FILE__ ensuite -- même raisonnement que
 // golden_dir() dans test_golden.cpp (voir ce fichier pour le pourquoi
-// complet) : un binaire de test publie ne doit pas dependre du chemin de la
-// machine qui l'a compile.
+// complet) : un binaire de test publié ne doit pas dépendre du chemin de la
+// machine qui l'a compilé.
 std::string vectors_path() {
   if (const char* d = std::getenv("TERMOS_VECTORS_DIR")) {
     std::string p = d;
@@ -32,8 +32,8 @@ std::string vectors_path() {
   return p + "vectors/url/whatwg.txt";
 }
 
-// Defait l'echappement de tools/vecteurs.py : « \\ » -> backslash, \t/\n/\r
-// -> l'octet de controle, \xHH -> l'octet, tout le reste (y compris l'UTF-8
+// Défait l'échappement de tools/vecteurs.py : « \\ » -> backslash, \t/\n/\r
+// -> l'octet de contrôle, \xHH -> l'octet, tout le reste (y compris l'UTF-8
 // non-ASCII, qui n'entre jamais en collision avec ces motifs) tel quel.
 std::string unescape_field(std::string_view s) {
   std::string out;
@@ -66,7 +66,7 @@ std::string unescape_field(std::string_view s) {
           out += static_cast<char>(hi * 16 + lo);
           i += 3;
         } else {
-          out += s[i];  // sequence inconnue : garder le backslash tel quel
+          out += s[i];  // séquence inconnue : garder le backslash tel quel
         }
       } else {
         out += s[i];
@@ -103,9 +103,9 @@ std::vector<WhatwgCase> load_cases() {
   std::ifstream in(vectors_path(), std::ios::binary);
   std::string line;
   while (std::getline(in, line)) {
-    if (line.empty() || line[0] == '#') continue;  // en-tete de provenance
+    if (line.empty() || line[0] == '#') continue;  // en-tête de provenance
     const auto f = split_tab_fields(line);
-    if (f.size() != 14) continue;  // ligne malformee : ignoree, jamais comptee comme un cas
+    if (f.size() != 14) continue;  // ligne malformée : ignorée, jamais comptée comme un cas
     WhatwgCase c;
     c.id = std::atoi(std::string(f[0]).c_str());
     c.has_base = f[1] == "1";
@@ -126,34 +126,34 @@ std::vector<WhatwgCase> load_cases() {
   return out;
 }
 
-// LACUNE NOMMEE, UNIQUE : la table de correspondance IDNA/UTS46 complete
-// (points de code ignores, correspondances de compatibilite, points de
-// code interdits au-dela du sous-ensemble ASCII, separateurs de labels
-// pleine chasse) est absente de ce projet -- voir l'en-tete de
-// src/web/url/url.cpp. Le Punycode lui-meme (RFC 3492, sans table) EST
-// implemente, donc un domaine Unicode simple se code correctement ; seuls
-// les 26 cas ci-dessous, qui exigent specifiquement la table, echouent.
+// LACUNE NOMMÉE, UNIQUE : la table de correspondance IDNA/UTS46 complète
+// (points de code ignorés, correspondances de compatibilité, points de
+// code interdits au-delà du sous-ensemble ASCII, séparateurs de labels
+// pleine chasse) est absente de ce projet -- voir l'en-tête de
+// src/web/url/url.cpp. Le Punycode lui-même (RFC 3492, sans table) EST
+// implémenté, donc un domaine Unicode simple se code correctement ; seuls
+// les 26 cas ci-dessous, qui exigent spécifiquement la table, échouent.
 // Chaque id est la position du cas dans tests/vectors/url/whatwg.txt
-// (colonne "id", stable pour une revision donnee des vecteurs).
+// (colonne "id", stable pour une révision donnée des vecteurs).
 //
-//   - points de code IGNORES par la table (retires, jamais codes) :
-//     traits d'union insecables U+00AD, espace de largeur nulle U+200B,
+//   - points de code IGNORÉS par la table (retirés, jamais codés) :
+//     traits d'union insécables U+00AD, espace de largeur nulle U+200B,
 //     soudeur de mots U+2060, BOM/ZWNBSP U+FEFF.
 //     ids : 277, 728, 729, 731, 732, 805, 806, 807
-//   - points de code INTERDITS par la table au-dela de l'ASCII (le
-//     caractere de remplacement U+FFFD, les non-caracteres U+FDD0/U+FFFF) :
+//   - points de code INTERDITS par la table au-delà de l'ASCII (le
+//     caractère de remplacement U+FFFD, les non-caractères U+FDD0/U+FFFF) :
 //     ids : 288, 289, 290, 291, 791
-//   - ESPACE IDEOGRAPHIQUE U+3000, interdit par la table :
+//   - ESPACE IDÉOGRAPHIQUE U+3000, interdit par la table :
 //     id : 276
-//   - SEPARATEUR DE LABEL pleine chasse (U+3002 ideographic full stop),
+//   - SÉPARATEUR DE LABEL pleine chasse (U+3002 ideographic full stop),
 //     que la table traite comme un U+002E :
 //     id : 287
-//   - CORRESPONDANCE DE COMPATIBILITE pleine chasse ou mathematique
+//   - CORRESPONDANCE DE COMPATIBILITÉ pleine chasse ou mathématique
 //     (Ｇｏ -> go, ０Ｘｃ０ -> 0xc0, 𝐀𝐋𝐇 -> ALH...) :
 //     ids : 299, 300, 301, 302, 303, 316, 730
-//   - octet de continuation UTF-8 ISOLE apres decodage pourcentuel
-//     (%80, %A0 seuls) : la table interdit le caractere de remplacement
-//     qui en resulte, exactement comme le groupe precedent :
+//   - octet de continuation UTF-8 ISOLÉ après décodage pourcentuel
+//     (%80, %A0 seuls) : la table interdit le caractère de remplacement
+//     qui en résulte, exactement comme le groupe précédent :
 //     ids : 492, 493, 494, 495
 [[nodiscard]] bool is_idna_table_gap(int id) {
   static constexpr int kIds[] = {276, 277, 287, 288, 289, 290, 291, 299, 300, 301,
@@ -167,11 +167,11 @@ std::vector<WhatwgCase> load_cases() {
 
 // Les GETTERS search/hash de l'interface URL (section 6.1 du Standard)
 // rendent "" aussi bien pour une query/un fragment absent que pour une
-// query/un fragment PRESENT MAIS VIDE -- une regle distincte de la
-// serialisation href (section 4.5), qui elle distingue les deux (« http://
+// query/un fragment PRÉSENT MAIS VIDE -- une règle distincte de la
+// sérialisation href (section 4.5), qui elle distingue les deux (« http://
 // h/# » a un href se terminant par "#", mais un .hash qui vaut ""). Les
 // colonnes "search"/"hash" du fichier de vecteurs suivent le Standard : ces
-// deux fonctions reproduisent la meme regle pour comparer honnetement.
+// deux fonctions reproduisent la même règle pour comparer honnêtement.
 std::string search_getter(const Url& u) {
   return (u.has_query && !u.query.empty()) ? ("?" + u.query) : "";
 }
@@ -181,12 +181,12 @@ std::string hash_getter(const Url& u) {
 
 }  // namespace
 
-// LE GROS CAS : les ~700 (891, en realite) vecteurs WHATWG. REQUIRE EN DUR
-// en premiere ligne : un chargeur qui ne charge rien passerait au vert avec
-// zero cas (§15.7 de la spec navigateur) -- 600 est un plancher sur pour la
-// copie amont (891 cas) ET pour la copie figee vendue par le crate Rust
-// `url` (819 cas), verifiees toutes les deux independamment (rapport de
-// tache 8).
+// LE GROS CAS : les ~700 (891, en réalité) vecteurs WHATWG. REQUIRE EN DUR
+// en première ligne : un chargeur qui ne charge rien passerait au vert avec
+// zéro cas (§15.7 de la spec navigateur) -- 600 est un plancher sûr pour la
+// copie amont (891 cas) ET pour la copie figée vendue par le crate Rust
+// `url` (819 cas), vérifiées toutes les deux indépendamment (rapport de
+// tâche 8).
 TEST(web_url_runs_the_whatwg_suite) {
   const auto cases = load_cases();
   REQUIRE(cases.size() >= 600);
@@ -205,7 +205,7 @@ TEST(web_url_runs_the_whatwg_suite) {
       base = parse_url(c.base, nullptr);
       if (!base) {
         th::fail(__FILE__, __LINE__,
-                  "vecteur #" + std::to_string(c.id) + " : base censee etre valide refusee : " + c.base);
+                  "vecteur #" + std::to_string(c.id) + " : base censée être valide refusée : " + c.base);
         continue;
       }
       basep = &*base;
@@ -216,7 +216,7 @@ TEST(web_url_runs_the_whatwg_suite) {
     if (!c.ok) {
       if (r.has_value()) {
         th::fail(__FILE__, __LINE__, "vecteur #" + std::to_string(c.id) + " (" + c.input +
-                                          ") : echec attendu, obtenu " + r->serialize());
+                                          ") : échec attendu, obtenu " + r->serialize());
       } else {
         ++passed;
       }
@@ -225,7 +225,7 @@ TEST(web_url_runs_the_whatwg_suite) {
 
     if (!r) {
       th::fail(__FILE__, __LINE__,
-                "vecteur #" + std::to_string(c.id) + " (" + c.input + ") : succes attendu, echec obtenu");
+                "vecteur #" + std::to_string(c.id) + " (" + c.input + ") : succès attendu, échec obtenu");
       continue;
     }
 
@@ -250,17 +250,17 @@ TEST(web_url_runs_the_whatwg_suite) {
   CHECK_EQ(passed, checked);
 }
 
-// Aucune liste blanche de schemas : le Standard n'en definit pas, un schema
-// non special est un schema OPAQUE ou generique valide (§4.2). Ce qui EST
-// refuse, faute de base pour se rattraper : une entree dont le premier
-// caractere n'est meme pas une lettre ASCII ne peut jamais devenir un
-// schema (scheme start state, §4.4) -- elle tombe directement dans « no
-// scheme state », qui echoue sans base.
+// Aucune liste blanche de schémas : le Standard n'en définit pas, un schéma
+// non spécial est un schéma OPAQUE ou générique valide (§4.2). Ce qui EST
+// refusé, faute de base pour se rattraper : une entrée dont le premier
+// caractère n'est même pas une lettre ASCII ne peut jamais devenir un
+// schéma (scheme start state, §4.4) -- elle tombe directement dans « no
+// scheme state », qui échoue sans base.
 TEST(web_url_rejects_a_scheme_it_does_not_know) {
   const auto r = parse_url("1http://example.com/", nullptr);
   CHECK(!r.has_value());
 
-  // Le contre-exemple qui prouve l'absence de liste blanche : un schema
+  // Le contre-exemple qui prouve l'absence de liste blanche : un schéma
   // jamais vu ailleurs dans ce projet reste un URL parfaitement valide.
   const auto ok = parse_url("moncanal+v2://example.com/x", nullptr);
   REQUIRE(ok.has_value());
@@ -287,43 +287,43 @@ TEST(web_url_normalises_dot_segments) {
   CHECK_EQ(r->serialize(), std::string("http://example.com/c/d"));
 
   // « /usr/.. » redevient « / », jamais l'absence de chemin -- §4.2 du
-  // Standard, « shorten a url's path », le cas explicitement cite.
+  // Standard, « shorten a url's path », le cas explicitement cité.
   const auto root = parse_url("http://example.com/usr/..", nullptr);
   REQUIRE(root.has_value());
   CHECK_EQ(root->path, std::string("/"));
 }
 
-// « Ne decoder que la ou il le faut » : le decodage pourcentuel du
-// Standard n'a lieu QUE dans l'analyse d'hote (domaine). Un chemin, une
-// requete ou un fragment ne font jamais que RAJOUTER du pourcent-encodage
+// « Ne décoder que là où il le faut » : le décodage pourcentuel du
+// Standard n'a lieu QUE dans l'analyse d'hôte (domaine). Un chemin, une
+// requête ou un fragment ne font jamais que RAJOUTER du pourcent-encodage
 // -- ils n'en retirent jamais. Un "%2F" dans un chemin reste "%2F" : le
-// decoder introduirait une fausse barre de segment la ou l'auteur de
-// l'URL en a explicitement code une litterale.
+// décoder introduirait une fausse barre de segment là où l'auteur de
+// l'URL en a explicitement codé une littérale.
 TEST(web_url_percent_decodes_only_where_it_must) {
   const auto r = parse_url("http://example.com/foo%2Fbar", nullptr);
   REQUIRE(r.has_value());
   CHECK_EQ(r->path, std::string("/foo%2Fbar"));
 
-  // Meme regle sur une requete : "%3D" (=) n'est jamais rouvert.
+  // Même règle sur une requête : "%3D" (=) n'est jamais rouvert.
   const auto q = parse_url("http://example.com/?a%3Db", nullptr);
   REQUIRE(q.has_value());
   CHECK_EQ(q->query, std::string("a%3Db"));
 }
 
-// Espace, « # », « / », etc. sont des points de code interdits d'hote
+// Espace, « # », « / », etc. sont des points de code interdits d'hôte
 // (§3.2 du Standard) -- un OCTET INTERDIT, pas une question de table IDNA :
-// la reponse ne depend d'aucune lacune documentee ailleurs dans ce fichier.
+// la réponse ne dépend d'aucune lacune documentée ailleurs dans ce fichier.
 TEST(web_url_refuses_a_host_with_a_forbidden_character) {
   CHECK(!parse_url("http://exa mple.com/", nullptr).has_value());
   CHECK(!parse_url("http://exa<mple.com/", nullptr).has_value());
   CHECK(!parse_url("http://exa|mple.com/", nullptr).has_value());
 }
 
-// file: garde un hote VIDE MAIS PRESENT ("file:///p" a un hote "", pas
-// « pas d'hote » comme mailto:) -- has_host est precisement ce qui permet
-// de le representer (voir la deviation documentee dans url.hpp). Et
-// « file://localhost/p » normalise "localhost" en hote vide -- meme forme,
-// meme has_host=true -- par un quirk explicite du Standard (file host
+// file: garde un hôte VIDE MAIS PRÉSENT ("file:///p" a un hôte "", pas
+// « pas d'hôte » comme mailto:) -- has_host est précisément ce qui permet
+// de le représenter (voir la déviation documentée dans url.hpp). Et
+// « file://localhost/p » normalise "localhost" en hôte vide -- même forme,
+// même has_host=true -- par un quirk explicite du Standard (file host
 // state, §4.4).
 TEST(web_url_file_urls_keep_their_empty_host) {
   const auto r = parse_url("file:///etc/os-release", nullptr);
@@ -340,25 +340,25 @@ TEST(web_url_file_urls_keep_their_empty_host) {
   CHECK_EQ(local->serialize(), std::string("file:///etc/os-release"));
 }
 
-// TROUVES PAR LA CAMPAGNE DE MUTATION DE LA TACHE 8 (rapport, section
+// TROUVÉS PAR LA CAMPAGNE DE MUTATION DE LA TÂCHE 8 (rapport, section
 // mutation) : les 891 vecteurs WHATWG ne couvrent, pour chaque forme, que
 // LA valeur qui borde exactement la limite -- jamais la valeur adjacente
-// du mauvais cote. Six mutations ont survecu a la suite d'alors ; ces deux
+// du mauvais côté. Six mutations ont survécu à la suite d'alors ; ces deux
 // cas les tuent toutes :
-//   - IPv4 a exactement 5 parties, la derniere valant 0 (le controle de
-//     magnitude du dernier groupe ne suffit PAS a lui seul a rejeter un
+//   - IPv4 à exactement 5 parties, la dernière valant 0 (le contrôle de
+//     magnitude du dernier groupe ne suffit PAS à lui seul à rejeter un
 //     5e groupe -- seul le compte de parties le fait) ;
-//   - un groupe non terminal exactement egal a 256 (le garde-fou de
-//     depassement 32 bits final ne le rattrape pas a cette position) ;
-//   - le dernier groupe d'une IPv4 a 4 parties valant exactement 256 (la
-//     limite superieure de ce groupe est un « >= », jamais un simple « > ») ;
-//   - une IPv6 dont les groupes explicites, APRES une compression « :: »,
-//     atteignent deja 8 (donc au moins 9 groupes effectifs en comptant le
+//   - un groupe non terminal exactement égal à 256 (le garde-fou de
+//     dépassement 32 bits final ne le rattrape pas à cette position) ;
+//   - le dernier groupe d'une IPv4 à 4 parties valant exactement 256 (la
+//     limite supérieure de ce groupe est un « >= », jamais un simple « > ») ;
+//   - une IPv6 dont les groupes explicites, APRÈS une compression « :: »,
+//     atteignent déjà 8 (donc au moins 9 groupes effectifs en comptant le
 //     ou les groupes que « :: » sous-entend) : sans compression, un second
-//     garde-fou -- pieceIndex != 8 en fin d'analyse -- rattrape l'exces ;
-//     AVEC compression, ce second garde-fou n'est jamais consulte (il vit
+//     garde-fou -- pieceIndex != 8 en fin d'analyse -- rattrape l'excès ;
+//     AVEC compression, ce second garde-fou n'est jamais consulté (il vit
 //     dans la branche « compress est nul », §3.5), donc seul le premier
-//     controle, AVANT meme de lire le 8e groupe explicite, protege ce cas ;
+//     contrôle, AVANT même de lire le 8e groupe explicite, protège ce cas ;
 //   - un octet IPv4-dans-IPv6 valant exactement 256.
 TEST(web_url_rejects_ipv4_and_ipv6_out_of_range_pieces) {
   CHECK(!parse_url("http://1.2.3.4.0/", nullptr).has_value());
@@ -368,10 +368,10 @@ TEST(web_url_rejects_ipv4_and_ipv6_out_of_range_pieces) {
   CHECK(!parse_url("http://[::1.2.3.256]/", nullptr).has_value());
 }
 
-// TROUVE PAR LA MEME CAMPAGNE : aucun des 891 vecteurs dont l'hote se
-// Punycode-encode n'emprunte le chiffre base-36 25 ('z') -- ils s'arretent
+// TROUVÉ PAR LA MÊME CAMPAGNE : aucun des 891 vecteurs dont l'hôte se
+// Punycode-encode n'emprunte le chiffre base-36 25 ('z') -- ils s'arrêtent
 // tous avant. « ß » (U+00DF) y force : son encodage RFC 3492 est "zca".
-// Une frontiere d'un cran sur ce chiffre (25 confondu avec 26) survivait
+// Une frontière d'un cran sur ce chiffre (25 confondu avec 26) survivait
 // donc en silence.
 TEST(web_url_punycode_reaches_the_last_base36_digit) {
   const auto r = parse_url("http://\xc3\x9f.example/", nullptr);  // ß.example, en UTF-8

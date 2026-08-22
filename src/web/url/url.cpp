@@ -11,28 +11,28 @@
 #include "common/utf8.hpp"
 
 // IMPLEMENTATION DU « URL Standard » (WHATWG, https://url.spec.whatwg.org/).
-// Le texte normatif a ete lu directement (analyseur de base, section 4.4 ;
-// analyse d'hote, section 3 ; serialisation, section 4.5) pour ecrire ce
-// fichier -- comme le reste du projet implemente RFC 8448 ou FIPS-197 a
-// partir du texte, jamais d'un port de code existant. Zero dependance.
+// Le texte normatif a été lu directement (analyseur de base, section 4.4 ;
+// analyse d'hôte, section 3 ; sérialisation, section 4.5) pour écrire ce
+// fichier -- comme le reste du projet implémente RFC 8448 ou FIPS-197 à
+// partir du texte, jamais d'un port de code existant. Zéro dépendance.
 //
-// CE QUI EST DELIBEREMENT HORS PERIMETRE, ET POURQUOI (detaille dans le
-// rapport de tache 8) : la table de correspondance IDNA/UTS46 complete
-// (caracteres ignores, correspondances de compatibilite, points de code
-// interdits au-dela du sous-ensemble ASCII, normalisation NFC, separateurs
-// de labels pleine chasse). Cette table pese des dizaines de milliers
-// d'entrees Unicode et n'a pas d'equivalent « donnee pure, zero dependance »
-// dans ce projet. A la place : le PUNYCODE lui-meme (RFC 3492) EST
-// implemente -- c'est un algorithme generique, sans table -- si bien qu'un
+// CE QUI EST DÉLIBÉRÉMENT HORS PÉRIMÈTRE, ET POURQUOI (détaillé dans le
+// rapport de tâche 8) : la table de correspondance IDNA/UTS46 complète
+// (caractères ignorés, correspondances de compatibilité, points de code
+// interdits au-delà du sous-ensemble ASCII, normalisation NFC, séparateurs
+// de labels pleine chasse). Cette table pèse des dizaines de milliers
+// d'entrées Unicode et n'a pas d'équivalent « donnée pure, zéro dépendance »
+// dans ce projet. À la place : le PUNYCODE lui-même (RFC 3492) EST
+// implémenté -- c'est un algorithme générique, sans table -- si bien qu'un
 // domaine Unicode simple (accents, CJK, emoji) se code correctement, et
-// seuls les cas qui exigent la table (caracteres ignores, correspondances
-// de compatibilite plein-chasse, points de code interdits par la table)
-// restent une lacune nommee, comptee, dans tests/test_web_url.cpp.
+// seuls les cas qui exigent la table (caractères ignorés, correspondances
+// de compatibilité plein-chasse, points de code interdits par la table)
+// restent une lacune nommée, comptée, dans tests/test_web_url.cpp.
 
 namespace sshos::web {
 namespace {
 
-// ---------------------------------------------------------------- generalites
+// ---------------------------------------------------------------- généralités
 
 [[nodiscard]] bool ascii_alpha(int c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
@@ -62,14 +62,14 @@ namespace {
   return true;
 }
 
-// ------------------------------------------------------------- schemas speciaux
+// ------------------------------------------------------------- schémas spéciaux
 
 [[nodiscard]] bool is_special_scheme(std::string_view s) {
   return s == "ftp" || s == "file" || s == "http" || s == "https" || s == "ws" ||
          s == "wss";
 }
 
-// -1 = pas de port par defaut (schema generique, ou "file").
+// -1 = pas de port par défaut (schéma générique, ou "file").
 [[nodiscard]] int default_port_for(std::string_view s) {
   if (s == "ftp") return 21;
   if (s == "http" || s == "ws") return 80;
@@ -79,14 +79,14 @@ namespace {
 
 // ------------------------------------------------------------- pourcent-encodage
 //
-// Les ensembles du Standard sont definis sur des POINTS DE CODE, mais tout
-// octet >= 0x7F (C0 control percent-encode set) est TOUJOURS echappe dans
+// Les ensembles du Standard sont définis sur des POINTS DE CODE, mais tout
+// octet >= 0x7F (C0 control percent-encode set) est TOUJOURS échappé dans
 // TOUS les ensembles -- et un octet >= 0x80 n'est jamais qu'une continuation
-// ou un octet de tete UTF-8, jamais un delimiteur ASCII. Consequence : coder
+// ou un octet de tête UTF-8, jamais un délimiteur ASCII. Conséquence : coder
 // point-de-code-par-point-de-code ou octet-par-octet donne EXACTEMENT le
-// meme resultat pour une entree UTF-8 bien formee. Ce fichier code donc
-// directement sur les octets, sans jamais decoder l'UTF-8 pour cette
-// operation -- seul le decoupage en labels de domaine (plus bas) en a
+// même résultat pour une entrée UTF-8 bien formée. Ce fichier code donc
+// directement sur les octets, sans jamais décoder l'UTF-8 pour cette
+// opération -- seul le découpage en labels de domaine (plus bas) en a
 // besoin.
 
 [[nodiscard]] bool in_c0_set(unsigned char b) { return b <= 0x1F || b >= 0x7F; }
@@ -123,9 +123,9 @@ std::string percent_encode(std::string_view in, Pred in_set) {
   return out;
 }
 
-// Decodage indulgent : un « % » non suivi de deux chiffres hexadecimaux
+// Décodage indulgent : un « % » non suivi de deux chiffres hexadécimaux
 // passe tel quel, ce que le Standard appelle une erreur de validation NON
-// fatale -- jamais un echec.
+// fatale -- jamais un échec.
 std::string percent_decode(std::string_view in) {
   std::string out;
   out.reserve(in.size());
@@ -143,10 +143,10 @@ std::string percent_decode(std::string_view in) {
   return out;
 }
 
-// ------------------------------------------------------------- decoupage strict
+// ------------------------------------------------------------- découpage strict
 
-// « strictement decoupe » du Standard : un delimiteur en tete, en queue, ou
-// consecutif produit des morceaux vides -- jamais de fusion.
+// « strictement découpé » du Standard : un délimiteur en tête, en queue, ou
+// consécutif produit des morceaux vides -- jamais de fusion.
 [[nodiscard]] std::vector<std::string_view> strict_split(std::string_view s, char delim) {
   std::vector<std::string_view> parts;
   size_t start = 0;
@@ -159,7 +159,7 @@ std::string percent_decode(std::string_view in) {
   return parts;
 }
 
-// --------------------------------------------------------------------- hotes
+// --------------------------------------------------------------------- hôtes
 //
 // Points de code interdits (section 3.2 du Standard).
 
@@ -193,9 +193,9 @@ std::string percent_decode(std::string_view in) {
 
 // ---------------------------------------------------------------------- IPv4
 
-// Rend nullopt sur echec. L'indicateur « erreur de validation » du Standard
-// (partie hexadecimale/octale, zero en tete) n'affecte jamais l'issue -- il
-// n'est donc pas transporte ici.
+// Rend nullopt sur échec. L'indicateur « erreur de validation » du Standard
+// (partie hexadécimale/octale, zéro en tête) n'affecte jamais l'issue -- il
+// n'est donc pas transporté ici.
 [[nodiscard]] std::optional<uint64_t> parse_ipv4_number(std::string_view part) {
   if (part.empty()) return std::nullopt;
   int radix = 10;
@@ -221,8 +221,8 @@ std::string percent_decode(std::string_view in) {
       return std::nullopt;
     }
     if (d >= radix) return std::nullopt;
-    // Saturer plutot que deborder : au-dela, la partie echouera de toute
-    // facon aux controles ">255" / ">=256^(5-n)" de l'appelant.
+    // Saturer plutôt que déborder : au-delà, la partie échouera de toute
+    // façon aux contrôles ">255" / ">=256^(5-n)" de l'appelant.
     if (out > (UINT64_MAX - static_cast<uint64_t>(d)) / static_cast<uint64_t>(radix)) {
       out = UINT64_MAX;
     } else {
@@ -238,9 +238,9 @@ std::string percent_decode(std::string_view in) {
   return r;
 }
 
-// « http://1.2.3/ » est une IPv4 legale (notation BSD abregee : A.B.C veut
+// « http://1.2.3/ » est une IPv4 légale (notation BSD abrégée : A.B.C veut
 // dire A.B.0.C) -- une partie manquante est une erreur de validation NON
-// fatale du Standard, jamais un echec. Seul un EXCES de parties (>4) echoue.
+// fatale du Standard, jamais un échec. Seul un EXCÈS de parties (>4) échoue.
 [[nodiscard]] std::optional<uint32_t> parse_ipv4(std::string_view input) {
   auto parts = strict_split(input, '.');
   if (!parts.empty() && parts.back().empty() && parts.size() > 1) parts.pop_back();
@@ -266,7 +266,7 @@ std::string percent_decode(std::string_view in) {
     ipv4 += n * pow256(3 - counter);
     ++counter;
   }
-  if (ipv4 > 0xFFFFFFFFULL) return std::nullopt;  // defensif : deja exclu par les controles ci-dessus
+  if (ipv4 > 0xFFFFFFFFULL) return std::nullopt;  // défensif : déjà exclu par les contrôles ci-dessus
   return static_cast<uint32_t>(ipv4);
 }
 
@@ -286,7 +286,7 @@ std::string percent_decode(std::string_view in) {
 using Ipv6Address = std::array<uint16_t, 8>;
 
 // Port direct de « The IPv6 parser » (section 3.5 du Standard) : pointeur et
-// « c » deviennent pos/cur() ci-dessous, sur le sous-texte deja debarrasse
+// « c » deviennent pos/cur() ci-dessous, sur le sous-texte déjà débarrassé
 // de ses crochets.
 [[nodiscard]] std::optional<Ipv6Address> parse_ipv6(std::string_view input) {
   Ipv6Address address{};
@@ -430,9 +430,9 @@ using Ipv6Address = std::array<uint16_t, 8>;
 
 // ------------------------------------------------------------------ Punycode
 //
-// RFC 3492, tel quel : un algorithme generique de compression d'entiers,
-// SANS AUCUNE TABLE Unicode -- voir la remarque en tete de fichier sur ce
-// que ce choix laisse de cote (la correspondance IDNA/UTS46).
+// RFC 3492, tel quel : un algorithme générique de compression d'entiers,
+// SANS AUCUNE TABLE Unicode -- voir la remarque en tête de fichier sur ce
+// que ce choix laisse de côté (la correspondance IDNA/UTS46).
 
 [[nodiscard]] std::optional<std::string> punycode_encode(const std::u32string& input) {
   constexpr uint32_t kBase = 36, kTMin = 1, kTMax = 26, kSkew = 38, kDamp = 700,
@@ -471,7 +471,7 @@ using Ipv6Address = std::array<uint16_t, 8>;
       const auto cv = static_cast<uint32_t>(c);
       if (cv >= n && cv < m) m = cv;
     }
-    if (m == 0xFFFFFFFFu) return std::nullopt;  // defensif : ne devrait jamais arriver
+    if (m == 0xFFFFFFFFu) return std::nullopt;  // défensif : ne devrait jamais arriver
     if (m - n > (0xFFFFFFFFu - delta) / (static_cast<uint32_t>(handled) + 1)) return std::nullopt;
     delta += (m - n) * (static_cast<uint32_t>(handled) + 1);
     n = m;
@@ -480,7 +480,7 @@ using Ipv6Address = std::array<uint16_t, 8>;
       const auto cv = static_cast<uint32_t>(c);
       if (cv < n) {
         ++delta;
-        if (delta == 0) return std::nullopt;  // debordement
+        if (delta == 0) return std::nullopt;  // débordement
       }
       if (cv == n) {
         uint32_t q = delta;
@@ -504,13 +504,13 @@ using Ipv6Address = std::array<uint16_t, 8>;
 
 // --------------------------------------------------------------- domaine -> ASCII
 //
-// Version reduite de « domain to ASCII » (section 3.3) : un domaine
-// entierement ASCII est simplement mis en minuscules (c'est deja tout le
-// comportement du Standard dans ce cas -- voir la citation en tete de
-// fichier). Un domaine avec au moins un point de code non-ASCII est decoupe
-// en labels sur U+002E SEULEMENT (les separateurs pleine chasse U+3002/
-// U+FF0E/U+FF61 exigent la table IDNA, absente ici -- lacune nommee), et
-// chaque label non-ASCII est encode en Punycode avec le prefixe "xn--".
+// Version réduite de « domain to ASCII » (section 3.3) : un domaine
+// entièrement ASCII est simplement mis en minuscules (c'est déjà tout le
+// comportement du Standard dans ce cas -- voir la citation en tête de
+// fichier). Un domaine avec au moins un point de code non-ASCII est découpé
+// en labels sur U+002E SEULEMENT (les séparateurs pleine chasse U+3002/
+// U+FF0E/U+FF61 exigent la table IDNA, absente ici -- lacune nommée), et
+// chaque label non-ASCII est encodé en Punycode avec le préfixe "xn--".
 
 [[nodiscard]] std::optional<std::string> domain_to_ascii(const std::string& decoded) {
   bool all_ascii = true;
@@ -569,17 +569,17 @@ using Ipv6Address = std::array<uint16_t, 8>;
     }
   }
 
-  // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) : retirer cette
+  // MUTATION ÉQUIVALENTE, DÉCLARÉE (campagne de la tâche 8) : retirer cette
   // garde ne change le comportement observable d'AUCUN cas. Elle transcrit
   // « if result is the empty string, return failure » du Standard (§3.3),
-  // mais dans CETTE implementation -- sans la table UTS46 qui peut IGNORER
-  // un point de code (le realiser vide) -- `result` ne peut jamais devenir
-  // vide a partir d'une entree non vide : la branche ASCII recopie chaque
-  // octet un pour un, et la branche non-ASCII prefixe toujours "xn--" (au
-  // moins 4 caracteres) des qu'un label contient un point de code non-ASCII.
-  // Gardee malgre tout : elle documente l'invariant du Standard, et
-  // deviendrait, le jour ou l'ignorance de points de code serait implementee
-  // (voir l'en-tete de ce fichier), exactement le point ou elle redeviendrait
+  // mais dans CETTE implémentation -- sans la table UTS46 qui peut IGNORER
+  // un point de code (le rendre vide) -- `result` ne peut jamais devenir
+  // vide à partir d'une entrée non vide : la branche ASCII recopie chaque
+  // octet un pour un, et la branche non-ASCII préfixe toujours "xn--" (au
+  // moins 4 caractères) dès qu'un label contient un point de code non-ASCII.
+  // Gardée malgré tout : elle documente l'invariant du Standard, et
+  // deviendrait, le jour où l'ignorance de points de code serait implémentée
+  // (voir l'en-tête de ce fichier), exactement le point où elle redeviendrait
   // observable.
   if (result.empty()) return std::nullopt;
   for (unsigned char b : result) {
@@ -606,7 +606,7 @@ using Ipv6Address = std::array<uint16_t, 8>;
   return parse_ipv4_number(last).has_value();
 }
 
-// L'analyseur d'hote (section 3.5). isOpaque vaut « url n'est pas special ».
+// L'analyseur d'hôte (section 3.5). isOpaque vaut « url n'est pas spécial ».
 [[nodiscard]] std::optional<std::string> parse_host(std::string_view raw, bool is_special) {
   if (!raw.empty() && raw.front() == '[') {
     if (raw.back() != ']') return std::nullopt;
@@ -615,22 +615,22 @@ using Ipv6Address = std::array<uint16_t, 8>;
     return "[" + serialize_ipv6(*addr) + "]";
   }
   if (!is_special) {
-    // L'hote opaque n'est jamais mis en correspondance IDNA : il est
-    // pourcent-encode tel quel, apres verification des points de code
-    // interdits sur l'ENTREE BRUTE (pas de decodage pourcentuel prealable).
+    // L'hôte opaque n'est jamais mis en correspondance IDNA : il est
+    // pourcent-encodé tel quel, après vérification des points de code
+    // interdits sur l'ENTRÉE BRUTE (pas de décodage pourcentuel préalable).
     for (unsigned char b : raw) {
       if (is_forbidden_host_code_point(b)) return std::nullopt;
     }
     return percent_encode(raw, in_c0_set);
   }
-  // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) : les TROIS
-  // sites d'appel de parse_host(_, is_special=true) -- l'etat "host" (deux
-  // fois) et l'etat "file host" -- excluent DEJA le tampon vide avant
+  // MUTATION ÉQUIVALENTE, DÉCLARÉE (campagne de la tâche 8) : les TROIS
+  // sites d'appel de parse_host(_, is_special=true) -- l'état "host" (deux
+  // fois) et l'état "file host" -- excluent DÉJÀ le tampon vide avant
   // d'appeler cette fonction (soit inconditionnellement, soit par un
-  // « else » separe). Cette garde retranscrit fidelement l'assertion du
+  // « else » séparé). Cette garde retranscrit fidèlement l'assertion du
   // Standard (§3.5, « Assert: input is not the empty string »), mais rien
   // dans ce fichier ne peut jamais l'atteindre avec `raw` vide -- elle est
-  // donc une seconde ligne de defense pour un appelant FUTUR de cette
+  // donc une seconde ligne de défense pour un appelant FUTUR de cette
   // fonction anonyme, pas un chemin observable aujourd'hui.
   if (raw.empty()) return std::nullopt;
 
@@ -669,10 +669,10 @@ using Ipv6Address = std::array<uint16_t, 8>;
 
 // -------------------------------------------------------------------- construction
 //
-// Representation de travail d'une URL en cours d'analyse. Convertie en
-// sshos::web::Url public par finalize() une fois l'analyse terminee -- voir
+// Représentation de travail d'une URL en cours d'analyse. Convertie en
+// sshos::web::Url public par finalize() une fois l'analyse terminée -- voir
 // has_opaque_path() ci-dessous pour la preuve qu'aucun indicateur "opaque"
-// supplementaire n'est necessaire dans le type PUBLIC.
+// supplémentaire n'est nécessaire dans le type PUBLIC.
 
 struct Building {
   std::string scheme;
@@ -689,15 +689,15 @@ struct Building {
   std::string fragment;
 };
 
-// Chemin non opaque avec autorite absente ⟹ au moins un segment a ete
-// pousse (meme vide) des que l'etat "path" est entre une seule fois --
+// Chemin non opaque avec autorité absente ⟹ au moins un segment a été
+// poussé (même vide) dès que l'état "path" est entré une seule fois --
 // c'est toujours le cas pour ce cas de figure. Un chemin joint qui commence
 // par '/' est donc TOUJOURS non opaque, et un chemin opaque ne commence
-// JAMAIS par '/' (c'est precisement la condition qui route vers l'etat
-// "opaque path" a l'analyse). D'ou : has_host==false et path vide, ou path
-// ne commencant pas par '/', ⟺ chemin opaque. Aucun champ supplementaire
-// n'est necessaire pour retrouver cette information depuis un Url deja
-// fini (utilise pour cloner le chemin d'une base).
+// JAMAIS par '/' (c'est précisément la condition qui route vers l'état
+// "opaque path" à l'analyse). D'où : has_host==false et path vide, ou path
+// ne commençant pas par '/', ⟺ chemin opaque. Aucun champ supplémentaire
+// n'est nécessaire pour retrouver cette information depuis un Url déjà
+// fini (utilisé pour cloner le chemin d'une base).
 [[nodiscard]] bool has_opaque_path(const Url& u) {
   return !u.has_host && (u.path.empty() || u.path.front() != '/');
 }
@@ -806,8 +806,8 @@ std::string Url::serialize() const {
       out += port;
     }
   } else if (path.size() >= 2 && path[0] == '/' && path[1] == '/') {
-    // Empeche qu'un chemin non-opaque sans autorite commencant par deux
-    // barres ne se relise, une fois serialise, comme une autorite vide --
+    // Empêche qu'un chemin non-opaque sans autorité commençant par deux
+    // barres ne se relise, une fois sérialisé, comme une autorité vide --
     // voir « URL serializing » (section 4.5) : web+demo:/.//p ne redevient
     // jamais web+demo://p.
     out += "/.";
@@ -825,17 +825,17 @@ std::string Url::serialize() const {
 }
 
 // L'ANALYSEUR DE BASE (section 4.4 du Standard), sans les arguments
-// reserves aux API du navigateur (encoding, url/state override : jamais
-// utilises hors des mutateurs de la classe Location, absents de ce projet).
+// réservés aux API du navigateur (encoding, url/state override : jamais
+// utilisés hors des mutateurs de la classe Location, absents de ce projet).
 //
 // Le pointeur du Standard porte sur des POINTS DE CODE ; celui-ci porte sur
-// des OCTETS du meme buffer UTF-8. C'est equivalent ici : tous les
-// delimiteurs testes sont ASCII, et un octet de suite/tete UTF-8 (>= 0x80)
-// ne peut jamais en etre un. Un « buffer » qui accumule du texte est donc
-// une simple sous-chaine d'octets contigue de l'entree, et « reculer le
-// pointeur de la longueur en points de code de buffer » (etat "authority")
+// des OCTETS du même buffer UTF-8. C'est équivalent ici : tous les
+// délimiteurs testés sont ASCII, et un octet de suite/tête UTF-8 (>= 0x80)
+// ne peut jamais en être un. Un « buffer » qui accumule du texte est donc
+// une simple sous-chaîne d'octets contiguë de l'entrée, et « reculer le
+// pointeur de la longueur en points de code de buffer » (état "authority")
 // se traduit exactement par reculer de sa longueur en OCTETS, puisque
-// buffer EST cette sous-chaine.
+// buffer EST cette sous-chaîne.
 std::optional<Url> parse_url(std::string_view input, const Url* base) {
   const std::string buf = preprocess(input);
 
@@ -900,7 +900,7 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
           state = State::NoScheme;
           buffer.clear();
           pos = -1;  // « recommencer depuis le premier point de code » : le
-                     // +1 de fin de tour ramene bien pos a 0 ensuite.
+                     // +1 de fin de tour ramène bien pos à 0 ensuite.
         }
         break;
       }
@@ -1064,16 +1064,16 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
         } else if (c == -1 || c == '/' || c == '?' || c == '#' ||
                    (is_special() && c == '\\')) {
           --pos;
-          // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) :
+          // MUTATION ÉQUIVALENTE, DÉCLARÉE (campagne de la tâche 8) :
           // retirer cette ligne ne change rien d'observable -- quand url
-          // est special et buffer est vide, parse_host(_, is_special=true)
-          // refuse LUI-MEME l'entree vide (sa propre garde, un peu plus
-          // haut dans ce fichier, elle aussi declaree equivalente et pour
-          // la raison symetrique : chacune des deux gardes rend l'autre
-          // inobservable ICI). Gardee comme defense en profondeur : c'est
-          // le Standard lui-meme (§3.5, « host-missing validation error »)
-          // qui place ce controle a CET endroit precis, avant meme
-          // l'analyse d'hote.
+          // est spécial et buffer est vide, parse_host(_, is_special=true)
+          // refuse LUI-MÊME l'entrée vide (sa propre garde, un peu plus
+          // haut dans ce fichier, elle aussi déclarée équivalente et pour
+          // la raison symétrique : chacune des deux gardes rend l'autre
+          // inobservable ICI). Gardée comme défense en profondeur : c'est
+          // le Standard lui-même (§3.5, « host-missing validation error »)
+          // qui place ce contrôle à CET endroit précis, avant même
+          // l'analyse d'hôte.
           if (is_special() && buffer.empty()) return std::nullopt;
           auto host = parse_host(buffer, is_special());
           if (!host) return std::nullopt;
@@ -1095,26 +1095,26 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
         } else if (c == -1 || c == '/' || c == '?' || c == '#' ||
                    (is_special() && c == '\\')) {
           if (!buffer.empty()) {
-            // Un port peut porter des zeros en tete sans limite ("f:00080"
-            // vaut 80) : la LONGUEUR du tampon ne dit donc rien a elle
-            // seule sur la valeur. On accumule en saturant des que la
-            // valeur depasse deja la plage 16 bits -- elle ne peut plus
-            // redescendre en dessous, et `long` ne deborde jamais (le
-            // palier de saturation est choisi tres en dessous de son
+            // Un port peut porter des zéros en tête sans limite ("f:00080"
+            // vaut 80) : la LONGUEUR du tampon ne dit donc rien à elle
+            // seule sur la valeur. On accumule en saturant dès que la
+            // valeur dépasse déjà la plage 16 bits -- elle ne peut plus
+            // redescendre en dessous, et `long` ne déborde jamais (le
+            // palier de saturation est choisi très en dessous de son
             // plafond).
             long port_value = 0;
             for (char ch : buffer) {
               port_value = port_value * 10 + (ch - '0');
               if (port_value > 65535) port_value = 999999;
             }
-            // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) :
-            // relacher ce seuil a 65536 ne change rien -- la boucle
-            // ci-dessus SATURE port_value a 999999 des le premier
+            // MUTATION ÉQUIVALENTE, DÉCLARÉE (campagne de la tâche 8) :
+            // relâcher ce seuil à 65536 ne change rien -- la boucle
+            // ci-dessus SATURE port_value à 999999 dès le premier
             // franchissement de 65535, donc en sortie de boucle il ne peut
             // valoir QUE l'une de deux choses : une valeur <= 65535 (les
             // deux seuils la laissent passer identiquement), ou 999999
             // (qui reste > 65536 aussi bien que > 65535). La valeur 65536
-            // elle-meme n'existe jamais a ce point du programme.
+            // elle-même n'existe jamais à ce point du programme.
             if (port_value > 65535) return std::nullopt;
             const int def = default_port_for(u.scheme);
             if (def >= 0 && port_value == def) {
@@ -1194,7 +1194,7 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
         if (c == -1 || c == '/' || c == '\\' || c == '?' || c == '#') {
           --pos;
           if (is_windows_drive_letter(buffer)) {
-            // Le tampon n'est PAS remis a zero : l'etat "path" le reutilise
+            // Le tampon n'est PAS remis à zéro : l'état "path" le réutilise
             // comme premier segment (quirk de lettre de lecteur Windows).
             state = State::Path;
           } else if (buffer.empty()) {
