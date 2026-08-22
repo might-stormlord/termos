@@ -3975,11 +3975,30 @@ et la boucle d'émission devient :
       // minimise. Ce qui est borne, c'est l'EMISSION, pas le travail.
       st.pending = compose(tab, st);
     }
+    // STATUS SORT DE LA PORTE, ET C'EST LA DECISION QUI COMPTE ICI.
+    //
+    // Status porte l'echo d'`in_seq`, seul signal qui distingue « le moteur
+    // travaille » -- ce qui est son droit, c'est meme toute la raison d'etre
+    // du processus separe -- de « le moteur ne repond plus aux gestes », qui
+    // ne l'est pas. Le gater derriere le credit serait CIRCULAIRE : un moteur
+    // parfaitement sain, en attente d'un credit que l'App lui doit,
+    // deviendrait indiscernable d'un moteur mort, et la bande d'attente de la
+    // tache 11 se declencherait sur lui.
+    //
+    // Emis SUR CHANGEMENT SEULEMENT, et ce n'est pas un vecteur d'inondation :
+    // `in_seq` ne bouge que quand le demon envoie une entree, `title` et `url`
+    // qu'a la navigation. Le debit est donc borne par les gestes de
+    // l'utilisateur -- exactement la meme borne que les KeyIn qui les causent.
+    const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
+    if (!st.last_status.has_value() || !meme_status(*st.last_status, maintenant)) {
+      sortie += encode(FromEngine{maintenant});
+      st.last_status = maintenant;
+    }
+
     if (!st.credit || !st.pending.has_value()) continue;
     st.credit = false;
     st.last_sent = st.pending->seq;
     sortie += encode(FromEngine{*st.pending});
-    sortie += encode(FromEngine{Status{tab, st.in_seq, "Navigateur", st.url}});
     st.pending.reset();
   }
   return sortie;
@@ -4977,6 +4996,11 @@ peint), `..._falls_back_to_ascii_without_utf8`,
 ---
 
 # Tâche 11 — Le moteur bloqué
+
+> ✅ **Le decouplage dont cette tache depend est deja fait, a la tache 4.** `Status` ne
+> passe plus par la porte du credit : il est emis sur changement seulement. Sans cela, la
+> bande ci-dessous se serait declenchee sur un moteur sain qui attendait simplement un
+> credit que l'`App` lui devait — le signal de vie gate derriere le mecanisme qui le retient.
 
 **Le moteur A LE DROIT de bloquer** — c'est la décision 3.3, et c'est ce qui rend le DNS
 possible. « Pas de trame depuis 10 s » n'est **pas** une anomalie. Ce qui l'est, c'est **ne
