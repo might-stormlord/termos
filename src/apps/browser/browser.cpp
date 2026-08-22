@@ -41,6 +41,11 @@ WebApp::~WebApp() {
 }
 
 void WebApp::start_engine() {
+  // CE MOTEUR-CI N'A ENCORE RIEN PROUVÉ : remis à faux à CHAQUE démarrage,
+  // qu'il s'agisse du tout premier (attach()) ou d'une relance
+  // (reload_engine(), qui lit served_ juste AVANT cet appel pour savoir si
+  // le moteur PRÉCÉDENT, lui, avait servi).
+  served_ = false;
   engine_ = launcher_();
   if (!engine_.ok()) {
     error_ = engine_.error.empty() ? "le moteur n'a pas demarre" : engine_.error;
@@ -71,6 +76,65 @@ void WebApp::attach(Host& host) {
   // que le moteur mettrait en page pour rien avant d'être corrigé une trame
   // plus tard. Une taille inventée sur le fil est un mensonge, même
   // supersédé.
+}
+
+void WebApp::reload_engine() {
+  // LE BUDGET NE BORNE QUE LE STÉRILE (§7, commit 6ab3a2e) : `served_` dit
+  // si LE MOTEUR QUI VIENT DE MOURIR a peint une grille pendant sa vie ;
+  // c'est cette valeur-là, capturée AVANT que start_engine() ne la remette
+  // à faux pour le suivant, qui décide si CE redémarrage-ci compte comme
+  // fructueux.
+  const bool fruitful = served_;
+  if (!restarts_.allow(fruitful)) {
+    // UN MESSAGE DISTINCT : le premier disait POURQUOI le moteur est mort,
+    // celui-ci dit pourquoi il ne redémarre PAS. Les confondre laisserait
+    // croire qu'un clic de plus pourrait encore aboutir.
+    error_ = "trop d'echecs de suite, le moteur reste arrete";
+    return;
+  }
+
+  // LE MOTEUR PRÉCÉDENT NE LAISSE RIEN DERRIÈRE LUI. dec_ peut porter un
+  // début de trame binaire du moteur mort : le nourrir des octets du
+  // PROCHAIN moteur le ferait interpréter un message fantôme, jamais vu
+  // avant (voir OutQueue::take_overflow(), qui documente exactement ce
+  // danger pour le sens inverse). out_ peut de même porter tout un passé de
+  // gestes jamais transmis -- typiquement la cause même de la mort par
+  // débordement -- qu'un nouveau moteur, encore vierge, n'a aucune raison
+  // de recevoir d'un coup à son premier octet.
+  //
+  // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI, POUR LA LIGNE out_ SEULE
+  // (campagne de la tâche 5, M11_reload_keeps_old_outqueue) : la retirer
+  // survit à la suite filtrée, y compris à
+  // browser_reload_after_an_overflow_does_not_replay_the_old_backlog qui
+  // vise exactement ce cas. Vérifié inobservable, pas supposé :
+  // OutQueue::push() (src/common/outqueue.cpp) appelle release_buffer() --
+  // qui vide buf_ et remet off_ à zéro -- au moment MÊME du rejet qui
+  // dépasse le plafond, donc AVANT que pump_out() ne détecte le
+  // débordement et ne pose error_. Le seul chemin de test qui produit un
+  // out_ non vide au moment de la mort (le débordement) le vide donc déjà
+  // lui-même, par un mécanisme entièrement différent. La ligne reste
+  // néanmoins correcte et n'est PAS retirée : elle protège une course plus
+  // étroite qu'aucun cas ici ne construit -- une mort par EPOLLHUP/fin
+  // d'enfant survenant PENDANT qu'un flush() partiel laisse encore des
+  // octets en attente (wants_write() vrai, sans jamais avoir atteint le
+  // plafond) -- qui dépend d'un tampon noyau précisément rempli, donc
+  // fragile à provoquer à coup sûr dans un test rapide.
+  dec_ = web::FromEngineDecoder{};
+  out_ = OutQueue(kEngineOutCeiling);
+
+  error_.clear();
+  start_engine();
+  if (!error_.empty()) return;   // start_engine() vient de reporter un echec neuf
+
+  send(web::ToEngine{web::Open{kTab}});
+  send(web::ToEngine{web::Navigate{kTab, url_}});
+  // CONTRAIREMENT À attach() : ici aucun on_resize() ne suit automatiquement
+  // (la fenêtre ne change pas de taille, elle relance juste son moteur), donc
+  // c'est reload_engine() qui doit annoncer le VRAI viewport actuel -- sans
+  // quoi le moteur neuf resterait à {0,0} et ne composerait jamais rien.
+  const Rect c = content_rect(size_);
+  send(web::ToEngine{
+      web::Viewport{kTab, static_cast<uint16_t>(c.w), static_cast<uint16_t>(c.h)}});
 }
 
 void WebApp::send(const web::ToEngine& m) {
@@ -150,6 +214,28 @@ void WebApp::on_key(const KeyEvent& k) {
 }
 
 void WebApp::on_mouse(const MouseEvent& m) {
+  // LA BANDE ATTEND UN CLIC (§7) : AUCUNE relance automatique. C'est la
+  // SEULE partie du chrome que cette tâche instrumente -- la barre d'URL et
+  // les onglets attendent la tâche 10 -- et un clic ici ne doit RIEN
+  // envoyer au moteur : il n'y en a plus, ou plus pour longtemps.
+  //
+  // `== 0`, PAS `>= 0` : ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de
+  // la tâche 5, M13_mouse_click_ignores_index_check) -- remplacer `== 0`
+  // par `>= 0` survit à la suite filtrée, parce que draw_chrome() ne pose
+  // AUJOURD'HUI qu'un seul bouton (`{"Recharger"}`) : `hit()` ne peut donc
+  // jamais rendre autre chose que -1 ou 0, et les deux formes sont
+  // indiscernables tant que ce reste vrai. `== 0` n'est pas un hasard pour
+  // autant : la tâche 11 pose `[Attendre] [Arrêter]`, DEUX boutons, et
+  // « le clic relance » ne doit alors répondre QUE de l'index qui veut
+  // vraiment dire Recharger -- jamais de n'importe quel bouton présent.
+  // Ce commentaire est le fil qui relie les deux tâches : si `hit() == 0`
+  // devient inexact à la tâche 11 (l'ordre des boutons change), c'est ICI
+  // qu'il faut revenir.
+  if (!error_.empty()) {
+    if (m.action == MouseAction::Press && band_.hit(m.x, m.y) == 0) reload_engine();
+    return;
+  }
+
   const Rect c = content_rect(size_);
   if (!c.contains(m.x, m.y)) return;   // le chrome sera servi à la tâche 10
   ++in_seq_;
@@ -189,6 +275,28 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
                        // peinte du tout (fenêtre minimisée ou recouverte) :
                        // aucun de ces cas ne doit rendre un crédit pour une
                        // trame que l'utilisateur n'a jamais vue.
+                       //
+                       // served_, LUI, SE POSE ICI, PAS DANS render() : ce
+                       // champ répond à une question différente d'ack_due_
+                       // (« ce moteur a-t-il fait quelque chose d'utile »,
+                       // pas « cette trame précise a-t-elle été montrée »).
+                       // Le poser dans render() a un défaut réel, trouvé par
+                       // browser_a_fruitful_engine_does_not_shield_a_later_
+                       // sterile_one : have_grid_ ne redevient JAMAIS faux
+                       // (§7, pas d'écran blanc), donc render() re-peint la
+                       // DERNIÈRE grille connue -- celle d'un moteur mort
+                       // depuis longtemps -- à CHAQUE trame suivante, y
+                       // compris pour un moteur tout neuf qui n'a lui-même
+                       // encore rien envoyé. Un `served_ = true` posé là
+                       // resterait vrai pour toujours dès la première
+                       // grille de toute la vie de la fenêtre, et
+                       // EngineRestartBudget ne bornerait plus jamais rien.
+                       // Ici, la réception vient TOUJOURS du décodeur de
+                       // l'engine EN VIE (dec_ est réinitialisé à chaque
+                       // reload_engine()), donc c'est la seule affectation
+                       // qui ne peut pas être polluée par un moteur
+                       // précédent.
+                       served_ = true;
                      },
                      [&](const web::Status& s) {
                        title_ = s.title;
@@ -329,6 +437,17 @@ void WebApp::draw_chrome(View v) {
     v.fill(Rect{0, y, v.w(), 1}, etat);
     v.text(1, y, error_.empty() ? title_ : error_, etat);
   }
+
+  // LA BANDE : une rangée AU-DESSUS de la ligne d'état, réservée par
+  // content_rect() dès que error_ n'est plus vide (bas=2, tâche 3). Layout()
+  // recalcule ici une géométrie PURE à chaque render() -- même discipline
+  // que content_rect() -- et on_mouse() ne fait que relire son résultat.
+  // Pas d'écran blanc, pas de relance automatique : le clic sur [Recharger]
+  // est le SEUL chemin.
+  if (!error_.empty() && v.h() >= 2) {
+    band_.layout(Rect{0, v.h() - 2, v.w(), 1}, error_, {"Recharger"});
+    band_.draw(v);
+  }
 }
 
 void WebApp::render(View v) {
@@ -354,6 +473,14 @@ void WebApp::render(View v) {
   // moment même contient désormais cette grille ; c'est ÇA qu'on acquitte,
   // et c'est pour cela que le crédit ne peut pas partir d'ici : render() ne
   // doit toucher ni au disque ni au réseau.
+  //
+  // served_ NE SE POSE PAS ICI (voir le commentaire du lambda Grid dans
+  // on_io()) : have_grid_ ne redevient jamais faux, donc render() re-peint
+  // la dernière grille connue à CHAQUE trame -- y compris pour un moteur
+  // tout neuf qui n'a lui-même encore rien envoyé. Le poser ici marquerait
+  // à tort CE moteur comme ayant servi, pour toujours, dès qu'un seul
+  // moteur -- n'importe lequel, même un lointain prédécesseur -- a un jour
+  // peint quelque chose.
   ack_due_ = grid_.seq;
 }
 

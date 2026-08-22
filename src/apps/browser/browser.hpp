@@ -5,6 +5,7 @@
 #include <string>
 
 #include "app/app.hpp"
+#include "apps/browser/band.hpp"
 #include "apps/browser/spawn.hpp"
 #include "common/outqueue.hpp"
 #include "web/wire/wire.hpp"
@@ -47,12 +48,23 @@ class WebApp : public App {
 
   Size min_size() const override { return {24, 6}; }
 
+  // Geometrie memorisee de la bande d'erreur, telle que le DERNIER render()
+  // l'a posee -- pour qu'un test puisse trouver ou cliquer sans redevoir la
+  // recalculer a la main (voir band.hpp : layout() calcule une fois, tout
+  // le reste relit).
+  const ErrorBand& band_for_tests() const { return band_; }
+
  private:
   void start_engine();
   void send(const web::ToEngine& m);
   void pump_out();
   void rearm(bool want_write);
   void draw_chrome(View v);
+
+  // LE CLIC SUR [Recharger] : le SEUL chemin qui relance un moteur. Jamais
+  // appelée depuis un chemin de mort (protocole félon, EPOLLHUP/ERR, fin de
+  // l'enfant) -- §7 est explicite : « pas de relance automatique ».
+  void reload_engine();
 
   // RETIRE LA SURVEILLANCE DU SOCKET DU MOTEUR, et rend le jeton NEUTRE
   // (0) : appelée par les TROIS chemins de mort du moteur (protocole
@@ -71,6 +83,37 @@ class WebApp : public App {
   // 2026 -- draw() et hit() doivent lire LE MÊME rectangle.
   Rect content_rect(Size s) const;
 
+  // MÊME FORME que sshos::RestartBudget (src/client/restart.hpp) -- deux
+  // méthodes, le compte des allers-retours STÉRILES seulement, une session
+  // qui a servi le remet à zéro -- mais PAS la même classe : l'inclure
+  // depuis apps/browser créerait une arête apps/browser -> client qu'aucune
+  // règle de couches.py n'attend, et qui rendrait fausse l'énumération
+  // vérifiée en tête de ce fichier (« apps/ inclut apps, vt, render,
+  // common, app, pty et input, et rien d'autre »). Le client SSH qui rejoue
+  // son démarrage après un détachement et un moteur web qui redémarre dans
+  // SA fenêtre n'ont rien à se dire ; ils partagent une DISCIPLINE, pas un
+  // type.
+  class EngineRestartBudget {
+   public:
+    explicit EngineRestartBudget(int max_sterile = 2) : max_(max_sterile) {}
+
+    // Voir RestartBudget::allow() : une session FRUCTUEUSE remet le compte
+    // à zéro, jamais rationnée elle-même ; ce qui est borné, c'est l'aller-
+    // retour STÉRILE consécutif.
+    bool allow(bool fruitful) {
+      if (fruitful) {
+        sterile_ = 0;
+        return true;
+      }
+      ++sterile_;
+      return sterile_ < max_;
+    }
+
+   private:
+    int max_;
+    int sterile_ = 0;
+  };
+
   std::function<EngineProc()> launcher_;
   Host* host_ = nullptr;
   EngineProc engine_;
@@ -88,6 +131,34 @@ class WebApp : public App {
   uint32_t echoed_in_seq_ = 0;
   Size size_{80, 24};
   std::string error_;   // vide tant que le moteur vit
+
+  // LA BANDE D'ERREUR (tâche 5) : posée par draw_chrome() à chaque render()
+  // tant que error_ n'est pas vide, relue par on_mouse() pour le clic sur
+  // [Recharger]. Même discipline que content_rect() -- layout() recalcule à
+  // chaque appel une géométrie PURE, hit() ne fait que relire le résultat
+  // du dernier appel.
+  ErrorBand band_;
+  EngineRestartBudget restarts_;
+
+  // CE MOTEUR-CI (celui qui tourne EN CE MOMENT) A-T-IL SERVI : au moins
+  // une grille REÇUE DE LUI depuis qu'il a démarré. Remis à faux par
+  // start_engine(), posé à vrai dans on_io() dès qu'une Grid arrive --
+  // PAS dans render(). Ce dernier point n'est pas cosmétique : have_grid_
+  // ne redevient jamais faux (§7, pas d'écran blanc), donc render() re-
+  // peint la DERNIÈRE grille connue à chaque trame, y compris pour un
+  // moteur tout neuf qui n'a lui-même encore rien envoyé. Un `served_`
+  // posé à la peinture resterait donc vrai pour toujours dès la toute
+  // première grille de la vie de la fenêtre, et EngineRestartBudget ne
+  // bornerait plus jamais rien -- défaut réel, trouvé par
+  // browser_a_fruitful_engine_does_not_shield_a_later_sterile_one. La
+  // réception, elle, vient toujours du décodeur de l'engine EN VIE
+  // (dec_ est réinitialisé à chaque reload_engine()), donc elle ne peut
+  // pas être polluée par un moteur précédent.
+  //
+  // reload_engine() lit cette valeur AVANT d'appeler start_engine() :
+  // c'est elle qui dit si CE moteur qui vient de mourir a servi, et donc
+  // si le prochain aller-retour compte comme fructueux pour restarts_.
+  bool served_ = false;
 
   // LE NUMÉRO DE LA GRILLE PEINTE ET PAS ENCORE ACQUITTÉE, ou 0 si aucune ne
   // l'est. UN uint32_t, PAS UN bool : c'est render() qui le pose -- à la

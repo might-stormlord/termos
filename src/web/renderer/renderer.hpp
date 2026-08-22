@@ -23,6 +23,12 @@ namespace sshos::web {
 // sortie du processus : 0 quand le démon a fermé proprement, non nul sinon.
 int run_renderer(int sock_fd);
 
+// `<données>/web-journal.log`, ou vide si on ne sait pas où -- le frère de
+// `daemon_journal_path()` (src/daemon/journal.hpp), côté MOTEUR : c'est LUI
+// qui ouvre ce journal, jamais le démon (voir le commentaire de
+// run_renderer() dans renderer.cpp, §7 de la spec).
+std::string web_journal_path();
+
 // L'ÉTAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
 // chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
 // viewport, l'URL et les frappes traversent le tuyau dans les deux sens.

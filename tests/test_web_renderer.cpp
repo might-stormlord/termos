@@ -1,7 +1,10 @@
 #include "web/renderer/renderer.hpp"
 
+#include <cstdlib>
 #include <string>
 
+#include "common/paths.hpp"
+#include "daemon/journal.hpp"
 #include "harness.hpp"
 #include "web/wire/wire.hpp"
 
@@ -564,4 +567,27 @@ TEST(web_renderer_announces_a_tab_is_alive_before_any_viewport) {
   // RIEN DE NEUF : un feed() sans aucun message ne doit rien réémettre.
   const auto rien = decode_back(core.feed(std::string_view()));
   CHECK(rien.empty());
+}
+
+// LE JOURNAL DU MOTEUR (tâche 5, §7) : même convention que
+// daemon_journal_path() (voir test_journal.cpp,
+// the_journal_lives_beside_the_update_state), mais sur son propre fichier --
+// web-journal.log, pas journal.log -- pour que la mort du démon et celle du
+// moteur ne s'écrivent jamais dans le même journal (§7 : « un journal tenu
+// par le survivant ne peut pas raconter la mort de l'autre »).
+TEST(web_renderer_journal_path_lives_beside_the_daemon_journal) {
+  const char* avant = std::getenv("XDG_DATA_HOME");
+  const std::string sauve = avant != nullptr ? avant : "";
+  ::setenv("XDG_DATA_HOME", "/tmp/sshos-essai-web-journal", 1);
+
+  CHECK_EQ(sshos::user_data_dir(), std::string("/tmp/sshos-essai-web-journal/termos"));
+  CHECK_EQ(web_journal_path(),
+           std::string("/tmp/sshos-essai-web-journal/termos/web-journal.log"));
+  CHECK(web_journal_path() != sshos::daemon_journal_path());
+
+  if (avant != nullptr) {
+    ::setenv("XDG_DATA_HOME", sauve.c_str(), 1);
+  } else {
+    ::unsetenv("XDG_DATA_HOME");
+  }
 }

@@ -1890,3 +1890,16 @@ le DOM, CSS, JS et TLS auront chacun leur spec de jalon, sur le gabarit de
    jamais un constat — et elle vient **après** `tests/test_diff_roundtrip.cpp`, l'oracle qui
    rejoue le diff dans notre propre émulateur VT.
 
+### Dette assumée, pas oubliée : `Journal` sous `daemon/`
+
+Depuis la tâche 5 (la mort du moteur), `src/web/renderer/renderer.cpp` ouvre son propre
+`Journal` (`src/daemon/journal.hpp`, réutilisé tel quel, `<données>/web-journal.log`) pour
+que le moteur puisse raconter sa propre mort — un journal tenu par le survivant (le démon)
+ne peut pas raconter la mort de l'autre. Cela crée une arête `web/renderer → daemon` que
+`tools/couches.py` porte comme **exception nommée** (`EXEMPTE`), pas silencieuse : voir la
+table `EXEMPTE` en tête du fichier. `Journal` est de l'infrastructure qui vit sous `daemon/`
+pour des raisons historiques — le démon a été le premier à en avoir besoin, comme
+`oom.hpp` et `paths.hpp` avant lui, déjà en `common/`. Le correctif propre est de l'y
+promouvoir à son tour ; **différé délibérément** (ce jalon a assez de pièces mobiles, et le
+déplacement touche les fichiers du démon), pas oublié.
+

@@ -689,6 +689,395 @@ TEST(browser_unwatch_is_idempotent_when_hangup_arrives_before_child_exit) {
   CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
 }
 
+// LA MORT DU MOTEUR (tâche 5) : la fenêtre reste, la dernière grille peinte
+// reste, une bande d'une ligne apparaît avec [Recharger], et RIEN ne relance
+// tout seul. Cinq cas dictés par le plan, plus un trouvé par moi (pas dans
+// le plan) : la moitié « borne le stérile » du budget n'était exercée par
+// aucun des cinq -- un morceau juste, branché sur rien, le défaut signature
+// de ce projet (§9 bis de docs/REPRISE.md).
+
+TEST(browser_keeps_the_last_painted_grid_when_the_engine_dies) {
+  // PAS D'ÉCRAN BLANC : un écran blanc est indiscernable d'une page vide.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "bonjour le monde")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface avant(40, 10);
+  app.render(avant.root());
+  bool trouve_avant = false;
+  for (int y = 0; y < 10; ++y) {
+    if (avant.text_row(y).find("bonjour le monde") != std::string::npos) trouve_avant = true;
+  }
+  REQUIRE(trouve_avant);
+
+  m.nous.reset();   // le moteur meurt
+  REQUIRE_EQ(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+
+  Surface apres(40, 10);
+  app.render(apres.root());
+  bool trouve_apres = false;
+  for (int y = 0; y < 10; ++y) {
+    if (apres.text_row(y).find("bonjour le monde") != std::string::npos) trouve_apres = true;
+  }
+  CHECK(trouve_apres);
+}
+
+TEST(browser_shows_a_band_naming_the_dead_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const std::string bande = s.text_row(8);   // v.h() - 2 : la rangée de la bande
+  CHECK(bande.find("le moteur s'est arrete") != std::string::npos);
+  CHECK(bande.find("Recharger") != std::string::npos);
+}
+
+TEST(browser_death_is_idempotent_whichever_signal_arrives_first) {
+  // §7 : deux signaux, ORDRE NON GARANTI. Idempotent dans les DEUX sens :
+  // un seul message, une seule bande, un seul rechargement pour un seul
+  // clic -- quel que soit l'ordre d'arrivée des deux signaux de mort.
+  {
+    FauxMoteur m;
+    WebApp app(m.launcher());
+    FakeHost host;
+    app.attach(host);
+    app.on_resize(Size{40, 10});
+    (void)m.received();
+
+    m.nous.reset();
+    REQUIRE_EQ(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+    app.on_child_exit(0);   // le second signal, après coup : ne doit rien changer
+
+    Surface s(40, 10);
+    app.render(s.root());
+    CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
+
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+    CHECK_EQ(count_of<web::Open>(m.received()), 1);   // un seul rechargement
+  }
+  {
+    FauxMoteur m;
+    WebApp app(m.launcher());
+    FakeHost host;
+    app.attach(host);
+    app.on_resize(Size{40, 10});
+    (void)m.received();
+
+    app.on_child_exit(0);   // le premier signal, cette fois
+    CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Ok);   // jeton déjà neutre
+
+    Surface s(40, 10);
+    app.render(s.root());
+    CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
+
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+    CHECK_EQ(count_of<web::Open>(m.received()), 1);
+  }
+}
+
+TEST(browser_never_restarts_the_engine_by_itself) {
+  // AUCUNE RELANCE AUTOMATIQUE (§7) : la bande attend un CLIC. Un compteur
+  // sur le lanceur vérifie qu'aucun second moteur n'est jamais démarré tout
+  // seul, même après plusieurs tours de rafraîchissement.
+  int lancements = 0;
+  Fd nous;
+  auto lanceur = [&] {
+    ++lancements;
+    int sv[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return EngineProc{};
+    nous.reset(sv[0]);
+    EngineProc p;
+    p.pid = 0;
+    p.sock.reset(sv[1]);
+    return p;
+  };
+  WebApp app(lanceur);
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE_EQ(lancements, 1);
+
+  nous.reset();   // le moteur meurt
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+
+  for (int i = 0; i < 5; ++i) {
+    app.on_refresh();
+    Surface s(40, 10);
+    app.render(s.root());
+  }
+  CHECK_EQ(lancements, 1);   // toujours un seul : aucune relance toute seule
+}
+
+TEST(browser_reload_after_a_fruitful_session_is_never_refused) {
+  // LE BUDGET NE BORNE QUE LE STÉRILE (§7, commit 6ab3a2e) : dix sessions
+  // qui ont SERVI -- une grille peinte chacune -- puis un rechargement,
+  // doivent toutes réussir, alors même que le budget par défaut (2)
+  // refuserait deux échecs STÉRILES consécutifs.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  for (int i = 0; i < 10; ++i) {
+    const uint64_t jeton = host.next_token - 1;
+    m.send(web::FromEngine{grid_saying(40, 8, 0, "vivant")});
+    REQUIRE_EQ(app.on_io(jeton, EPOLLIN) == IoStatus::Ok, true);
+    Surface s(40, 10);
+    app.render(s.root());   // served_ = true : ce moteur a peint
+
+    m.nous.reset();   // puis il meurt
+    REQUIRE_EQ(app.on_io(jeton, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+
+    app.render(s.root());   // pose la géométrie de la bande
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+
+    CHECK_EQ(count_of<web::Open>(m.received()), 1);   // toujours accordé
+  }
+}
+
+// TROUVÉ PAR MOI, PAS DANS LE PLAN : la table de la tâche 5 ne demande que
+// la moitié « jamais refusée quand fructueuse » du budget. Sans ce cas, la
+// moitié « borne le stérile » d'EngineRestartBudget serait un morceau juste,
+// branché sur rien -- exactement le défaut signature de ce projet (§9 bis).
+TEST(browser_reload_is_eventually_refused_after_repeated_sterile_deaths) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // Première mort STÉRILE (jamais une grille peinte) : la relance passe --
+  // c'est le cas pathologique que le budget par défaut (max_sterile=2)
+  // accorde encore une fois.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);
+
+  // Seconde mort STÉRILE D'AFFILÉE (le moteur relancé n'a lui non plus rien
+  // peint) : la relance suivante est refusée.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  CHECK_EQ(count_of<web::Open>(m.received()), 0);
+
+  // LE MESSAGE CHANGE : celui-ci dit POURQUOI ça ne redémarre plus, pas
+  // pourquoi le moteur est mort -- les confondre laisserait croire qu'un
+  // clic de plus pourrait encore aboutir.
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(8).find("trop d'echecs") != std::string::npos);
+}
+
+// TROUVÉ PAR MOI, PAS DANS LE PLAN NON PLUS : un moteur qui a servi UNE FOIS
+// ne doit pas dispenser TOUS ceux qui le suivent de la règle du stérile --
+// sans la remise à zéro de served_ à chaque start_engine(), un moteur qui a
+// peint une seule grille, il y a longtemps, laisserait croire que chaque
+// moteur suivant a servi aussi, et le budget ne bornerait plus jamais rien.
+TEST(browser_a_fruitful_engine_does_not_shield_a_later_sterile_one) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // Moteur 1 : SERT, puis meurt. Fructueux -> accordé, compte repart à zéro.
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "vivant")});
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN) == IoStatus::Ok, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+  }
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);
+
+  // Moteur 2 (le rechargement précédent) : NE PEINT RIEN, meurt. Première
+  // mort STÉRILE d'affilée -- encore accordée par le budget par défaut.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);
+
+  // Moteur 3 : NE PEINT RIEN NON PLUS, meurt. Seconde mort STÉRILE
+  // d'affilée -- refusée. SANS LA REMISE À ZÉRO DE served_ dans
+  // start_engine(), le moteur 1 (qui, lui, avait servi) laisserait croire à
+  // tort que celui-ci a servi aussi, et cette relance serait accordée.
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  CHECK_EQ(count_of<web::Open>(m.received()), 0);
+}
+
+// TROUVÉ PAR MOI, PAS DANS LE PLAN : reload_engine() doit repartir d'un état
+// propre, sans quoi le moteur MORT contamine celui qui vient de naître.
+// Deux cas, chacun un débris différent.
+
+TEST(browser_reload_does_not_let_a_dead_engines_partial_frame_corrupt_the_next_one) {
+  // dec_ peut porter un DÉBUT de trame binaire tant qu'un message n'est pas
+  // complet. Sans le réinitialiser dans reload_engine(), les octets
+  // orphelins d'un moteur mort en plein message se recombineraient avec les
+  // premiers octets du moteur suivant.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  const std::string trame = web::encode(web::FromEngine{grid_saying(40, 8, 0, "premier")});
+  REQUIRE(trame.size() > 4);
+  const std::string tronquee = trame.substr(0, 4);   // jamais un message complet
+  REQUIRE_EQ(::write(m.nous.get(), tronquee.data(), tronquee.size()),
+             static_cast<ssize_t>(tronquee.size()));
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN) == IoStatus::Ok, true);
+
+  m.nous.reset();   // le moteur meurt EN PLEIN MESSAGE
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+
+  {
+    Surface s(40, 10);
+    app.render(s.root());
+    const Rect r = app.band_for_tests().button_rect_for_tests(0);
+    REQUIRE(r.w > 0);
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  }
+  REQUIRE_EQ(count_of<web::Open>(m.received()), 1);   // le rechargement est parti
+
+  // Le moteur NEUF envoie une grille COMPLÈTE : sans la réinitialisation de
+  // dec_, les octets orphelins du moteur mort se combineraient avec ceux-ci
+  // et le message serait mal décodé, voire jamais décodé.
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "second")});
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface s2(40, 10);
+  app.render(s2.root());
+  bool trouve = false;
+  for (int y = 0; y < 10; ++y) {
+    if (s2.text_row(y).find("second") != std::string::npos) trouve = true;
+  }
+  CHECK(trouve);
+}
+
+// TROUVÉ PAR LA CAMPAGNE DE MUTATION, PAS DANS LE PLAN : aucun des cas
+// ci-dessus ne vérifie qu'un Viewport parte APRÈS un rechargement.
+// Contrairement à attach(), aucun on_resize() ne suit un rechargement -- la
+// fenêtre ne change pas de taille, elle relance juste son moteur -- donc
+// c'est reload_engine() lui-même qui doit l'annoncer. Sans ce message, le
+// moteur neuf reste à {0,0} et ne compose jamais rien.
+TEST(browser_reload_announces_the_current_viewport_to_the_new_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.nous.reset();
+  REQUIRE_EQ(app.on_io(host.next_token - 1, EPOLLIN | EPOLLHUP) == IoStatus::Closed, true);
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect r = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(r.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Viewport>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* v = std::get_if<web::Viewport>(&msg)) {
+      CHECK_EQ(v->cols, 40u);
+      CHECK_EQ(v->rows, 8u);   // error_ vient d'être effacée : bas=1, pas 2
+    }
+  }
+}
+
+TEST(browser_reload_after_an_overflow_does_not_replay_the_old_backlog) {
+  // out_ peut porter tout un passé de gestes jamais transmis -- précisément
+  // la cause de la mort par débordement. Sans le vider dans
+  // reload_engine(), le moteur NEUF recevrait tout ce vieux passé d'un
+  // coup, avant même son premier message utile.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent k;
+  k.key = Key::Char;
+  k.ch = U'x';
+  for (int i = 0; i < 40000; ++i) app.on_key(k);   // fait déborder out_
+
+  {
+    Surface s(80, 24);
+    app.render(s.root());
+    CHECK(s.text_row(23).find("le moteur ne lit plus") != std::string::npos);
+  }
+
+  const Rect r = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(r.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Open>(vus), 1);
+  CHECK_EQ(count_of<web::KeyIn>(vus), 0);   // aucun des 40000 gestes du passé
+}
+
 TEST(browser_unwatch_is_idempotent_when_child_exit_arrives_before_hangup) {
   // MEME IDEMPOTENCE, AUTRE SENS : l'enfant est recolte avant que l'EOF
   // n'atteigne le descripteur. Une fois drop_source() passe par

@@ -24,7 +24,31 @@ namespace {
 // consommation d'un moteur normal, mais pour borner ce qu'un moteur COMPROMIS
 // peut faire avant de mourir.
 constexpr rlim_t kMaxAddressSpace = 2ull * 1024 * 1024 * 1024;  // 2 Gio
-constexpr rlim_t kMaxFileSize = 0;                              // il n'écrit rien
+
+// PAS ZÉRO, DEPUIS LA TÂCHE 5 -- ET C'EST UN CORRECTIF, PAS UNE RÉGRESSION.
+// `RLIMIT_FSIZE = 0` datait de la tâche 2, quand « il n'écrit rien » était
+// vrai à la lettre : aucun code de ce projet ne demandait encore au moteur
+// d'écrire un octet sur disque. Depuis que web/renderer/renderer.cpp ouvre
+// SON PROPRE Journal (§7 de la spec, tâche 5), ce n'est plus vrai -- et la
+// première ligne de ce journal, « demarrage pid=... », est un `write()` sur
+// un fichier régulier. Mesuré EN VRAI sur ce dépôt le 22 août 2026 : avec
+// `RLIMIT_FSIZE = 0`, ce `write()` dépasse la limite dès son premier octet,
+// le noyau lève SIGXFSZ, dont la disposition PAR DÉFAUT est de TERMINER le
+// processus -- le moteur mourait donc à CHAQUE démarrage, avant même
+// d'avoir eu la chance d'écrire quoi que ce soit (le fichier restait
+// littéralement vide). Ni un plantage ni un protocole félon : une sonde
+// bout-en-bout (tools/verif_moteur_meurt.py) l'a vu directement, un test
+// unitaire seul ne pouvait pas -- FauxMoteur ne lance jamais de vrai
+// processus.
+//
+// `daemon/journal.hpp` borne lui-même sa taille à `kJournalMaxBytes`
+// (64 Kio, remis à zéro au-delà) : cette limite-ci doit rester
+// CONFORTABLEMENT au-dessus, pour couvrir le dépassement d'une ligne avant
+// que Journal ne se retronque lui-même -- pas couplée par le code (ce
+// fichier ne connaît pas daemon/, et ne doit pas apprendre à le connaître
+// juste pour un entier), mais par ce commentaire : si `kJournalMaxBytes`
+// grossit un jour, cette valeur doit grossir avec elle.
+constexpr rlim_t kMaxFileSize = 256ull * 1024;                  // 256 Kio, borné, pas nul
 constexpr rlim_t kMaxCore = 0;
 
 void borner(int quoi, rlim_t valeur) {

@@ -205,13 +205,18 @@ TEST(browser_spawn_bounds_the_address_space) {
   CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")), std::string("2147483648"));
 }
 
-TEST(browser_spawn_bounds_the_file_size_to_zero) {
-  // SURVIVANTE DE CAMPAGNE, même constat que RLIMIT_AS ci-dessus. Le moteur
-  // ne doit rien pouvoir écrire sur disque -- il parle par son tuyau et son
-  // journal, jamais par un fichier.
+TEST(browser_spawn_bounds_the_file_size) {
+  // SURVIVANTE DE CAMPAGNE À L'ORIGINE (tâche 2), CORRIGÉE À LA TÂCHE 5 :
+  // le moteur ne peut plus écrire QUE dans une marge bornée, mais cette
+  // marge n'est plus nulle. Depuis que web/renderer/renderer.cpp ouvre son
+  // propre Journal (§7), un plafond à zéro octet livrait SIGXFSZ au tout
+  // premier `write()` -- le moteur mourait à CHAQUE démarrage, avant même
+  // d'écrire sa ligne « demarrage » (voir le commentaire de kMaxFileSize,
+  // src/apps/browser/spawn.cpp, et tools/verif_moteur_meurt.py qui l'a
+  // trouvé pour de vrai, un test unitaire seul ne le pouvant pas).
   const std::string vu =
       ce_que_lenfant_voit("awk '/^Max file size/{print $4}' /proc/self/limits >&3");
-  CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")), std::string("0"));
+  CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")), std::string("262144"));
 }
 
 TEST(browser_spawn_bounds_core_dumps_to_zero) {

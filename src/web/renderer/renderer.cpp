@@ -8,6 +8,9 @@
 #include <string_view>
 
 #include "common/overloaded.hpp"
+#include "common/paths.hpp"
+#include "common/platform.hpp"
+#include "daemon/journal.hpp"
 #include "render/width.hpp"
 #include "web/wire/wire.hpp"
 
@@ -241,10 +244,33 @@ std::string RendererCore::feed(std::string_view bytes) {
   return sortie;
 }
 
+std::string web_journal_path() {
+  const std::string dir = user_data_dir();
+  if (dir.empty()) return {};
+  return dir + "/web-journal.log";
+}
+
 // LA BOUCLE, ET ELLE NE DÉCIDE DE RIEN. C'est le seul code de ce fichier
 // qu'aucun test unitaire ne peut atteindre : il ne doit donc contenir aucune
 // règle, aucun seuil, aucun compteur. Tout cela vit dans RendererCore.
 int run_renderer(int sock_fd) {
+  // LE MOTEUR OUVRE SON PROPRE JOURNAL, sur <données>/web-journal.log.
+  //
+  // CE QU'IL NE PEUT PAS DIRE EST CE QUI LE REND UTILE : un SIGKILL n'écrit
+  // rien, par construction. Une vie qui commence par une ligne « démarrage »
+  // et ne se termine par AUCUNE est donc la signature d'une mort brutale --
+  // typiquement le tueur de mémoire, ce qui est exactement ce qu'on veut
+  // savoir après avoir mis ce processus à oom_score_adj = +500.
+  //
+  // arm_crash_note() écrit une dernière ligne sur SIGSEGV/BUS/FPE/ABRT puis
+  // relance le signal. ⚠️ Il NE TOUCHE PAS à un signal déjà pris en charge :
+  // sous ASan/UBSan, le gestionnaire de la bibliothèque produit un rapport
+  // bien plus riche, et l'écraser serait une perte sèche.
+  RealPlatform plat;
+  Journal journal(plat, web_journal_path());
+  journal.note("demarrage pid=" + to_decimal(static_cast<unsigned>(::getpid())));
+  arm_crash_note(journal.path());
+
   RendererCore core;
   char buf[64 * 1024];
 
