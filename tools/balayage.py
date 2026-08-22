@@ -32,7 +32,7 @@ connait la reponse :
 
 sur le commit qui a retire une orpheline connue doit la faire ressortir.
 
-LES CINQ PIEGES, ET LES CINQ PARADES SONT DANS decl() :
+LES SEPT PIEGES, ET LES SEPT PARADES SONT DANS decl() :
   1. `return foo(x);` ressemble a une declaration -- `return` passe pour un
      type de retour -- et masque un vrai appel. Parade : la liste KW.
   2. Une definition EN LIGNE, `T nom() const { return n_; }`, n'etait pas
@@ -52,6 +52,25 @@ LES CINQ PIEGES, ET LES CINQ PARADES SONT DANS decl() :
          name, sshos::daemon_exe_path(), [] {      (main.cpp:45)
      Parade : une fois les chevrons apparies retires du prefixe, il ne doit
      plus rester ni virgule, ni chevron, ni signe d'egalite.
+  6. UN ATTRIBUT EN TETE DE LIGNE rend la declaration INVISIBLE, jamais
+     fausse : `[[nodiscard]] bool ok() const { return ok_; }` ne commence
+     pas par une lettre, donc DECL ne matche meme pas -- ni candidat, ni nom
+     declare du tout. Trouve a la tache 6 (jalon navigateur) : 17
+     declarations `[[nodiscard]]`, sur onze noms distincts, disparaissaient
+     ainsi du compte total sans qu'aucune sortie ne le signale. Angle mort
+     SYSTEMIQUE et CROISSANT : `[[nodiscard]]` est une regle neuve de ce
+     projet (§15.1 de la spec), donc de plus en plus de lignes y echappent a
+     mesure que le code en gagne. Parade : retirer tout attribut `[[...]]`
+     de tete (un ou plusieurs, avec ou sans espace entre) avant de tester le
+     debut de ligne.
+  7. UNE DECLARATION `using Base::methode...;` ressemble a une declaration
+     de fonction et n'en est pas une -- elle EXPOSE une methode heritee,
+     elle n'en definit aucune neuve a appeler. `using Ts::operator()...;`
+     (src/common/overloaded.hpp) matchait DECL et faisait ressortir un
+     candidat fantome `operator`, present dans la sortie depuis la tache 1
+     sans jamais avoir ete corrige (ruling T1-R2, notee sur le moment puis
+     laissee de cote -- voir docs/REPRISE.md). Parade : `using` rejoint la
+     liste KW, au meme titre que `return`.
 
 LES CONSTRUCTEURS NE SONT PAS ANALYSES, et c'est delibere : le groupe de
 capture exige une initiale minuscule, or tous les types du projet sont
@@ -65,8 +84,11 @@ import re
 import sys
 
 KW = ("return", "case", "else", "throw", "if", "for", "while", "switch",
-      "do", "delete", "new", "goto")          # parade 1
+      "do", "delete", "new", "goto", "using")  # parades 1 et 7
 DECL = re.compile(r"^([A-Za-z_][\w:<>,&\*\s]*?)\s[\*&]*(?:\w+::)*([a-z_][a-z0-9_]*)\s*\(")
+# Parade 6 : un ou plusieurs attributs `[[...]]` en tete de ligne, avant que
+# DECL (qui exige une lettre en position 0) ne soit meme essaye.
+ATTRIBUT_DE_TETE = re.compile(r"^\s*\[\[[^\[\]]*\]\]\s*")
 
 # Les candidats qu'on garde EXPRES, chacun documente sur place dans le code.
 EXEMPTES = {
@@ -99,6 +121,11 @@ def _prefixe_est_un_type(p):
 def decl(t):
     """Rend le nom declare par cette ligne, ou None."""
     t = t.split("//")[0].rstrip()              # parade 4
+    while True:                                # parade 6
+        m_attr = ATTRIBUT_DE_TETE.match(t)
+        if not m_attr:
+            break
+        t = t[m_attr.end():]
     m = DECL.match(t)
     if not m or m.group(1).split()[0] in KW:   # parade 1
         return None

@@ -36,8 +36,22 @@ class Interrupt {
   // DRAPEAU que lève le décodage de ce Stop. Une pompe sans drapeau ne peut
   // rien conclure ; un drapeau sans pompe n'est jamais levé pendant le seul
   // moment où il servirait.
+  //
+  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (ruling T6-R2) : aucun appelant de
+  // production aujourd'hui -- la tâche 6 pose la couture avant que la
+  // branche `Stop` du moteur (RendererCore::feed(), tâche 9 bis) n'existe
+  // pour la lever. CE PARAGRAPHE DOIT ÊTRE RETIRÉ le jour où cette branche
+  // appelle request_stop() : une orpheline déclarée qui survit à son
+  // appelant devient un commentaire qui ment, et ce jalon en a déjà réparé
+  // deux.
   void request_stop() { stopped_ = true; }
 
+  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (ruling T6-R2) : aucun appelant de
+  // production aujourd'hui -- les boucles longues qui doivent la consulter
+  // (`Page::layout`, tâche 7 ; `Loader::poll`, tâche 9) n'existent pas
+  // encore. CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que l'une de ces boucles
+  // appelle stopped() : une orpheline déclarée qui survit à son appelant
+  // devient un commentaire qui ment, et ce jalon en a déjà réparé deux.
   [[nodiscard]] bool stopped() const { return stopped_; }
 
   // Pour le moteur, entre deux navigations.
