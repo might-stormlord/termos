@@ -1,0 +1,345 @@
+#include "web/loader/loader.hpp"
+
+#include <fcntl.h>
+#include <ftw.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <cstddef>
+#include <optional>
+#include <string>
+
+#include "harness.hpp"
+#include "web/engine/interrupt.hpp"
+#include "web/url/url.hpp"
+
+using namespace sshos::web;
+
+namespace {
+
+// Un répertoire jetable, détruit même si un REQUIRE renvoie tôt : RAII,
+// même motif que la classe Tree de tests/test_files.cpp. FTW_PHYS N'EST
+// PAS UNE PRÉCAUTION : sans lui nftw suivrait les liens symboliques, et
+// effacer la CIBLE d'un lien serait le pire dégât qu'un test de fichiers
+// puisse faire. FTW_DEPTH pour voir les enfants avant leur parent -- et le
+// nettoyage porte sur l'ARBRE ENTIER sous root_, jamais seulement sur une
+// liste de ce que ce fichier a lui-même créé.
+class TempDir {
+ public:
+  TempDir() {
+    char tpl[] = "/tmp/sshos-loader-XXXXXX";
+    const char* made = ::mkdtemp(tpl);
+    if (made != nullptr) root_ = made;
+  }
+  ~TempDir() {
+    if (root_.empty()) return;
+    ::nftw(
+        root_.c_str(),
+        [](const char* p, const struct stat*, int, struct FTW*) {
+          ::remove(p);  // on continue quoi qu'il arrive
+          return 0;
+        },
+        16, FTW_DEPTH | FTW_PHYS);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+
+  [[nodiscard]] bool valid() const { return !root_.empty(); }
+  const std::string& root() const { return root_; }
+
+  std::string write_file(const std::string& name, const std::string& content) const {
+    const std::string p = root_ + "/" + name;
+    const int fd = ::open(p.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+      const ssize_t ignored = ::write(fd, content.data(), content.size());
+      (void)ignored;
+      ::close(fd);
+    }
+    return p;
+  }
+
+  std::string make_dir(const std::string& name) const {
+    const std::string p = root_ + "/" + name;
+    ::mkdir(p.c_str(), 0700);
+    return p;
+  }
+
+  // Un fichier ÉNORME sans en écrire un seul octet : ftruncate en fait un
+  // fichier CREUX, disponible en un instant même sur un disque réel.
+  std::string make_sparse_file(const std::string& name, off_t size) const {
+    const std::string p = root_ + "/" + name;
+    const int fd = ::open(p.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+      const int ignored = ::ftruncate(fd, size);
+      (void)ignored;
+      ::close(fd);
+    }
+    return p;
+  }
+
+  std::string missing_path(const std::string& name) const { return root_ + "/" + name; }
+
+ private:
+  std::string root_;
+};
+
+Url file_url(const std::string& path) {
+  Url u;
+  u.scheme = "file";
+  u.has_host = true;
+  u.path = path;
+  return u;
+}
+
+Url data_url(const std::string& opaque) {
+  Url u;
+  u.scheme = "data";
+  u.has_host = false;
+  u.path = opaque;
+  return u;
+}
+
+}  // namespace
+
+TEST(web_loader_reads_a_local_file) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string content = "Bonjour le monde\n";
+  const std::string path = dir.write_file("page.html", content);
+
+  Loader loader;
+  const RequestId id = loader.start(Request{file_url(path)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK_EQ(r->id, id);
+  CHECK(r->ok);
+  CHECK_EQ(r->body, content);
+  CHECK_EQ(r->mime, std::string("text/html"));
+  CHECK(r->error.empty());
+}
+
+TEST(web_loader_names_the_reason_a_scheme_is_not_supported) {
+  Loader loader;
+  Url u;
+  u.scheme = "https";
+  u.has_host = true;
+  u.host = "example.com";
+  u.path = "/";
+  (void)loader.start(Request{u});
+
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  // NOMMÉE : le schéma en cause apparaît dans le message, jamais un
+  // silence générique.
+  CHECK(r->error.find("https") != std::string::npos);
+  CHECK(r->error.find("schema") != std::string::npos);
+  CHECK(r->body.empty());
+}
+
+TEST(web_loader_reports_a_missing_file_without_throwing) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string path = dir.missing_path("absent.txt");
+
+  Loader loader;
+  (void)loader.start(Request{file_url(path)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  CHECK(!r->error.empty());
+  CHECK(r->body.empty());
+  // LA RAISON PRÉCISE : un open() qui échoue, pas un échec générique
+  // découvert plus tard (fstat sur un descripteur invalide donnerait aussi
+  // un !ok, mais un message différent).
+  CHECK(r->error.find("ouvrir") != std::string::npos);
+}
+
+TEST(web_loader_refuses_a_directory) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string sub = dir.make_dir("sousdossier");
+
+  Loader loader;
+  (void)loader.start(Request{file_url(sub)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  CHECK(!r->error.empty());
+  // LA RAISON PRÉCISE, pas seulement « une erreur » : distingue le garde
+  // explicite (fstat + S_ISDIR, avant toute lecture) d'un simple échec de
+  // read() qui aurait fortuitement le même effet observable sur Linux.
+  CHECK(r->error.find("repertoire") != std::string::npos);
+}
+
+TEST(web_loader_decodes_a_base64_data_url) {
+  Loader loader;
+  // "Hello, world!" encodé en base64.
+  (void)loader.start(Request{data_url("text/plain;base64,SGVsbG8sIHdvcmxkIQ==")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);
+  CHECK_EQ(r->body, std::string("Hello, world!"));
+  CHECK_EQ(r->mime, std::string("text/plain"));
+}
+
+TEST(web_loader_decodes_a_percent_encoded_data_url) {
+  Loader loader;
+  // « %21 » TOUT À LA FIN, SANS RIEN APRÈS : une lecture des deux chiffres
+  // hexadécimaux hors bornes par un seul octet ne le décoderait pas.
+  (void)loader.start(Request{data_url("text/plain,Bonjour%20le%20monde%21")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);
+  CHECK_EQ(r->body, std::string("Bonjour le monde!"));
+  CHECK_EQ(r->mime, std::string("text/plain"));
+}
+
+TEST(web_loader_names_the_reason_a_data_url_has_no_comma) {
+  Loader loader;
+  (void)loader.start(Request{data_url("text/plain")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  CHECK(!r->error.empty());
+  CHECK(r->body.empty());
+}
+
+TEST(web_loader_names_the_reason_a_base64_data_url_is_invalid) {
+  Loader loader;
+  // Un caractère hors alphabet base64.
+  {
+    (void)loader.start(Request{data_url("text/plain;base64,!!!!")});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(!r->ok);
+    CHECK(!r->error.empty());
+  }
+  // Trop de bourrage « = » : au plus deux sont légitimes (un bloc de 4
+  // caractères encode au moins un octet utile).
+  {
+    (void)loader.start(Request{data_url("text/plain;base64,A===")});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(!r->ok);
+    CHECK(!r->error.empty());
+  }
+}
+
+TEST(web_loader_rejects_a_data_url_over_the_ceiling) {
+  Loader loader;
+
+  // PILE à la limite : acceptée.
+  {
+    const std::string header = "text/plain,";
+    const size_t body_len = Loader::kMaxDataUrlBytes - header.size();
+    const std::string opaque = header + std::string(body_len, 'a');
+    REQUIRE_EQ(opaque.size(), Loader::kMaxDataUrlBytes);
+
+    (void)loader.start(Request{data_url(opaque)});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(r->ok);
+  }
+
+  // UN OCTET DE TROP : refusée, et nommée.
+  {
+    const std::string header = "text/plain,";
+    const size_t body_len = Loader::kMaxDataUrlBytes - header.size() + 1;
+    const std::string opaque = header + std::string(body_len, 'a');
+    REQUIRE_EQ(opaque.size(), Loader::kMaxDataUrlBytes + 1);
+
+    (void)loader.start(Request{data_url(opaque)});
+    Interrupt in;
+    const std::optional<Response> r = loader.poll(in);
+    REQUIRE(r.has_value());
+    CHECK(!r->ok);
+    CHECK(!r->error.empty());
+  }
+}
+
+TEST(web_loader_cancel_makes_poll_forget_the_request) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string path_a = dir.write_file("a.txt", "A");
+  const std::string path_b = dir.write_file("b.txt", "B");
+  const std::string path_c = dir.write_file("c.txt", "C");
+
+  Loader loader;
+  const RequestId id_a = loader.start(Request{file_url(path_a)});
+  // ANNULE LA REQUÊTE DU MILIEU, PAS LA PREMIÈRE : sinon ce cas ne
+  // distinguerait pas « retire par identifiant » de « retire toujours la
+  // première de la file », qui produiraient ici la même sortie observable.
+  const RequestId id_b = loader.start(Request{file_url(path_b)});
+  const RequestId id_c = loader.start(Request{file_url(path_c)});
+  loader.cancel(id_b);
+
+  Interrupt in;
+  const std::optional<Response> first = loader.poll(in);
+  REQUIRE(first.has_value());
+  CHECK_EQ(first->id, id_a);
+  CHECK_EQ(first->body, std::string("A"));
+
+  const std::optional<Response> second = loader.poll(in);
+  REQUIRE(second.has_value());
+  CHECK_EQ(second->id, id_c);
+  CHECK_EQ(second->body, std::string("C"));
+
+  const std::optional<Response> third = loader.poll(in);
+  CHECK(!third.has_value());
+}
+
+TEST(web_loader_poll_returns_nothing_when_nothing_was_started) {
+  Loader loader;
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  CHECK(!r.has_value());
+}
+
+TEST(web_loader_stops_reading_a_huge_file_when_interrupted) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const off_t taille = 64 * 1024 * 1024;  // creux : instantané même sur disque réel
+  const std::string path = dir.make_sparse_file("enorme.bin", taille);
+
+  Loader loader;
+  (void)loader.start(Request{file_url(path)});
+
+  // ARRÊT DÉJÀ ARMÉ avant le premier appel -- même motif que
+  // web_page_layout_stops_when_interrupted dans test_web_page.cpp : la
+  // lecture ne doit jamais vider le fichier entier avant qu'un arrêt
+  // demandé n'aboutisse.
+  Interrupt in;
+  in.request_stop();
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(!r->ok);
+  CHECK(!r->error.empty());
+  CHECK(r->body.size() < static_cast<size_t>(taille));
+}
+
+TEST(web_loader_guesses_text_plain_for_an_unknown_extension) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string content = "peu importe le contenu ici";
+  const std::string path = dir.write_file("fichier.xyz", content);
+
+  Loader loader;
+  (void)loader.start(Request{file_url(path)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);
+  CHECK_EQ(r->mime, std::string("text/plain"));
+}
