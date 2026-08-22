@@ -46,12 +46,10 @@ class Interrupt {
   // deux.
   void request_stop() { stopped_ = true; }
 
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (ruling T6-R2) : aucun appelant de
-  // production aujourd'hui -- les boucles longues qui doivent la consulter
-  // (`Page::layout`, tâche 7 ; `Loader::poll`, tâche 9) n'existent pas
-  // encore. CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que l'une de ces boucles
-  // appelle stopped() : une orpheline déclarée qui survit à son appelant
-  // devient un commentaire qui ment, et ce jalon en a déjà réparé deux.
+  // LE DRAPEAU, LU PAR LES BOUCLES LONGUES. Premier appelant de production :
+  // `PlainTextPage::layout` (tâche 7), qui la consulte après chaque ligne
+  // logique repliée -- ce qui a retiré, ici, l'orpheline déclarée que la
+  // tâche 6 y avait posée (ruling T6-R2).
   [[nodiscard]] bool stopped() const { return stopped_; }
 
   // Pour le moteur, entre deux navigations.

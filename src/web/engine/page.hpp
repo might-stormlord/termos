@@ -1,0 +1,143 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "web/engine/interrupt.hpp"
+#include "web/wire/wire.hpp"
+
+namespace sshos::web {
+
+// Une position dans le TEXTE SOURCE, jamais dans la grille.
+struct SourcePos { size_t offset = 0; };
+
+// Le contrat que toute page rendra : celle-ci, puis le document HTML au J4.
+class Page {
+ public:
+  virtual ~Page() = default;
+
+  // Recalcule la mise en page pour cette largeur. Interruptible dès la
+  // première ligne -- voir Interrupt.
+  //
+  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : aucun appelant de
+  // production aujourd'hui, exactement comme paint() et height()
+  // ci-dessous, et même appelant réel attendu -- la tâche 9 bis, où
+  // `RendererCore::run()` enchaîne Loader::poll -> PlainTextPage ->
+  // layout(). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que cette boucle appelle
+  // layout().
+  //
+  // ⚠️ ET `tools/balayage.py` NE SIGNALE PAS celle-ci, contrairement aux
+  // quatre autres de ce fichier -- c'est pourquoi elle a failli rester
+  // sans paragraphe. L'outil indexe par nom NU, sans portée (`decls[name]`
+  // est un dictionnaire à clé unique), et cinq `layout()` d'AUTRES classes
+  // (Panel, Menu, Help, Modal, Band) ont, elles, des appelants de
+  // production : le nom `layout` ressort donc avec src=5 et ne devient
+  // jamais candidat. Le balayage est aveugle à toute méthode sans appelant
+  // dont un HOMONYME est appelé ailleurs dans src/. Signalé au rapport de
+  // la tâche 7 ; l'outil n'a PAS été touché ici.
+  virtual void layout(uint16_t cols, Interrupt& in) = 0;
+
+  // Peint la fenêtre [scroll, scroll + rows) dans la grille. NE RELAYOUTE
+  // JAMAIS : c'est la propriété qui rend le défilement fluide.
+  //
+  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : aucun appelant de
+  // production aujourd'hui -- RendererCore::compose() peint encore une
+  // grille fixe (tâche 3) et ne connaît ni Page ni PlainTextPage. Son
+  // appelant réel est la tâche 9 bis (le moteur charge, met en page et
+  // peint pour de vrai), déjà planifiée dans ce même jalon. CE PARAGRAPHE
+  // DOIT ÊTRE RETIRÉ dès que cette boucle appelle paint().
+  virtual void paint(Grid& out, uint16_t scroll, uint16_t rows) const = 0;
+
+  // Nombre total de rangées après mise en page -- ce dont la barre de
+  // défilement a besoin.
+  //
+  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : même raison que paint()
+  // ci-dessus, même appelant réel attendu (tâche 9 bis, puis la barre de
+  // défilement elle-même). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès qu'un
+  // appelant de production existe.
+  [[nodiscard]] virtual uint32_t height() const = 0;
+
+  // LE TEXTE SOURCE d'une plage, JAMAIS la grille (§12). Sur un îlot pixel
+  // la grille rendrait un mur de ▀, et sur un « é » décomposé elle rendrait
+  // « e » tout court.
+  //
+  // ORPHELINE DÉCLARÉE, ET DÉLIBÉRÉE (tâche 7) : aucun appelant de
+  // production aujourd'hui -- rien ne copie de texte au J1, et le premier
+  // appelant (la sélection) arrive au plus tôt au jalon 4. L'argument
+  // FAIBLE serait « le §17.2 a tranché que le bureau possède la
+  // sélection » : un accesseur de lecture peut toujours s'ajouter plus
+  // tard, donc cela ne justifie rien. L'argument qui tient est
+  // STRUCTUREL : la seule façon d'implémenter cette méthode (et
+  // source_at(), juste en dessous) est que la mise en page CONSERVE la
+  // correspondance entre chaque rangée produite et l'offset source dont
+  // elle vient. Sans elles, un implémentateur ne garderait que les lignes
+  // repliées et jetterait les offsets -- et cette correspondance-là ne se
+  // reconstitue pas après coup depuis une grille de cellules. Ces deux
+  // méthodes ne sont donc pas de l'anticipation : elles sont la
+  // CONTRAINTE qui force la structure de données à être la bonne.
+  //
+  // ET CE QUE LEURS CAS NE PROUVENT PAS : un test qui appelle la méthode
+  // lui-même ne teste JAMAIS son appelant (§9 bis de REPRISE.md, défaut
+  // n° 10). `..._returns_the_source_not_the_grid` et
+  // `..._survives_a_resize` prouvent que la correspondance EXISTE et
+  // qu'elle survit à un redimensionnement -- ils ne prouvent pas que
+  // quelqu'un s'en sert, et rien dans ce jalon ne le prouvera. C'est
+  // assumé, et c'est précisément pourquoi l'exception est déclarée ici,
+  // sur place, plutôt que laissée à la lecture d'un tableau de plan. CE
+  // PARAGRAPHE DOIT ÊTRE RETIRÉ le jour où la sélection les appelle.
+  [[nodiscard]] virtual std::string text_in_range(SourcePos a, SourcePos b) const = 0;
+
+  // La position source de la cellule (x, y) de la fenêtre peinte, ou nullopt.
+  //
+  // ORPHELINE DÉCLARÉE, ET DÉLIBÉRÉE (tâche 7) : même raison que
+  // text_in_range() ci-dessus, même retrait attendu au même moment -- la
+  // sélection appelle les deux ensemble (ancre et point courant).
+  [[nodiscard]] virtual std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
+                                                            uint16_t scroll) const = 0;
+};
+
+// Un document texte brut : replié mot par mot à la largeur du viewport,
+// jamais relayouté par un défilement. Le futur document HTML (J4) partagera
+// l'interface Page mais pas cette classe.
+class PlainTextPage : public Page {
+ public:
+  explicit PlainTextPage(std::string source);
+
+  void layout(uint16_t cols, Interrupt& in) override;
+  void paint(Grid& out, uint16_t scroll, uint16_t rows) const override;
+  [[nodiscard]] uint32_t height() const override;
+  [[nodiscard]] std::string text_in_range(SourcePos a, SourcePos b) const override;
+  [[nodiscard]] std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
+                                                    uint16_t scroll) const override;
+
+  // COMPTE LES layout() RÉELS, PAS LES paint(). C'est le compteur qui rend
+  // observable la propriété qui décide de tout ce fichier : un défilement
+  // (paint() seul, à scroll variable) ne doit JAMAIS le faire bouger.
+  uint32_t layout_count_for_tests() const { return layout_count_; }
+
+ private:
+  // Une rangée déjà repliée, prête à peindre.
+  struct Row {
+    std::string text;                // UTF-8 assaini : aucun octet de
+                                      // contrôle ne le traverse (§ ci-dessous).
+    std::vector<size_t> col_offset;  // colonne -> offset SOURCE ; taille =
+                                      // largeur rendue de la rangée (<= cols_).
+  };
+
+  // Réplie UNE ligne logique (déjà coupée sur \n / \r\n par layout()) en
+  // une ou plusieurs Row, ajoutées à `out`. `line_offset` est l'offset
+  // SOURCE du premier octet de `line`.
+  void wrap_line(std::string_view line, size_t line_offset, uint16_t cols,
+                 std::vector<Row>& out) const;
+
+  std::string source_;
+  uint16_t cols_ = 0;
+  std::vector<Row> rows_;
+  uint32_t layout_count_ = 0;
+};
+
+}  // namespace sshos::web

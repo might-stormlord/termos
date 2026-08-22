@@ -1,0 +1,493 @@
+#include "web/engine/page.hpp"
+
+#include <string>
+#include <vector>
+
+#include "common/utf8.hpp"
+#include "harness.hpp"
+#include "render/width.hpp"
+#include "web/engine/interrupt.hpp"
+#include "web/wire/wire.hpp"
+
+using namespace sshos;
+using namespace sshos::web;
+
+namespace {
+
+// Le texte d'une rangée de la grille, plages développées -- codepoints
+// EXACTS (pas de troncature ASCII) : indispensable pour vérifier un glyphe
+// pleine chasse ou un caractère de remplacement.
+std::string row_text(const Grid& g, uint16_t y) {
+  std::string out;
+  for (const WireRow& row : g.rows_data) {
+    if (row.y != y) continue;
+    for (const WireRun& run : row.runs) {
+      for (uint16_t k = 0; k < run.count; ++k) out += encode_utf8(run.ch);
+    }
+  }
+  return out;
+}
+
+// Les codepoints bruts d'une rangée, comptes développés -- pour inspecter
+// exactement ce qui a atteint la grille, sans repasser par un décodage
+// UTF-8 qui masquerait un octet de contrôle égaré.
+std::vector<char32_t> row_codepoints(const Grid& g, uint16_t y) {
+  std::vector<char32_t> out;
+  for (const WireRow& row : g.rows_data) {
+    if (row.y != y) continue;
+    for (const WireRun& run : row.runs) {
+      for (uint16_t k = 0; k < run.count; ++k) out.push_back(run.ch);
+    }
+  }
+  return out;
+}
+
+// Ôte les espaces de fin -- la rangée peinte est TOUJOURS pleine (padding),
+// et la plupart des cas ici ne s'intéressent qu'au contenu.
+std::string trim_trailing_spaces(std::string s) {
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  return s;
+}
+
+Grid paint_grid(const Page& p, uint16_t scroll, uint16_t rows) {
+  Grid g;
+  p.paint(g, scroll, rows);
+  return g;
+}
+
+}  // namespace
+
+TEST(web_page_wraps_at_the_viewport_width) {
+  PlainTextPage page("the quick brown fox jumps over the lazy dog");
+  Interrupt in;
+
+  page.layout(10, in);
+  CHECK_EQ(page.height(), uint32_t(5));
+  Grid g10 = paint_grid(page, 0, 5);
+  CHECK_EQ(trim_trailing_spaces(row_text(g10, 0)), std::string("the quick"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g10, 1)), std::string("brown fox"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g10, 2)), std::string("jumps over"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g10, 3)), std::string("the lazy"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g10, 4)), std::string("dog"));
+
+  // REPLIÉ AUTREMENT à une autre largeur -- ce n'est pas la même mise en
+  // page qu'on relit, c'en est une nouvelle.
+  page.layout(20, in);
+  CHECK_EQ(page.height(), uint32_t(3));
+  Grid g20 = paint_grid(page, 0, 3);
+  CHECK_EQ(trim_trailing_spaces(row_text(g20, 0)), std::string("the quick brown fox"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g20, 1)), std::string("jumps over the lazy"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g20, 2)), std::string("dog"));
+}
+
+TEST(web_page_breaks_on_a_space_rather_than_mid_word) {
+  // cols=7 : un repli NAÏF caractère par caractère mettrait "abcde f" sur la
+  // première rangée (7 cellules exactement) et casserait "fg" en "f" / "g".
+  // Le repli qui respecte les mots laisse "fg" ENTIER sur la rangée
+  // suivante, et l'espace de coupure disparaît plutôt que de finir la
+  // rangée.
+  PlainTextPage page("abcde fg");
+  Interrupt in;
+  page.layout(7, in);
+  CHECK_EQ(page.height(), uint32_t(2));
+
+  Grid g = paint_grid(page, 0, 2);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("abcde"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 1)), std::string("fg"));
+}
+
+TEST(web_page_breaks_mid_word_when_a_word_is_wider_than_the_viewport) {
+  // Un seul "mot" de 10 caractères, aucune espace : le cas dégénéré. Coupé
+  // en rangées de 4, AUCUN caractère ne doit disparaître.
+  PlainTextPage page("abcdefghij");
+  Interrupt in;
+  page.layout(4, in);
+  CHECK_EQ(page.height(), uint32_t(3));
+
+  Grid g = paint_grid(page, 0, 3);
+  const std::string r0 = trim_trailing_spaces(row_text(g, 0));
+  const std::string r1 = trim_trailing_spaces(row_text(g, 1));
+  const std::string r2 = trim_trailing_spaces(row_text(g, 2));
+  CHECK_EQ(r0, std::string("abcd"));
+  CHECK_EQ(r1, std::string("efgh"));
+  CHECK_EQ(r2, std::string("ij"));
+  CHECK_EQ(r0 + r1 + r2, std::string("abcdefghij"));
+}
+
+TEST(web_page_counts_a_wide_glyph_as_two_columns) {
+  // Deux sinogrammes, chacun compté 2 colonnes par char_width() -- jamais
+  // size() (qui compterait des OCTETS UTF-8, sans rapport avec la largeur
+  // affichée).
+  const std::string kanji = "\xe4\xb8\xad\xe6\x96\x87";  // "中文"
+  PlainTextPage wide(kanji);
+  Interrupt in;
+
+  // 4 colonnes : les deux tiennent sur UNE rangée (2 + 2 == 4).
+  wide.layout(4, in);
+  CHECK_EQ(wide.height(), uint32_t(1));
+  Grid g4 = paint_grid(wide, 0, 1);
+  const auto cps4 = row_codepoints(g4, 0);
+  REQUIRE(cps4.size() >= 2);
+  CHECK_EQ(cps4[0], char32_t(0x4E2D));
+  CHECK_EQ(cps4[1], char32_t(0x6587));
+
+  // 3 colonnes : si la largeur était comptée à 1 par glyphe (comme size()
+  // le suggérerait pour des caractères ASCII), les deux tiendraient encore.
+  // À 2 colonnes chacun, le second déborde et passe à la rangée suivante.
+  wide.layout(3, in);
+  CHECK_EQ(wide.height(), uint32_t(2));
+  Grid g3 = paint_grid(wide, 0, 2);
+  const auto row0 = row_codepoints(g3, 0);
+  const auto row1 = row_codepoints(g3, 1);
+  REQUIRE(!row0.empty());
+  REQUIRE(!row1.empty());
+  CHECK_EQ(row0[0], char32_t(0x4E2D));
+  CHECK_EQ(row1[0], char32_t(0x6587));
+}
+
+TEST(web_page_scrolling_does_not_relayout) {
+  // LA PROPRIÉTÉ QUI DÉCIDE DE TOUT : repeindre à un défilement différent ne
+  // doit JAMAIS relancer layout(). Le compteur est le seul juge -- un texte
+  // assez long pour ne pas tenir dans une seule rangée, pour que le
+  // défilement ait un sens.
+  std::string source;
+  for (int i = 0; i < 200; ++i) source += "rangee " + std::to_string(i) + "\n";
+  PlainTextPage page(source);
+  Interrupt in;
+
+  page.layout(40, in);
+  CHECK_EQ(page.layout_count_for_tests(), uint32_t(1));
+  const uint32_t total = page.height();
+  REQUIRE(total > 100);
+
+  for (int i = 0; i < 100; ++i) {
+    Grid g;
+    page.paint(g, static_cast<uint16_t>(i % (total - 10)), 10);
+  }
+
+  CHECK_EQ(page.layout_count_for_tests(), uint32_t(1));
+}
+
+TEST(web_page_paints_nothing_above_the_scroll_origin) {
+  std::string source;
+  for (int i = 0; i < 10; ++i) source += "ligne" + std::to_string(i) + "\n";
+  PlainTextPage page(source);
+  Interrupt in;
+  page.layout(10, in);
+  CHECK_EQ(page.height(), uint32_t(10));
+
+  Grid g = paint_grid(page, 3, 4);
+  CHECK_EQ(g.rows_data.size(), size_t(4));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("ligne3"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 1)), std::string("ligne4"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 2)), std::string("ligne5"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 3)), std::string("ligne6"));
+
+  // RIEN au-dessus de l'origine du défilement : ni ligne0, ni ligne1, ni
+  // ligne2 ne doivent apparaître nulle part dans la fenêtre peinte.
+  for (uint16_t y = 0; y < 4; ++y) {
+    const std::string t = row_text(g, y);
+    CHECK(t.find("ligne0") == std::string::npos);
+    CHECK(t.find("ligne1") == std::string::npos);
+    CHECK(t.find("ligne2") == std::string::npos);
+  }
+}
+
+TEST(web_page_text_in_range_returns_the_source_not_the_grid) {
+  // "the quick brown fox" à cols=10 replie ENTRE "quick" et "brown" : la
+  // grille perd l'espace de coupure (row0 finit par "quick", row1 commence
+  // par "brown", sans rien entre). §12 : text_in_range lit le SOURCE, donc
+  // "quick brown" doit ressortir AVEC son espace -- jamais avec un retour à
+  // la ligne introduit par le repli, jamais amputé de l'espace non plus.
+  const std::string source = "the quick brown fox";
+  PlainTextPage page(source);
+  Interrupt in;
+  page.layout(10, in);
+  CHECK_EQ(page.height(), uint32_t(2));
+
+  Grid g = paint_grid(page, 0, 2);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("the quick"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 1)), std::string("brown fox"));
+
+  // Concaténer la grille perd l'espace -- exactement ce que text_in_range
+  // ne doit PAS faire.
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)) + trim_trailing_spaces(row_text(g, 1)),
+           std::string("the quickbrown fox"));
+
+  const std::string extrait = page.text_in_range(SourcePos{4}, SourcePos{15});
+  CHECK_EQ(extrait, std::string("quick brown"));
+  CHECK_EQ(source.substr(4, 15 - 4), extrait);
+}
+
+TEST(web_page_source_at_survives_a_resize) {
+  // "hello world" à cols=5 : "hello" puis "world" sur deux rangées. La
+  // position source du 'w' de "world" (rangée 1, colonne 0) doit encore
+  // désigner "world" après un redimensionnement qui fait tenir tout le
+  // texte sur UNE seule rangée -- la sélection posée avant ne doit pas
+  // bouger avec la géométrie.
+  PlainTextPage page("hello world");
+  Interrupt in;
+  page.layout(5, in);
+  CHECK_EQ(page.height(), uint32_t(2));
+
+  const auto pos = page.source_at(0, 1, 0);
+  REQUIRE(pos.has_value());
+  CHECK_EQ(pos->offset, size_t(6));
+
+  page.layout(40, in);
+  CHECK_EQ(page.height(), uint32_t(1));  // tient maintenant sur une seule rangée
+
+  const std::string toujours = page.text_in_range(*pos, SourcePos{pos->offset + 5});
+  CHECK_EQ(toujours, std::string("world"));
+}
+
+TEST(web_page_layout_stops_when_interrupted) {
+  std::string source;
+  for (int i = 0; i < 50; ++i) source += "l" + std::to_string(i) + "\n";
+
+  // SANS arrêt demandé : les 50 lignes sont toutes traitées.
+  {
+    PlainTextPage page(source);
+    Interrupt in;
+    page.layout(20, in);
+    CHECK_EQ(page.height(), uint32_t(50));
+  }
+
+  // ARRÊT DÉJÀ ARMÉ avant le premier appel : layout() doit s'arrêter APRÈS
+  // la première rangée produite, jamais avant (interruptible dès la
+  // première ligne) ni après avoir tout traité (ce serait ignorer
+  // Interrupt). C'est le changement d'une ligne -- l'appel à stopped() --
+  // que ce cas met en évidence : la couture de la tâche 6 a désormais un
+  // appelant réel.
+  {
+    PlainTextPage page(source);
+    Interrupt in;
+    in.request_stop();
+    page.layout(20, in);
+    CHECK_EQ(page.height(), uint32_t(1));
+  }
+}
+
+TEST(web_page_handles_crlf_and_a_missing_final_newline) {
+  // CRLF entre les lignes, ET AUCUN retour à la ligne final -- les deux
+  // formes de fichier réel dans le même texte.
+  PlainTextPage page("line1\r\nline2\r\nline3");
+  Interrupt in;
+  page.layout(20, in);
+  CHECK_EQ(page.height(), uint32_t(3));
+
+  Grid g = paint_grid(page, 0, 3);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("line1"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 1)), std::string("line2"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 2)), std::string("line3"));
+
+  // Aucun \r n'a dû fuiter dans la grille.
+  for (uint16_t y = 0; y < 3; ++y) {
+    for (char32_t cp : row_codepoints(g, y)) CHECK(cp != char32_t('\r'));
+  }
+}
+
+TEST(web_page_replaces_control_characters_it_cannot_render) {
+  // Un ESC (\033) ET un DEL (0x7F), au milieu d'un texte par ailleurs banal.
+  // Ni l'un ni l'autre ne doit jamais atteindre la grille tel quel : sur un
+  // vrai terminal, un \033 relayé déplacerait le curseur.
+  std::string source = "AB";
+  source += '\033';
+  source += "C";
+  source += static_cast<char>(0x7F);
+  source += "D";
+  PlainTextPage page(source);
+  Interrupt in;
+  page.layout(20, in);
+  CHECK_EQ(page.height(), uint32_t(1));
+
+  Grid g = paint_grid(page, 0, 1);
+  const auto cps = row_codepoints(g, 0);
+  REQUIRE(cps.size() >= 6);
+
+  // REMPLACÉS, pas perdus : les six positions restent occupées --
+  // A, B, <ESC substitué>, C, <DEL substitué>, D.
+  CHECK_EQ(cps[0], char32_t('A'));
+  CHECK_EQ(cps[1], char32_t('B'));
+  CHECK_EQ(cps[3], char32_t('C'));
+  CHECK_EQ(cps[5], char32_t('D'));
+
+  for (char32_t cp : cps) {
+    const bool est_controle = cp < 0x20 || (cp >= 0x7F && cp < 0xA0);
+    CHECK(!est_controle);
+  }
+}
+
+// --- Cas ajoutés après la campagne de mutation (tâche 7) : chaque
+// survivante devient ici un cas, sauf M4 (équivalence déclarée sur place
+// dans page.cpp, même argument que le RowBuilder de la tâche 3).
+//
+// ET LES DEUX MUTATIONS CLASSÉES « INVALIDES » ONT ÉTÉ REJOUÉES sous une
+// forme qui compile, parce qu'« invalide » veut dire verdict INCONNU et
+// jamais « couverte » : une mutation que `-Werror` refuse ne dit RIEN de
+// ce que la suite mord. M16_paint_ignores_scroll était bien morte (sept
+// assertions) ; M9_empty_line_row_dropped, elle, SURVIVAIT -- le dernier
+// cas de ce fichier est le sien. ---
+
+TEST(web_page_replaces_the_control_character_at_the_exact_boundary) {
+  // M1_control_lower_bound a survécu : `cp < 0x20` mué en `cp < 0x1F`
+  // laisse passer EXACTEMENT 0x1F (US, Unit Separator) sans le substituer,
+  // puisque 0x1F n'est pas STRICTEMENT inférieur à 0x1F. \033 (0x1B) et DEL
+  // (0x7F), déjà couverts par l'autre cas, ne touchent pas cette frontière
+  // précise -- il fallait la valeur elle-même.
+  std::string source = "A";
+  source += static_cast<char>(0x1F);
+  source += "B";
+  PlainTextPage page(source);
+  Interrupt in;
+  page.layout(20, in);
+
+  Grid g = paint_grid(page, 0, 1);
+  const auto cps = row_codepoints(g, 0);
+  REQUIRE(cps.size() >= 3);
+  CHECK_EQ(cps[0], char32_t('A'));
+  CHECK(cps[1] != char32_t(0x1F));  // remplacé, jamais relayé tel quel
+  CHECK_EQ(cps[2], char32_t('B'));
+}
+
+TEST(web_page_wrap_space_exactly_filling_the_row_still_maps_to_its_source) {
+  // M6_wrap_space_boundary_off_by_one a survécu : `width + 1 > cols` mué en
+  // `width + 1 >= cols` droppe l'espace de coupure UN COLONNE TROP TÔT --
+  // quand il tiendrait pile à la dernière colonne. row_text() ne voit rien
+  // (paint() REMPLIT la rangée courte de la même façon dans les deux cas),
+  // donc c'est source_at() -- qui lit col_offset, une structure posée au
+  // layout et jamais retouchée par le remplissage de paint() -- qui
+  // distingue : « abcde » (5) + l'espace tient PILE à la colonne 5 sur une
+  // rangée de 6.
+  PlainTextPage page("abcde f");
+  Interrupt in;
+  page.layout(6, in);
+  CHECK_EQ(page.height(), uint32_t(2));
+
+  const auto pos = page.source_at(5, 0, 0);
+  REQUIRE(pos.has_value());
+  CHECK_EQ(pos->offset, size_t(5));  // l'espace lui-même, dans "abcde f"
+}
+
+TEST(web_page_text_in_range_clamps_an_out_of_range_position) {
+  // M14_text_in_range_no_clamp a survécu : retirer le clamp de `hi` sur
+  // source_.size() ne casse PAS le cas où seul `hi` déborde (std::string
+  // ::substr borne déjà `count`) -- mais si `lo` (le plus petit des deux
+  // offsets) déborde AUSSI, `substr(lo, ...)` avec `lo > size()` LÈVE
+  // std::out_of_range. text_in_range() n'a AUCUN appelant de production
+  // dans ce jalon (§ ci-dessus, page.hpp) : son seul garde-fou est ce cas.
+  PlainTextPage page("ab");
+
+  // hi seul deborde : deja sans danger via substr(), mais verifie la
+  // valeur rendue.
+  CHECK_EQ(page.text_in_range(SourcePos{0}, SourcePos{1000}), std::string("ab"));
+
+  // lo ET hi debordent : sans le clamp de hi, `lo = std::min(lo, hi)` ne
+  // ramène JAMAIS lo en dessous de source_.size(), et substr(50, ...) lève.
+  CHECK_EQ(page.text_in_range(SourcePos{50}, SourcePos{100}), std::string());
+}
+
+TEST(web_page_paint_pads_a_short_row_to_the_full_width) {
+  // M17_paint_row_not_padded a survécu : retirer la boucle de remplissage
+  // ne casse aucun des onze cas nommés, parce qu'ils trim_trailing_spaces()
+  // tous leurs textes avant de comparer. Ce cas compare la rangée BRUTE,
+  // sans trim : « toujours pleine », comme full_row() dans renderer.cpp.
+  PlainTextPage page("hi");
+  Interrupt in;
+  page.layout(10, in);
+
+  Grid g = paint_grid(page, 0, 1);
+  const std::string brut = row_text(g, 0);
+  CHECK_EQ(brut.size(), size_t(10));
+  CHECK_EQ(brut, std::string("hi") + std::string(8, ' '));
+}
+
+TEST(web_page_paint_truncates_safely_when_a_glyphs_width_grows_after_layout) {
+  // M18_wide_glyph_width_ignored_in_paint a survécu, ET C'EST CELLE QUE LA
+  // BRIEF NOMME EXPLICITEMENT (char_width, jamais size()). Aucun des onze
+  // cas nommés ne peut la tuer : layout() et paint() calculent TOUJOURS
+  // char_width() dans le MÊME état global (`ambiguous_wide()`), donc une
+  // rangée construite par layout() ne déborde jamais quand paint() la
+  // relit -- le garde de paint() (`x + w > cols_`) est alors INATTEIGNABLE
+  // par construction, et le rester serait une fausse équivalence : la
+  // frontière EST franchissable, par le SEUL canal qui la franchit
+  // réellement -- `set_ambiguous_wide()` change la largeur d'UN
+  // caractère ambigu (§4.1 de la spec) SANS relayout, exactement comme un
+  // client qui annoncerait sa largeur ambiguë entre deux mises en page.
+  //
+  // "ab°" (degré, U+00B0, largeur AMBIGUË) tient en 3 colonnes tant que
+  // l'ambiguë reste étroite (1+1+1) ; layout() ne le sait qu'à CE moment.
+  set_ambiguous_wide(false);
+  PlainTextPage page("ab\xC2\xB0");  // 'a' 'b' '°' (U+00B0 en UTF-8)
+  Interrupt in;
+  page.layout(3, in);
+  CHECK_EQ(page.height(), uint32_t(1));
+
+  // Le degré devient LARGE après la mise en page, sans nouveau layout() --
+  // le scénario que le garde de paint() doit absorber.
+  set_ambiguous_wide(true);
+  Grid g = paint_grid(page, 0, 1);
+
+  uint32_t largeur_totale = 0;
+  for (const WireRow& row : g.rows_data) {
+    for (const WireRun& run : row.runs) {
+      largeur_totale += static_cast<uint32_t>(char_width(run.ch)) * run.count;
+    }
+  }
+  set_ambiguous_wide(false);  // état remis à plat pour les cas suivants
+
+  // JAMAIS plus de `cols_` colonnes déclarées, quoi qu'il arrive au
+  // caractère ambigu -- une rangée qui en promettrait plus mentirait au
+  // reste du pipeline (le décodeur du fil rejette déjà une rangée dont la
+  // largeur dépasse `cols`, web/wire/wire.cpp).
+  CHECK(largeur_totale <= 3);
+}
+
+TEST(web_page_layout_never_inserts_a_blank_row_for_a_glyph_wider_than_the_viewport) {
+  // TROUVÉ EN CONSTRUISANT LE CAS CI-DESSUS (pas une survivante nommée par
+  // la brief ni par la campagne, mais un défaut réel découvert au passage,
+  // voir le commentaire sur `width > 0` dans wrap_line(), page.cpp) : un
+  // SEUL glyphe pleine chasse dans un viewport d'UNE SEULE colonne ne peut
+  // être scindé par personne -- rien ne le précède sur sa rangée. Avant
+  // correction, le point de coupure caractère-par-caractère flush()ait
+  // quand même une rangée `current` déjà vide, insérant une rangée FANTÔME
+  // avant le glyphe lui-même.
+  PlainTextPage page("\xe4\xb8\xad");  // "中", largeur 2
+  Interrupt in;
+  page.layout(1, in);
+  CHECK_EQ(page.height(), uint32_t(1));  // PAS 2 : aucune rangée fantôme
+}
+
+TEST(web_page_keeps_a_blank_line_as_its_own_row) {
+  // M9_empty_line_row_dropped avait été classée INVALIDE par la campagne
+  // (elle ne compilait pas sous -Werror). Rejouée sous une forme qui
+  // compile -- `out.size() == rows_before` mué en `out.size() < rows_before`,
+  // jamais vrai, donc `rows_before` reste utilisée -- elle SURVIVAIT à la
+  // suite entière : le verdict « invalide » masquait un vrai trou.
+  //
+  // Et le trou est de tous les jours : aucun des seize autres cas n'a de
+  // ligne LOGIQUEMENT VIDE, alors que c'est ainsi que tout fichier texte
+  // sépare ses paragraphes. Escamoter la rangée vide ne perd pas seulement
+  // un blanc : TOUTES les rangées suivantes remontent d'un cran, et la
+  // correspondance rangée -> offset source -- la propriété même qui
+  // justifie source_at() et text_in_range() (voir page.hpp) -- se met à
+  // désigner le mauvais texte.
+  PlainTextPage page("a\n\nb\n");
+  Interrupt in;
+  page.layout(10, in);
+  CHECK_EQ(page.height(), uint32_t(3));  // « a », la ligne VIDE, « b »
+
+  Grid g = paint_grid(page, 0, 3);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("a"));
+  CHECK_EQ(row_text(g, 1), std::string(10, ' '));  // vide, mais PLEINE
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 2)), std::string("b"));
+
+  // LA CONSÉQUENCE QUI COÛTE, et c'est elle qui mord : le « b » est à
+  // l'offset 3 de la source, et c'est la rangée 2 qui doit le dire. Sans
+  // la rangée vide il remonte en rangée 1, et source_at(0, 2, 0) ne rend
+  // plus rien du tout.
+  const auto pos = page.source_at(0, 2, 0);
+  REQUIRE(pos.has_value());
+  CHECK_EQ(pos->offset, size_t(3));
+  CHECK_EQ(page.text_in_range(*pos, SourcePos{pos->offset + 1}), std::string("b"));
+}
