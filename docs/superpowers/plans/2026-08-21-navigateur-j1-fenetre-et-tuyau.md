@@ -4256,6 +4256,27 @@ mutuellement leurs enfants.
 socketpair arrivent dans un ordre que rien ne fixe. **Le traitement doit être idempotent**,
 et c'est le genre de chose qu'on croit avoir écrit jusqu'à ce qu'un test le dise.
 
+> 🔴 **CE QUE CETTE TACHE A APPRIS, ET QUI VAUT POUR TOUT LE CHANTIER.**
+> `RLIMIT_FSIZE = 0`, posé par le bac à sable de la tâche 2, tuait le moteur par `SIGXFSZ`
+> à sa **toute première écriture de journal**. La justification de la tâche 2 — « il n'écrit
+> rien » — était vraie **à la tâche 2**, et fausse dès que celle-ci lui donne un journal.
+>
+> **Aucun test unitaire ne pouvait le voir** : le lanceur injecté ne lance jamais de vrai
+> processus, donc toute la suite bouchonne exactement la frontière où le défaut vit. Seule
+> la sonde bout-en-bout l'a attrapé.
+>
+> ⚠️ **Un test qui bouchonne une frontière ne peut rien voir de ce qui se passe À TRAVERS
+> elle.** C'est la même famille que le défaut signature du §9 bis, prise par l'autre bout —
+> et c'est l'argument le plus fort de ce jalon en faveur des sondes.
+>
+> Conséquence permanente : `kMaxFileSize` (`spawn.cpp`) doit rester **au-dessus** de
+> `kJournalMaxBytes` (`daemon/journal.hpp`). Les deux sont couplées par un **commentaire**,
+> pas par le code — `apps/browser` ne doit pas apprendre à connaître `daemon/`. Or ce projet
+> écrit noir sur blanc, dans `proto.hpp`, que *« deux copies entretenues à la main auraient
+> pu diverger sans qu'aucun avertissement du compilateur ne le signale »*. **Un cas de test
+> épingle donc la relation** : `tests/` n'est pas scanné par `couches.py` et peut inclure les
+> deux en-têtes sans rien violer.
+
 **Files:**
 - Create: `src/apps/browser/band.hpp`, `src/apps/browser/band.cpp`
 - Modify: `src/apps/browser/browser.hpp`, `src/apps/browser/browser.cpp`
@@ -4340,7 +4361,6 @@ TEST(browser_band_hit_misses_everywhere_no_button_was_drawn) {
   CHECK_EQ(b.hit(0, 5), -1);      // sur le message
   CHECK_EQ(b.hit(20, 4), -1);     // au-dessus de la bande
   CHECK_EQ(b.hit(20, 6), -1);     // en dessous
-  CHECK_EQ(b.hit(39, 5) >= -1, true);
 }
 
 TEST(browser_band_without_layout_is_inert) {
