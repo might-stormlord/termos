@@ -290,6 +290,30 @@ std::string RendererCore::run() {
                        // PgUp/PgDn DÉFILENT, ET NE RELAYOUTENT JAMAIS
                        // (critère 4 du §14.5) : scroll_by() ne touche
                        // qu'à st.scroll.
+                       //
+                       // GARDE-FOU DE PORTABILITÉ DU FIL (ruling T9bis-R3) :
+                       // `m.key` traverse `web::KeyIn::key` (un `uint16_t` NU,
+                       // voir wire.hpp) depuis `WebApp::on_key()`
+                       // (apps/browser/browser.cpp), qui sérialise
+                       // `static_cast<uint16_t>(k.key)` -- la valeur NUMÉRIQUE
+                       // de `Key`, pas le type. Épinglée en VALEUR ABSOLUE,
+                       // jamais en relation (`PgDn == PgUp + 1` ne verrait pas
+                       // une insertion AILLEURS dans l'énumération, qui décale
+                       // les deux valeurs de concert sans changer leur écart) :
+                       // si l'un de ces deux `static_assert` échoue à la
+                       // compilation, une valeur a été insérée ou réordonnée
+                       // dans `Key` (voir son commentaire dans
+                       // input/events.hpp) et ce défilement répond désormais
+                       // à la mauvaise touche -- silencieusement si on ne
+                       // s'en assure pas ici.
+                       static_assert(static_cast<uint16_t>(Key::PgUp) == 14,
+                                     "Key::PgUp a change de valeur numerique : "
+                                     "le defilement PgUp du moteur web "
+                                     "repondrait a la mauvaise touche");
+                       static_assert(static_cast<uint16_t>(Key::PgDn) == 15,
+                                     "Key::PgDn a change de valeur numerique : "
+                                     "le defilement PgDn du moteur web "
+                                     "repondrait a la mauvaise touche");
                        if (m.key == static_cast<uint16_t>(Key::PgDn)) {
                          (void)scroll_by(st, static_cast<int32_t>(st.rows));
                        } else if (m.key == static_cast<uint16_t>(Key::PgUp)) {
@@ -305,6 +329,22 @@ std::string RendererCore::run() {
                        TabState& st = tabs_[m.tab];
                        st.in_seq = m.in_seq;
                        bool bouge = false;
+                       // MÊME GARDE-FOU QUE POUR Key::PgUp/PgDn CI-DESSUS
+                       // (ruling T9bis-R3), même raison : `m.action` traverse
+                       // `web::MouseIn::action` (un `uint8_t` NU) depuis
+                       // `WebApp::on_mouse()`, qui sérialise
+                       // `static_cast<uint8_t>(m.action)` -- la valeur
+                       // NUMÉRIQUE de `MouseAction`, pas le type. Épinglée en
+                       // VALEUR ABSOLUE pour la même raison qu'un `PgDn ==
+                       // PgUp + 1` ne suffirait pas pour Key.
+                       static_assert(static_cast<uint8_t>(MouseAction::WheelUp) == 3,
+                                     "MouseAction::WheelUp a change de valeur "
+                                     "numerique : le defilement molette du "
+                                     "moteur web repondrait au mauvais geste");
+                       static_assert(static_cast<uint8_t>(MouseAction::WheelDown) == 4,
+                                     "MouseAction::WheelDown a change de valeur "
+                                     "numerique : le defilement molette du "
+                                     "moteur web repondrait au mauvais geste");
                        if (m.action == static_cast<uint8_t>(MouseAction::WheelDown)) {
                          bouge = scroll_by(st, kWheelScrollRows);
                        } else if (m.action == static_cast<uint8_t>(MouseAction::WheelUp)) {

@@ -10,9 +10,22 @@ namespace sshos {
 // circuités avant d'atteindre le répartiteur de touches). Unknown veut dire
 // « une touche est arrivée, ce parseur ne sait pas laquelle » (octet final
 // CSI ou code tilde absent des tables key_from_*). Les deux se confondaient
-// avant ce correctif ; Key et input/events.hpp ne sont référencés que par
-// src/input/* (aucune trace dans common/proto.*), donc insérer Unknown ici
-// ne déplace la valeur numérique d'aucun type qui traverse le réseau.
+// avant ce correctif.
+//
+// ⚠️ CE QUI SUIT N'EST PLUS VRAI DEPUIS LA TÂCHE 9 BIS DU NAVIGATEUR, ET LE
+// COMMENTAIRE MENTAIT AVANT D'ÊTRE CORRIGÉ ICI : `Key` -- ET `MouseAction`
+// ci-dessous -- ne sont plus confinés à `src/input/*`. `apps/browser/browser.cpp`
+// (`WebApp::on_key()`/`on_mouse()`) sérialise `k.key`/`m.action` en
+// `web::KeyIn::key` (`uint16_t`) et `web::MouseIn::action` (`uint8_t`) sur le
+// second protocole (`web/wire/wire.hpp`), et `web/renderer/renderer.cpp` les
+// compare à des valeurs LITTÉRALES de ces deux énumérations
+// (`Key::PgUp`/`PgDn`, `MouseAction::WheelUp`/`WheelDown`, voir les
+// `static_assert` à côté de ces comparaisons) pour piloter le défilement du
+// moteur web. INSÉRER OU RÉORDONNER UNE VALEUR DE L'UNE OU L'AUTRE DE CES
+// DEUX ÉNUMÉRATIONS EST DONC UN CHANGEMENT CASSANT pour ce lien-là, même si
+// `common/proto.*` (le protocole client<->démon, sur le réseau) n'en sait
+// toujours rien -- ce sont deux liens différents, et celui du moteur web est
+// local à la machine (`fork()`+`execve()` du même binaire), pas distant.
 enum class Key : uint16_t {
   None, Unknown, Char, Enter, Tab, BackTab, Backspace, Escape,
   Up, Down, Left, Right, Home, End, PgUp, PgDn, Insert, Delete,
@@ -31,7 +44,13 @@ struct KeyEvent {
   uint8_t mods = 0;
 };
 
-enum class MouseAction { Press, Release, Motion, WheelUp, WheelDown };
+// TYPE SOUS-JACENT EXPLICITE, COMME `Key` CI-DESSUS ET POUR LA MÊME RAISON
+// DEPUIS LA TÂCHE 9 BIS : ses valeurs numériques traversent elles aussi
+// `web::MouseIn::action` (voir le commentaire de `Key` plus haut) -- un type
+// implicite (`int` par défaut) n'aurait rien changé au comportement, mais un
+// type EXPLICITE documente que la taille et la représentation sont désormais
+// un contrat, pas un détail d'implémentation laissé au compilateur.
+enum class MouseAction : uint8_t { Press, Release, Motion, WheelUp, WheelDown };
 
 struct MouseEvent {
   MouseAction action = MouseAction::Press;

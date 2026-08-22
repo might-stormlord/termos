@@ -166,6 +166,18 @@ class RendererCore {
   ToEngineDecoder dec_;
   std::map<TabId, TabState> tabs_;
   std::deque<ToEngine> inbox_;
+
+  // ⚠️ PARTAGÉ PAR TOUS LES ONGLETS, PAS UN PAR ONGLET -- SIMPLIFICATION
+  // DÉLIBÉRÉE DU J1, À REVISITER AU J7 (onglets multiples, kMaxRenderers =
+  // 8). `apply_response()` route chaque `Response` vers le bon `TabState`
+  // par `RequestId` (voir son commentaire dans renderer.cpp), donc UN
+  // `Loader` unique reste correct pour le CONTENU -- mais une requête
+  // lancée par l'onglet A et une lancée par l'onglet B partagent la même
+  // file FIFO, donc le même ORDRE de service : l'onglet B attend que
+  // l'onglet A soit servi, même si rien ne les lie. Inoffensif tant que
+  // `WebApp` n'ouvre qu'un seul onglet (`kTab = 0` codé en dur dans
+  // apps/browser/browser.cpp) ; un piège pour qui câble le multi-onglets
+  // sans y repenser.
   Loader loader_;
 
   // L'INTERRUPT PAR DÉFAUT : sans source, elle ne s'arrête jamais (voir
@@ -174,6 +186,17 @@ class RendererCore {
   // une Interrupt valide à passer à `layout()`/`Loader::poll()`, y compris
   // dans les dizaines de tests qui ne testent pas `Stop`.
   Interrupt default_interrupt_;
+
+  // ⚠️ PARTAGÉE PAR TOUS LES ONGLETS ELLE AUSSI, MÊME SIMPLIFICATION DU J1
+  // QUE `loader_` CI-DESSUS, EN PLUS SÉRIEUX : la branche `Stop` de
+  // `run()` (`[&](const Stop&) { interrupt_->request_stop(); }`) NE
+  // REGARDE JAMAIS `m.tab` -- un `Stop` sur N'IMPORTE QUEL onglet arrête
+  // la mise en page ou le chargement EN COURS de TOUS les onglets, pas
+  // seulement du sien. De même, `interrupt_->reset()` dans la branche
+  // `Navigate` remet à zéro le drapeau PARTAGÉ, quel que soit l'onglet qui
+  // navigue. Sans conséquence tant qu'un seul onglet existe réellement
+  // (`kTab = 0`) ; à corriger avant le J7 en donnant à chaque `TabState`
+  // sa PROPRE `Interrupt`.
   Interrupt* interrupt_ = &default_interrupt_;
 };
 

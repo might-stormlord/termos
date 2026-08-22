@@ -1364,6 +1364,16 @@ TEST(web_renderer_pump_drains_a_message_larger_than_one_read_in_a_single_poll) {
   const std::string b =
       core.feed(request_bytes({ToEngine{Navigate{0, "data:text/plain," + moyen}}}));
 
+  // LA PRÉMISSE QUI FAIT TENIR CE CAS, VÉRIFIÉE, PAS SUPPOSÉE : si cette
+  // mise en page avait consulté la Source une DEUXIÈME fois, un pump()
+  // muté (une seule lecture, jamais de boucle) aurait pu assembler le
+  // message de ~9 Ko en DEUX lectures partielles séparées -- une par
+  // consultation -- et l'assertion plus bas passerait alors MÊME SOUS LE
+  // MUTANT, sans plus rien prouver. Sans cette ligne, un futur changement
+  // de la longueur du document ou de la cadence de poll() de wrap_line()
+  // transformerait ce cas en faux négatif silencieux.
+  CHECK_EQ(consultations, 1);
+
   const auto msgs_b = decode_back(b);
   const Grid* g = first_grid(msgs_b);
   REQUIRE(g != nullptr);
