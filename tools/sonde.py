@@ -156,6 +156,29 @@ def jiffies(pid):
         return -1
 
 
+def reveils(pid):
+    """Les reveils VOLONTAIRES du processus (voluntary_ctxt_switches).
+
+    PLUS DISCRIMINANT QUE jiffies() POUR UN DEFAUT DE REVEIL PERIODIQUE, et
+    c'est la lecon du C1 de la tranche 3 : un demon qui compose trente fois
+    par seconde pour rien coute peu de CPU (29 jiffies contre 18 pour un
+    bureau nu -- un seuil absolu de 50 laisse passer), mais il se REVEILLE
+    trente fois par seconde contre une. Le rapport est de 30x, pas de 1,6x.
+
+    ⚠️ SE LIT TOUJOURS CONTRE UNE REFERENCE MESUREE SUR LE MEME BUREAU,
+    jamais contre un seuil absolu : c'est exactement ce que
+    verif_moteur_meurt.py ne faisait pas.
+    """
+    try:
+        with open("/proc/%d/status" % pid) as fh:
+            for ligne in fh:
+                if ligne.startswith("voluntary_ctxt_switches:"):
+                    return int(ligne.split()[1])
+    except (OSError, IndexError, TypeError, ValueError):
+        return -1
+    return -1
+
+
 def close(pid, fd):
     try:
         os.kill(pid, signal.SIGKILL)

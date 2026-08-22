@@ -66,6 +66,12 @@ void WebApp::start_engine() {
   // rebours de son prédécesseur et pourrait se voir accuser d'être bloqué
   // avant même d'avoir eu la chance de répondre à quoi que ce soit.
   last_progress_ = now_fn_();
+  // ET CE MOTEUR-CI N'A ENCORE RIEN FAIT CRÉDITER : un moteur neuf repart
+  // de `seq = 1` (compose() fait `++st.seq`), et un acked_seq_ hérité du
+  // précédent pourrait coïncider avec la toute première grille du neuf --
+  // qui ne serait alors jamais créditée, et le navigateur se figerait après
+  // une trame. Même raison que served_ et last_progress_ juste au-dessus.
+  acked_seq_ = 0;
   engine_ = launcher_();
   if (!engine_.ok()) {
     error_ = engine_.error.empty() ? "le moteur n'a pas demarre" : engine_.error;
@@ -748,6 +754,8 @@ void WebApp::on_refresh() {
   // réentrant), pas contre quoi que ce soit d'observable aujourd'hui.
   const uint32_t seq = ack_due_;
   ack_due_ = 0;
+  // CETTE SÉQUENCE EST DÉSORMAIS CRÉDITÉE : render() ne la ré-armera plus.
+  acked_seq_ = seq;
   send(web::ToEngine{web::Credit{kTab, seq}});
 }
 
@@ -842,7 +850,13 @@ void WebApp::render(View v) {
       // ici marquerait à tort CE moteur comme ayant servi, pour toujours,
       // dès qu'un seul moteur -- n'importe lequel, même un lointain
       // prédécesseur -- a un jour peint quelque chose.
-      ack_due_ = grid_.seq;
+      // ⚠️ SEULEMENT SI CETTE SÉQUENCE-LÀ N'A PAS DÉJÀ ÉTÉ CRÉDITÉE
+      // (revue finale, C1 de la tranche 3). Ré-armer inconditionnellement
+      // faisait tourner le démon ENTIER à 30 Hz pour toujours, y compris
+      // après la mort du moteur : have_grid_ ne redevient jamais faux, donc
+      // render() re-peint la dernière grille connue à chaque trame, et
+      // chacune redemandait son crédit. Voir acked_seq_ (browser.hpp).
+      if (grid_.seq != acked_seq_) ack_due_ = grid_.seq;
     }
   }
 

@@ -354,6 +354,105 @@ TEST(browser_credits_only_after_the_frame_has_been_composed) {
   CHECK_EQ(app.refresh_ms(), -1);               // et plus rien à faire
 }
 
+TEST(browser_never_credits_the_same_grid_twice_and_asks_for_no_further_wakeup) {
+  // LE DÉFAUT (revue finale du jalon 1, C1 de la tranche 3) : render()
+  // reposait `ack_due_ = grid_.seq` INCONDITIONNELLEMENT, et `have_grid_`
+  // ne redevient JAMAIS faux (§7, pas d'écran blanc). La boucle se
+  // refermait à l'intérieur du démon -- armer, réveil, render, ré-armer --
+  // et le bureau ENTIER tournait à 30 Hz pour toujours, y compris APRÈS un
+  // `kill -9` du moteur. C'est l'état exact que le critère 6 du §14.5 est
+  // censé interdire.
+  //
+  // AUCUN CAS DE LA SUITE N'APPELAIT render() DEUX FOIS SUR LA MÊME
+  // GRILLE : c'est tout ce qu'il fallait pour le voir.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g = grid_saying(40, 8, 0, "salut");
+  g.seq = 5;
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  REQUIRE_EQ(app.refresh_ms(), 1);
+  app.on_refresh();
+  REQUIRE_EQ(count_of<web::Credit>(m.received()), 1);
+  REQUIRE_EQ(app.refresh_ms(), -1);
+
+  // LA MÊME GRILLE, RECOMPOSÉE : le démon repeint sa trame trente fois par
+  // seconde tant que quoi que ce soit d'autre bouge à l'écran.
+  for (int i = 0; i < 5; ++i) {
+    app.render(s.root());
+    CHECK_EQ(app.refresh_ms(), -1);
+  }
+  app.on_refresh();
+  CHECK_EQ(count_of<web::Credit>(m.received()), 0);
+
+  // UNE GRILLE NEUVE, ELLE, REDEMANDE BIEN SON CRÉDIT -- sans quoi ce
+  // correctif figerait le navigateur après une trame.
+  web::Grid g2 = grid_saying(40, 8, 0, "encore");
+  g2.seq = 6;
+  m.send(web::FromEngine{g2});
+  (void)app.on_io(1, EPOLLIN);
+  app.render(s.root());
+  CHECK_EQ(app.refresh_ms(), 1);
+  app.on_refresh();
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 6u);
+  }
+}
+
+TEST(browser_credits_the_first_grid_of_a_restarted_engine_even_at_the_same_seq) {
+  // LE PIÈGE DU CORRECTIF CI-DESSUS, et il est réel : un moteur neuf repart
+  // de `seq = 1`. Si acked_seq_ survivait au redémarrage, la toute première
+  // grille du moteur neuf pourrait porter un numéro DÉJÀ crédité -- elle ne
+  // serait jamais acquittée, et le navigateur se figerait après une trame,
+  // définitivement. start_engine() remet donc acked_seq_ à zéro, à côté de
+  // served_ et last_progress_, pour exactement la même raison.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g = grid_saying(40, 8, 0, "premier moteur");
+  g.seq = 1;
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+  Surface s(40, 10);
+  app.render(s.root());
+  app.on_refresh();
+  REQUIRE_EQ(count_of<web::Credit>(m.received()), 1);
+
+  // LE MOTEUR MEURT, PUIS REDÉMARRE -- par le SEUL chemin qui existe : le
+  // clic sur [Recharger] de la bande d'erreur.
+  m.nous.reset();
+  REQUIRE(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+  app.render(s.root());
+  const Rect r = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(r.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  (void)m.received();
+
+  // LE MOTEUR NEUF ÉMET SA PREMIÈRE GRILLE : elle porte AUSSI le numéro 1.
+  web::Grid g2 = grid_saying(40, 8, 0, "second moteur");
+  g2.seq = 1;
+  m.send(web::FromEngine{g2});
+  (void)app.on_io(2, EPOLLIN);
+  app.render(s.root());
+  CHECK_EQ(app.refresh_ms(), 1);
+  app.on_refresh();
+  CHECK_EQ(count_of<web::Credit>(m.received()), 1);
+}
+
 TEST(browser_does_not_credit_a_frame_it_never_painted) {
   // Une grille reçue mais jamais peinte -- fenêtre minimisée, fenêtre
   // recouverte -- ne rend AUCUN crédit. C'est ce qui empêche le moteur de

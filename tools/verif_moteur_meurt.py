@@ -88,13 +88,35 @@ def main():
     client_pid, fd = sonde.spawn()
     try:
         sonde.suivre(fd, 1.0)
-        sonde.ouvrir(fd, "navig")
-        lignes = sonde.suivre(fd, 1.5)
-        sonde.montre(lignes, "apres ouverture du navigateur")
 
         d = sonde.daemon_pid()
         if not check("le demon de la sonde existe", d is not None):
             return 1
+
+        # ---- LA REFERENCE, MESUREE SUR CE BUREAU-CI, AVANT LE NAVIGATEUR ----
+        # ⚠️ C'EST LE CORRECTIF DE CETTE SONDE (revue finale du jalon 1,
+        # F-R2). L'etape 7 ne jugeait que sur un SEUIL ABSOLU (« 0 <= delta
+        # < 50 jiffies »), jamais contre une reference : elle a declare le
+        # critere 6 PASS alors que le demon composait le bureau ENTIER
+        # trente fois par seconde apres la mort du moteur -- 29 jiffies,
+        # sous le seuil, mais 1,6x un bureau nu. Une sonde qui ne peut pas
+        # voir le defaut qu'elle couvre est pire qu'aucune sonde.
+        #
+        # Les REVEILS discriminent la ou les jiffies ne discriminent pas :
+        # 1/s pour un bureau nu contre 30/s pour le defaut, un rapport de
+        # 30x contre 1,6x.
+        print("\n== 0. Reference : ce bureau AU REPOS, sans navigateur")
+        ref_j0, ref_r0 = sonde.jiffies(d), sonde.reveils(d)
+        time.sleep(2.5)
+        ref_jiffies = sonde.jiffies(d) - ref_j0
+        ref_reveils = sonde.reveils(d) - ref_r0
+        print("   bureau nu : %d jiffies, %d reveils / 2.5 s" % (ref_jiffies, ref_reveils))
+        check("la reference est mesurable (le demon vit et ne ment pas)",
+              ref_jiffies >= 0 and ref_reveils >= 0)
+
+        sonde.ouvrir(fd, "navig")
+        lignes = sonde.suivre(fd, 1.5)
+        sonde.montre(lignes, "apres ouverture du navigateur")
 
         print("\n== 1. Le moteur existe (ps --ppid %d)" % d)
         moteur = moteur_de(d)
@@ -123,7 +145,6 @@ def main():
 
         print("\n== 5. Le bureau repond encore (le clic sur [Recharger] marche)")
         x, y = sonde.trouve(lignes_bande, "Recharger")
-        avant_j = sonde.jiffies(d)
         clic_ok = x >= 0 and y >= 0
         check("le bouton [Recharger] est localise a l'ecran", clic_ok)
         if clic_ok:
@@ -149,14 +170,31 @@ def main():
              "stat=%s" % etat_process(moteur))
 
         print("\n== 7. Le demon ne tourne pas a vide")
-        time.sleep(2.0)
-        apres_j = sonde.jiffies(d)
-        delta = apres_j - avant_j
-        # Le meme ordre de grandeur que la sonde de fumee de sonde.py (quelques
-        # jiffies sur 2 s) : un moteur mort ne doit pas faire tourner le demon
-        # a vide (le defaut mesure au jalon 1 etait de 201 jiffies / 2 s).
-        check("jiffies raisonnables sur ~2.5 s de repos (delta=%d)" % delta,
-             0 <= delta < 50)
+        # ⚠️ MESURE AVEC UN MOTEUR NEUF ET VIVANT (l'etape 5 vient de le
+        # relancer), et c'est la forme la plus severe du critere 6 : le
+        # defaut du C1 faisait tourner le bureau ENTIER a 30 Hz DANS LES
+        # DEUX ETATS -- moteur mort comme moteur vivant -- tant qu'une
+        # fenetre navigateur restait peinte.
+        # LE REPOS SE MESURE SUR LA MEME DUREE QUE LA REFERENCE, et il se
+        # JUGE contre elle -- jamais contre un seuil absolu (voir l'etape 0).
+        repos_j0, repos_r0 = sonde.jiffies(d), sonde.reveils(d)
+        time.sleep(2.5)
+        delta = sonde.jiffies(d) - repos_j0
+        delta_r = sonde.reveils(d) - repos_r0
+        print("   navigateur ouvert, au repos : %d jiffies, %d reveils / 2.5 s"
+              % (delta, delta_r))
+        print("   reference (bureau nu)   : %d jiffies, %d reveils / 2.5 s"
+              % (ref_jiffies, ref_reveils))
+        # LA MARGE EST LARGE ET LA MESURE RESTE DISCRIMINANTE : le defaut
+        # multipliait les reveils par ~30, pas par 3. Le +8 absorbe le bruit
+        # d'un bureau qui rafraichit deja son fond d'ecran une fois par
+        # seconde et le clic de l'etape 5 qui vient de relancer un moteur.
+        check("reveils du meme ordre que le bureau nu (%d contre %d)"
+              % (delta_r, ref_reveils),
+              0 <= delta_r <= ref_reveils * 3 + 8)
+        check("jiffies du meme ordre que le bureau nu (%d contre %d)"
+              % (delta, ref_jiffies),
+              0 <= delta <= ref_jiffies * 3 + 10)
 
     finally:
         sonde.close(client_pid, fd)

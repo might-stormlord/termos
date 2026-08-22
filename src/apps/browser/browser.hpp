@@ -324,6 +324,37 @@ class WebApp : public App {
   // à un réveil par milliseconde, pour toujours (Session::refresh_delay_ms()
   // prend le MINIMUM sur toutes les fenêtres).
   uint32_t ack_due_ = 0;
+
+  // LA DERNIÈRE SÉQUENCE RÉELLEMENT CRÉDITÉE, ou 0 si aucune ne l'est
+  // encore. C'EST LE CORRECTIF DU RÉVEIL PÉRIODIQUE (revue finale du jalon
+  // 1, C1 de la tranche 3) : render() reposait `ack_due_ = grid_.seq`
+  // INCONDITIONNELLEMENT, à chaque composition, et `have_grid_` ne redevient
+  // JAMAIS faux (§7, pas d'écran blanc). La boucle se refermait entièrement
+  // à l'intérieur du démon -- armer -> réveil -> render -> ré-armer --, pour
+  // toujours :
+  //
+  //   render()   -> ack_due_ = 7
+  //   refresh_ms()-> 1 ms (Session::refresh_delay_ms prend le MINIMUM)
+  //   on_refresh()-> envoie Credit{0,7}, ack_due_ = 0
+  //   render()   -> ack_due_ = 7 ... et on recommence
+  //
+  // Mesuré : 30 réveils/s pour le démon ET pour le moteur, contre 1/s pour
+  // un bureau nu, sans qu'aucun geste ne parte -- ET ÇA PERSISTAIT APRÈS UN
+  // `kill -9` DU MOTEUR, c'est-à-dire exactement l'état que le critère 6 du
+  // §14.5 mesure. La fenêtre minimisée retombait, elle, à 1/s : la seule
+  // différence était que Session::render() saute les fenêtres minimisées,
+  // donc que WebApp::render() ne ré-armait plus.
+  //
+  // La sémantique du §6.4 est intacte : le crédit part toujours APRÈS que
+  // le démon a composé une trame contenant la grille. Ce qui disparaît,
+  // c'est le crédit de la DEUXIÈME composition de la MÊME grille.
+  //
+  // ⚠️ REMIS À ZÉRO PAR start_engine(), comme served_ et last_progress_ :
+  // un moteur neuf repart de `seq = 1`, et une valeur héritée du moteur
+  // précédent pourrait coïncider avec elle -- la toute première grille du
+  // moteur neuf ne serait alors jamais créditée, et le navigateur se
+  // figerait après une trame.
+  uint32_t acked_seq_ = 0;
 };
 
 }  // namespace sshos
