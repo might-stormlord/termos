@@ -9,6 +9,7 @@
 #include <chrono>
 #include <utility>
 
+#include "common/drain.hpp"
 #include "common/overloaded.hpp"
 #include "render/width.hpp"
 #include "web/url/url.hpp"
@@ -546,16 +547,16 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
 
   if ((events & EPOLLIN) != 0) {
     char buf[64 * 1024];
-    for (;;) {
-      const ssize_t n = ::read(engine_.sock.get(), buf, sizeof buf);
-      if (n > 0) {
-        dec_.feed(std::string_view(buf, static_cast<size_t>(n)));
-        continue;
-      }
-      if (n == 0) { events |= EPOLLHUP; break; }
-      if (errno == EINTR) continue;
-      break;   // EAGAIN : plus rien à lire pour ce tour
-    }
+    // LA BOUCLE VIT DANS common/drain.hpp, ET C'EST LE CORRECTIF (revue
+    // finale, C1) : écrite ici à la main, elle ne consultait jamais
+    // `dec_.failed()`, donc un moteur félon qui écrit sans fin ne rendait
+    // jamais EAGAIN et le démon ne revenait JAMAIS à son epoll. Voir
+    // l'en-tête pour la mesure. `DrainOutcome::Error` n'est toujours pas
+    // déclaré ici -- même comportement qu'avant, la mort du pair sur un
+    // socketpair AF_UNIX arrive par EPOLLHUP, signalé quel que soit le
+    // masque.
+    const DrainOutcome fin = drain_into(engine_.sock.get(), dec_, buf, sizeof buf);
+    if (fin == DrainOutcome::Closed) events |= EPOLLHUP;
 
     while (const auto msg = dec_.next()) {
       std::visit(overloaded{

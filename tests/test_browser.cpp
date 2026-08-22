@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <sys/epoll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -27,7 +28,13 @@ struct FakeHost : Host {
   void set_title(std::string t) override { title = std::move(t); }
   void request_close() override { ++close_requests; }
   void invalidate() override { ++invalidations; }
-  uint64_t watch(int, uint32_t) override { return next_token++; }
+  // LE DESCRIPTEUR SURVEILLÉ, retenu pour les cas qui doivent lui
+  // substituer autre chose (dup2) une fois l'attache faite.
+  int watched_fd = -1;
+  uint64_t watch(int fd, uint32_t) override {
+    watched_fd = fd;
+    return next_token++;
+  }
   void unwatch(uint64_t t) override { unwatched.push_back(t); }
   void watch_child(pid_t p) override { children.push_back(p); }
 };
@@ -779,6 +786,52 @@ TEST(browser_shows_a_band_naming_the_dead_engine) {
   const std::string bande = s.text_row(8);   // v.h() - 2 : la rangée de la bande
   CHECK(bande.find("le moteur s'est arrete") != std::string::npos);
   CHECK(bande.find("Recharger") != std::string::npos);
+}
+
+TEST(browser_stops_reading_a_felon_engine_instead_of_draining_it_forever) {
+  // LE DÉFAUT (revue finale du jalon 1, C1) : la boucle de lecture d'on_io()
+  // ne consultait jamais dec_.failed(). Un moteur compromis par la page
+  // qu'il vient de digérer (§6.1 de la spec, point 3) qui écrit SANS FIN ne
+  // rend jamais EAGAIN : le démon ne revenait plus JAMAIS à son epoll --
+  // plus un terminal servi, plus une touche traitée, 100 % d'un cœur, et
+  // 4,0 Gio jetés en 3 s APRÈS que le décodeur ait su.
+  //
+  // « QUI NE REND JAMAIS EAGAIN » EST UN memfd, PAS UN SOCKETPAIR, et c'est
+  // la seule forme DÉTERMINISTE de ce pair : sur un socket, un lecteur non
+  // bloquant plus rapide que son écrivain finit toujours par voir EAGAIN,
+  // et le tampon d'un socketpair plafonne de toute façon très en dessous
+  // des ~9 Mio (web::kMaxBufferBytes) qu'il faut pour faire basculer le
+  // décodeur. Le moteur est d'abord un vrai socketpair -- attach() doit
+  // pouvoir écrire -- puis dup2() lui substitue le memfd SOUS LE MÊME
+  // NUMÉRO. La position du memfd dit alors combien la boucle a réellement
+  // consommé : c'est ÇA qui discrimine.
+  constexpr size_t kTaille = 16u * 1024u * 1024u;
+  Fd mem(::memfd_create("faux_moteur_felon", MFD_CLOEXEC));
+  REQUIRE(mem.get() >= 0);
+  REQUIRE_EQ(::ftruncate(mem.get(), static_cast<off_t>(kTaille)), 0);
+
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();              // la file d'envoi est vide, plus rien à écrire
+  REQUIRE(host.watched_fd >= 0);
+  REQUIRE_EQ(::dup2(mem.get(), host.watched_fd), host.watched_fd);
+
+  CHECK(app.on_io(1, EPOLLIN) == IoStatus::Closed);
+
+  const off_t lus = ::lseek(mem.get(), 0, SEEK_CUR);
+  CHECK(lus > 0);
+  // Le décodeur bascule dès que son tampon dépasse web::kMaxBufferBytes : la
+  // boucle rend la main LÀ, au bloc près, et ne vide pas les 16 Mio.
+  CHECK(static_cast<size_t>(lus) <
+        web::kMaxBufferBytes + static_cast<size_t>(64 * 1024));
+  CHECK(static_cast<size_t>(lus) < kTaille);
+
+  Surface s(60, 10);
+  app.render(s.root());
+  CHECK(s.text_row(8).find("le moteur a envoye n'importe quoi") != std::string::npos);
 }
 
 TEST(browser_death_is_idempotent_whichever_signal_arrives_first) {

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "common/drain.hpp"
 #include "common/frameclock.hpp"
 #include "common/oom.hpp"
 #include "common/net.hpp"
@@ -251,21 +252,21 @@ int run_daemon(std::string_view socket_name, const std::string& journal_path) {
   // échoué autrement qu'un EAGAIN/EWOULDBLOCK attendu en non-bloquant.
   // Factorisé : `client` et `pending` partagent exactement cette logique de
   // lecture, seul le traitement des messages décodés diffère selon le rôle.
+  // LA BOUCLE ELLE-MÊME VIT DANS common/drain.hpp, ET C'EST LE CORRECTIF
+  // (revue finale, I1) : écrite ici à la main, elle ne consultait jamais
+  // `c.dec.failed()`. Un client qui annonce `len = 0xFFFFFFFF` puis écrit
+  // sans fin ne rend jamais EAGAIN, `Decoder::feed()` court-circuite en
+  // silence dès l'échec, et le démon ne revient JAMAIS à son epoll. Le
+  // `drop_client("message de protocole invalide")` plus bas est correct --
+  // il n'était simplement plus atteignable.
+  //
+  // `Failed` ne compte PAS comme une fermeture ici, et c'est délibéré : le
+  // test de `dec.failed()` que l'appelant fait juste après le drainage
+  // nomme la raison (« message de protocole invalide ») là où `closed`
+  // fermerait sans rien dire.
   const auto drain_socket = [&](Client& c) {
-    bool closed = false;
-    for (;;) {
-      const ssize_t got = ::read(c.fd.get(), scratch.data(), scratch.size());
-      if (got > 0) {
-        c.dec.feed(std::string_view(scratch.data(), static_cast<size_t>(got)));
-        continue;
-      }
-      if (got == 0) closed = true;
-      if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-      if (got < 0 && errno == EINTR) continue;
-      if (got < 0) closed = true;
-      break;
-    }
-    return closed;
+    const DrainOutcome fin = drain_into(c.fd.get(), c.dec, scratch.data(), scratch.size());
+    return fin == DrainOutcome::Closed || fin == DrainOutcome::Error;
   };
 
   while (running) {
