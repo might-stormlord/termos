@@ -3,10 +3,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "app/app.hpp"
 #include "apps/browser/band.hpp"
 #include "apps/browser/spawn.hpp"
+#include "apps/browser/urlbar.hpp"
 #include "common/outqueue.hpp"
 #include "web/wire/wire.hpp"
 
@@ -45,6 +47,7 @@ class WebApp : public App {
   void on_child_exit(int status) override;
   void on_refresh() override;
   int refresh_ms() const override;
+  bool wants_cursor(Pos& out) const override;
 
   Size min_size() const override { return {24, 6}; }
 
@@ -53,6 +56,27 @@ class WebApp : public App {
   // recalculer a la main (voir band.hpp : layout() calcule une fois, tout
   // le reste relit).
   const ErrorBand& band_for_tests() const { return band_; }
+
+  // MEME MOTIF, POUR LA BARRE D'URL (tache 10) : geometrie memorisee par le
+  // DERNIER draw_chrome(), relue par les tests sans avoir a la recalculer.
+  const UrlBar& urlbar_for_tests() const { return urlbar_; }
+
+  // VRAI ENTRE L'ENVOI D'UN Navigate ET LA PREMIERE Grid QUI SUIT (voir
+  // on_io(), le lambda Grid) -- c'est ce qui decide si le bouton [x] de la
+  // barre d'URL est peint (§ gestes de la tache 10 : "seulement pendant un
+  // chargement").
+  bool loading_for_tests() const { return loading_; }
+
+  // LE MENU CONTEXTUEL (bouton droit dans le viewport, tache 10) -- meme
+  // motif de test que Files::menu_open_for_tests()/menu_rect_for_tests()
+  // (src/apps/files/files.hpp).
+  bool menu_open_for_tests() const { return menu_open_; }
+  const Rect& menu_rect_for_tests() const { return menu_rect_; }
+
+  // LA ZONE DE CONTENU COURANTE, pour qu'un test puisse viser un clic
+  // dedans sans redupliquer le calcul de content_rect() (voir son
+  // commentaire : une seule fonction doit connaitre cette geometrie).
+  Rect content_rect_for_tests() const { return content_rect(size_); }
 
  private:
   void start_engine();
@@ -65,6 +89,40 @@ class WebApp : public App {
   // appelée depuis un chemin de mort (protocole félon, EPOLLHUP/ERR, fin de
   // l'enfant) -- §7 est explicite : « pas de relance automatique ».
   void reload_engine();
+
+  // RECHARGE LA PAGE COURANTE SANS RELANCER LE MOTEUR (bouton [Recharger]
+  // de la barre d'URL, ou F5) : contrairement a reload_engine() ci-dessus,
+  // le moteur est toujours vivant ici -- on lui redemande juste la MEME
+  // URL. send() garde deja la porte fermee si error_ n'est pas vide, donc
+  // ce chemin ne fait rien si le moteur vient de mourir entre le dernier
+  // render() et ce clic.
+  void reload_page();
+
+  // UNE NOUVELLE ADRESSE, TAPEE PAR L'UTILISATEUR (barre d'URL, tache 10).
+  // serialize() NORMALISE CE QUE LA BARRE AFFICHE ENSUITE -- voir le
+  // rapport de la tache 10 et le paragraphe orpheline-declaree retire de
+  // web/url/url.hpp -- mais le moteur refait sa PROPRE analyse avec la
+  // vraie URL de base de l'onglet (web/renderer/renderer.cpp) et c'est SON
+  // resultat qui fait foi pour la navigation elle-meme : ceci n'est qu'un
+  // affichage, jamais un filtre. Une saisie que cette classe ne sait pas
+  // analyser (pas de base ici) part quand meme au moteur tel quel, qui sait
+  // deja nommer une URL invalide ("URL invalide : ...") plutot que de
+  // rester muette.
+  void navigate_to(std::string typed);
+
+  // LE MENU CONTEXTUEL (bouton droit dans le viewport) -- meme motif que
+  // Files::open_menu()/draw_menu()/run_menu() (src/apps/files/files.cpp),
+  // simplifie : pas de recherche, une poignee d'entrees fixes.
+  struct ContextMenuItem {
+    enum class Cmd { Back, Forward, Reload, Stop, EditAddress };
+    Cmd cmd;
+    std::string label;
+    std::string keys;
+  };
+  std::vector<ContextMenuItem> context_menu_items() const;
+  void open_context_menu(int x, int y);
+  void draw_context_menu(View v) const;
+  void run_context_menu(ContextMenuItem::Cmd cmd);
 
   // RETIRE LA SURVEILLANCE DU SOCKET DU MOTEUR, et rend le jeton NEUTRE
   // (0) : appelée par les TROIS chemins de mort du moteur (protocole
@@ -139,6 +197,26 @@ class WebApp : public App {
   // du dernier appel.
   ErrorBand band_;
   EngineRestartBudget restarts_;
+
+  // LA BARRE D'URL (tache 10) -- meme discipline. ascii_only reste a son
+  // defaut (false, glyphes Unicode) : ni Host ni HostImpl n'exposent
+  // aujourd'hui le profil de sortie reel du client a une App (voir le
+  // commentaire d'UrlBar::UrlBar() dans urlbar.hpp, et le rapport de la
+  // tache 10, section deviations) -- files.cpp fait deja le meme choix par
+  // defaut pour ses propres boites (Border::Unicode code en dur).
+  UrlBar urlbar_;
+
+  // VRAI ENTRE L'ENVOI D'UN Navigate ET LA PREMIERE Grid RECUE ENSUITE :
+  // voir le lambda Grid dans on_io(), qui le repose a faux des qu'une
+  // grille arrive. C'est ce qui decide si la barre d'URL peint [Recharger]
+  // ou [x] (Stop) -- jamais peints ensemble, jamais un bouton qui ne fait
+  // rien.
+  bool loading_ = false;
+
+  // LE MENU CONTEXTUEL DU CHROME (bouton droit dans le viewport).
+  bool menu_open_ = false;
+  Rect menu_rect_{};
+  std::vector<ContextMenuItem> menu_items_;
 
   // CE MOTEUR-CI (celui qui tourne EN CE MOMENT) A-T-IL SERVI : au moins
   // une grille REÇUE DE LUI depuis qu'il a démarré. Remis à faux par

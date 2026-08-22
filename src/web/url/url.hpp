@@ -29,31 +29,17 @@ struct Url {
   // [[nodiscard]] : une sérialisation ignorée n'a aucune raison d'être
   // calculée.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 8) : aucun appelant de
-  // production aujourd'hui -- ses appelants sont des tests, uniquement
-  // (idem pour parse_url ci-dessous, mais pas pour le même appelant réel :
-  // voir la correction ci-dessous) ; balayage.py les signale tous deux
-  // comme candidats, le nombre exact se lit à la demande via
-  // `python3 tools/balayage.py`, jamais recopié ici -- un compte dans un
-  // commentaire pourrit au premier cas de test ajouté, et celui-ci a
-  // pourri en un commit. L'APPELANT RÉEL ATTENDU EST LA TÂCHE 10 DU JALON
-  // (apps/browser/urlbar), qui normalisera ce qu'affiche la barre
-  // d'adresse via serialize(). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que ce
-  // chemin d'appel existe.
-  //
-  // RULING T9-R1 (tâche 9, web/loader) : ce paragraphe désignait
-  // auparavant « la tâche suivante du jalon (§14.2 : web/url -> web/loader),
-  // où Loader::start(Request) analysera l'URL demandée » comme appelant
-  // réel -- à la fois pour serialize() ET pour parse_url() ci-dessous.
-  // C'était faux pour les deux, et faux de deux façons différentes :
-  // `Loader::start(Request)` REÇOIT une Url DÉJÀ analysée (voir
-  // web/loader/loader.hpp, struct Request) -- il n'appelle jamais
-  // parse_url() lui-même, l'analyse d'une chaîne appartient à l'appelant
-  // DE Loader, pas à Loader -- et il ne sérialise rien du tout. Les deux
-  // fonctions restent des orphelines déclarées à l'issue de la tâche 9,
-  // mais avec des appelants réels DIFFÉRENTS l'un de l'autre : le sien
-  // pour serialize() est ci-dessus ; voir parse_url() plus bas pour le
-  // sien.
+  // APPELANT DE PRODUCTION (tâche 10) : `WebApp::navigate_to()`
+  // (apps/browser/browser.cpp), qui normalise ce qu'affiche la barre
+  // d'adresse -- l'ancien paragraphe orpheline-déclarée de cette méthode
+  // (tâche 8, corrigé une première fois en RULING T9-R1) est retiré ici,
+  // son motif ayant cessé d'être vrai : ce chemin d'appel existe
+  // désormais. ⚠️ CE N'EST QU'UN AFFICHAGE, PAS UN FILTRE :
+  // `navigate_to()` envoie quand même la chaîne TELLE QUE TAPÉE au moteur
+  // (`web::Navigate`), qui refait sa PROPRE analyse avec la vraie URL de
+  // base de l'onglet (voir parse_url() ci-dessous) -- une saisie que cette
+  // sérialisation locale ne sait pas produire (pas de base disponible côté
+  // App) ne doit pas empêcher le moteur de tenter la sienne.
   [[nodiscard]] std::string serialize() const;
 };
 
@@ -65,8 +51,11 @@ struct Url {
 // tapée par l'utilisateur -- avec la précédente URL réussie de l'onglet
 // comme base -- avant de transmettre le résultat à
 // `Loader::start(Request{url})`, qui reçoit déjà une Url analysée (ruling
-// T9-R1, voir le paragraphe orpheline-déclarée de Url::serialize()
-// ci-dessus).
+// T9-R1). SECOND APPELANT DE PRODUCTION (tâche 10) :
+// `WebApp::navigate_to()` (apps/browser/browser.cpp) l'appelle aussi, mais
+// SANS base (une App ne garde qu'une chaîne, pas une Url analysée) et
+// seulement pour normaliser l'affichage -- voir le commentaire de
+// Url::serialize() ci-dessus.
 [[nodiscard]] std::optional<Url> parse_url(std::string_view input,
                                             const Url* base = nullptr);
 

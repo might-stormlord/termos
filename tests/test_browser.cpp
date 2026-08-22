@@ -1100,3 +1100,321 @@ TEST(browser_unwatch_is_idempotent_when_child_exit_arrives_before_hangup) {
   app.render(s.root());
   CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
 }
+
+// -------------------------------------------------- la barre d'URL (tache 10)
+
+TEST(browser_ctrl_l_opens_the_address_edit_without_reaching_the_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+
+  CHECK(app.urlbar_for_tests().editing());
+  CHECK_EQ(count_of<web::KeyIn>(m.received()), 0);
+}
+
+TEST(browser_typing_and_enter_in_the_address_bar_navigates_to_what_was_typed) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  for (char32_t c : std::u32string(U"file:///a")) {
+    app.on_key(KeyEvent{Key::Char, c, 0});
+  }
+  app.on_key(KeyEvent{Key::Enter, 0, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::KeyIn>(vus), 0);   // rien de tout cela n'a fui vers le moteur
+  REQUIRE_EQ(count_of<web::Navigate>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* n = std::get_if<web::Navigate>(&msg)) {
+      CHECK_EQ(n->url, std::string("file:///a"));
+    }
+  }
+}
+
+TEST(browser_escape_cancels_the_address_edit_without_navigating) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  app.on_key(KeyEvent{Key::Char, U'x', 0});
+  app.on_key(KeyEvent{Key::Escape, 0, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  CHECK_EQ(count_of<web::Navigate>(m.received()), 0);
+}
+
+TEST(browser_f5_reloads_the_current_page_without_restarting_the_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::F5, 0, 0});
+
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Open>(vus), 0);   // un vrai rechargement, pas un redemarrage
+  REQUIRE_EQ(count_of<web::Navigate>(vus), 1);
+  CHECK(app.loading_for_tests());
+}
+
+TEST(browser_escape_stops_the_engine_only_while_loading) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE(app.loading_for_tests());   // attach() vient d'envoyer un Navigate
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Escape, 0, 0});
+  CHECK_EQ(count_of<web::Stop>(m.received()), 1);
+
+  // UNE FOIS LA GRILLE ARRIVEE, loading_ retombe : Echap redevient une
+  // touche ordinaire, transmise a la page comme n'importe quelle autre.
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  REQUIRE(!app.loading_for_tests());
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Escape, 0, 0});
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Stop>(vus), 0);
+  CHECK_EQ(count_of<web::KeyIn>(vus), 1);
+}
+
+TEST(browser_loading_becomes_false_once_a_grid_arrives) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  CHECK(app.loading_for_tests());
+
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  CHECK(!app.loading_for_tests());
+}
+
+TEST(browser_alt_left_and_alt_right_are_recognised_but_do_nothing_at_j1) {
+  // L'historique arrive au J7 (brief de la tache 10) : le geste est AVALE
+  // (jamais transmis a la page comme une simple fleche), mais ne fait
+  // encore rien.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Left, 0, mod::Alt});
+  app.on_key(KeyEvent{Key::Right, 0, mod::Alt});
+
+  CHECK(m.received().empty());
+}
+
+TEST(browser_clicking_the_urlbar_stop_button_sends_stop_while_loading) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE(app.loading_for_tests());
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect slot = app.urlbar_for_tests().reload_stop_rect_for_tests();
+  REQUIRE(slot.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, slot.x, slot.y, 0});
+  CHECK_EQ(count_of<web::Stop>(m.received()), 1);
+}
+
+TEST(browser_clicking_the_urlbar_reload_button_reloads_the_page) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  // UNE GRILLE D'ABORD : loading_ doit retomber pour que l'emplacement
+  // affiche [Recharger] plutot que [x] (Stop) -- voir UrlBar::hit().
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  REQUIRE(!app.loading_for_tests());
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect slot = app.urlbar_for_tests().reload_stop_rect_for_tests();
+  REQUIRE(slot.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, slot.x, slot.y, 0});
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Open>(vus), 0);
+  CHECK_EQ(count_of<web::Navigate>(vus), 1);
+  CHECK(app.loading_for_tests());
+}
+
+TEST(browser_clicking_back_or_forward_sends_nothing_to_the_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect back = app.urlbar_for_tests().back_rect_for_tests();
+  const Rect forward = app.urlbar_for_tests().forward_rect_for_tests();
+  REQUIRE(back.w > 0);
+  REQUIRE(forward.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, back.x, back.y, 0});
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, forward.x, forward.y, 0});
+  CHECK(m.received().empty());
+}
+
+TEST(browser_clicking_the_urlbar_text_opens_the_edit) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect text = app.urlbar_for_tests().text_rect_for_tests();
+  REQUIRE(text.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, text.x, text.y, 0});
+  CHECK(app.urlbar_for_tests().editing());
+}
+
+// -------------------------------------------------- le menu contextuel (tache 10)
+
+TEST(browser_right_click_in_the_content_area_opens_the_context_menu) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE(!app.menu_open_for_tests());
+  (void)m.received();
+
+  const Rect c = app.content_rect_for_tests();
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+
+  CHECK(app.menu_open_for_tests());
+  Surface s(40, 10);
+  app.render(s.root());
+  std::string ecran;
+  for (int y = 0; y < 10; ++y) ecran += s.text_row(y) + "\n";
+  CHECK(ecran.find("Reculer") != std::string::npos);
+  CHECK(ecran.find("Avancer") != std::string::npos);
+  CHECK(ecran.find("Recharger") != std::string::npos);
+  CHECK(ecran.find("Modifier l'adresse") != std::string::npos);
+  // LES RACCOURCIS SONT AFFICHES EN FACE : c'est le motif maison
+  // (« souris d'abord »).
+  CHECK(ecran.find("Alt+gauche") != std::string::npos);
+  CHECK(ecran.find("Ctrl+L") != std::string::npos);
+}
+
+TEST(browser_context_menu_offers_to_stop_only_while_loading) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE(app.loading_for_tests());
+  const Rect c = app.content_rect_for_tests();
+  (void)m.received();
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+  Surface s1(40, 10);
+  app.render(s1.root());
+  std::string avec_chargement;
+  for (int y = 0; y < 10; ++y) avec_chargement += s1.text_row(y) + "\n";
+  CHECK(avec_chargement.find("Arreter") != std::string::npos);
+
+  // ferme le menu, recoit une grille (loading_ retombe), rouvre le menu.
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, 0, 9, 0});
+  REQUIRE(!app.menu_open_for_tests());
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  REQUIRE(!app.loading_for_tests());
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+  Surface s2(40, 10);
+  app.render(s2.root());
+  std::string sans_chargement;
+  for (int y = 0; y < 10; ++y) sans_chargement += s2.text_row(y) + "\n";
+  CHECK(sans_chargement.find("Arreter") == std::string::npos);
+}
+
+TEST(browser_choosing_reload_from_the_context_menu_reloads_the_page) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  REQUIRE(!app.loading_for_tests());
+  const Rect c = app.content_rect_for_tests();
+  (void)m.received();
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+  REQUIRE(app.menu_open_for_tests());
+
+  Surface s(40, 10);
+  app.render(s.root());
+  int y = -1;
+  for (int i = 0; i < 10; ++i) {
+    if (s.text_row(i).find("Recharger") != std::string::npos) y = i;
+  }
+  REQUIRE(y >= 0);
+  const int x = static_cast<int>(s.text_row(y).find("Recharger"));
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, x, y, 0});
+
+  CHECK(!app.menu_open_for_tests());
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Open>(vus), 0);
+  REQUIRE_EQ(count_of<web::Navigate>(vus), 1);
+  CHECK(app.loading_for_tests());
+}
+
+TEST(browser_a_click_outside_an_open_menu_closes_it_without_acting) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  const Rect c = app.content_rect_for_tests();
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+  REQUIRE(app.menu_open_for_tests());
+  (void)m.received();
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, 0, 9, 0});
+
+  CHECK(!app.menu_open_for_tests());
+  CHECK(m.received().empty());
+}

@@ -4,11 +4,13 @@
 #include <sys/epoll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <utility>
 
 #include "common/overloaded.hpp"
 #include "render/width.hpp"
+#include "web/url/url.hpp"
 
 namespace sshos {
 namespace {
@@ -65,6 +67,7 @@ void WebApp::attach(Host& host) {
   if (error_.empty()) {
     send(web::ToEngine{web::Open{kTab}});
     send(web::ToEngine{web::Navigate{kTab, url_}});
+    loading_ = true;
   }
   // AUCUN Viewport ICI, et c'est vérifié dans le code du démon, pas supposé :
   // Session::render() appelle on_resize() juste avant le premier render() de
@@ -128,6 +131,7 @@ void WebApp::reload_engine() {
 
   send(web::ToEngine{web::Open{kTab}});
   send(web::ToEngine{web::Navigate{kTab, url_}});
+  loading_ = true;
   // CONTRAIREMENT À attach() : ici aucun on_resize() ne suit automatiquement
   // (la fenêtre ne change pas de taille, elle relance juste son moteur), donc
   // c'est reload_engine() qui doit annoncer le VRAI viewport actuel -- sans
@@ -135,6 +139,33 @@ void WebApp::reload_engine() {
   const Rect c = content_rect(size_);
   send(web::ToEngine{
       web::Viewport{kTab, static_cast<uint16_t>(c.w), static_cast<uint16_t>(c.h)}});
+}
+
+void WebApp::reload_page() {
+  // CONTRAIREMENT A reload_engine() CI-DESSUS : le moteur est toujours
+  // vivant ici, on lui redemande juste la MEME URL. send() garde deja la
+  // porte fermee si error_ n'est pas vide entre-temps.
+  send(web::ToEngine{web::Navigate{kTab, url_}});
+  loading_ = true;
+}
+
+void WebApp::navigate_to(std::string typed) {
+  // serialize() NORMALISE CE QUE LA BARRE AFFICHE ENSUITE (tache 10, voir
+  // le paragraphe orpheline-declaree retire de web/url/url.hpp) : sans
+  // base ici (WebApp ne garde qu'une chaine, pas une web::Url analysee), ce
+  // n'est qu'un affichage au mieux -- le moteur refait sa PROPRE analyse
+  // avec la vraie URL de base de l'onglet (web/renderer/renderer.cpp) et
+  // c'est SON resultat qui fait foi pour la navigation. Une saisie que
+  // cette analyse locale refuse part donc quand meme, TELLE QUELLE, au
+  // moteur, qui sait deja nommer une URL invalide plutot que de rester
+  // muette ici.
+  if (const std::optional<web::Url> parsed = web::parse_url(typed)) {
+    url_ = parsed->serialize();
+  } else {
+    url_ = typed;
+  }
+  send(web::ToEngine{web::Navigate{kTab, typed}});
+  loading_ = true;
 }
 
 void WebApp::send(const web::ToEngine& m) {
@@ -208,16 +239,67 @@ void WebApp::on_resize(Size s) {
 }
 
 void WebApp::on_key(const KeyEvent& k) {
+  // TOUT LE CLAVIER VA A LA SAISIE EN COURS, s'il y en a une : une frappe
+  // qui fuirait vers la page pendant qu'on tape une adresse deplacerait
+  // son curseur a l'aveugle -- meme raison que Terminal::rename_key()/
+  // path_key() n'avalent jamais rien d'autre pendant leur propre mode.
+  if (urlbar_.editing()) {
+    urlbar_.on_key(k);
+    if (std::optional<std::string> submitted = urlbar_.take_submitted()) {
+      navigate_to(std::move(*submitted));
+    }
+    if (host_ != nullptr) host_->invalidate();
+    return;
+  }
+
+  // CTRL+L : ouvre la saisie EN PLACE, le MEME geste que le clic sur le
+  // texte de la barre (§ gestes de la tache 10) -- le raccourci est le
+  // double, le clic est la route principale.
+  if (k.key == Key::Char && k.ch == U'l' && (k.mods & mod::Ctrl) != 0) {
+    urlbar_.begin_edit(url_);
+    if (host_ != nullptr) host_->invalidate();
+    return;
+  }
+  if (k.key == Key::F5) {
+    reload_page();
+    return;
+  }
+  // ECHAP N'ARRETE QUE PENDANT UN CHARGEMENT (§ gestes) : sinon, il part
+  // vers la page comme n'importe quelle autre touche -- une page peut
+  // avoir sa propre idee de ce que veut dire Echap.
+  if (k.key == Key::Escape && loading_) {
+    send(web::ToEngine{web::Stop{kTab}});
+    return;
+  }
+  if ((k.mods & mod::Alt) != 0 && (k.key == Key::Left || k.key == Key::Right)) {
+    // RECULER/AVANCER : l'historique arrive au J7 (brief de la tache 10).
+    // Le geste est reconnu -- et donc AVALE, pas transmis a la page comme
+    // une simple fleche -- mais ne fait encore rien.
+    return;
+  }
+
   ++in_seq_;
   send(web::ToEngine{web::KeyIn{kTab, in_seq_, static_cast<uint16_t>(k.key),
                                 k.ch, k.mods}});
 }
 
 void WebApp::on_mouse(const MouseEvent& m) {
-  // LA BANDE ATTEND UN CLIC (§7) : AUCUNE relance automatique. C'est la
-  // SEULE partie du chrome que cette tâche instrumente -- la barre d'URL et
-  // les onglets attendent la tâche 10 -- et un clic ici ne doit RIEN
-  // envoyer au moteur : il n'y en a plus, ou plus pour longtemps.
+  // LE MENU CONTEXTUEL PASSE DEVANT TOUT, meme motif que
+  // Files::on_mouse() (src/apps/files/files.cpp) : ouvert, il prend le
+  // clic ou se referme -- un clic a cote le referme SANS RIEN FAIRE, la
+  // sortie qu'on cherche en premier quand on l'a ouvert par erreur.
+  if (menu_open_) {
+    if (m.action != MouseAction::Press) return;
+    const int row = m.y - menu_rect_.y - 1;
+    if (m.x > menu_rect_.x && m.x < menu_rect_.x + menu_rect_.w - 1 && row >= 0 &&
+        static_cast<size_t>(row) < menu_items_.size() && row < menu_rect_.h - 2) {
+      run_context_menu(menu_items_[static_cast<size_t>(row)].cmd);
+    }
+    menu_open_ = false;
+    return;
+  }
+
+  // LA BANDE ATTEND UN CLIC (§7) : AUCUNE relance automatique.
   //
   // `== 0`, PAS `>= 0` : ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de
   // la tâche 5, M13_mouse_click_ignores_index_check) -- remplacer `== 0`
@@ -236,12 +318,122 @@ void WebApp::on_mouse(const MouseEvent& m) {
     return;
   }
 
+  // LA BARRE D'URL (rangée 0) -- SOURIS D'ABORD (tâche 10) : un clic ICI
+  // n'atteint jamais le moteur, même s'il tombe hors de tout bouton
+  // reconnu (Hit::None), pour la même raison que le chrome ne laisse
+  // jamais fuir un geste vers la page (§6.5).
+  if (m.action == MouseAction::Press) {
+    switch (urlbar_.hit(m.x, m.y)) {
+      case UrlBar::Hit::Text:
+        urlbar_.begin_edit(url_);
+        if (host_ != nullptr) host_->invalidate();
+        return;
+      case UrlBar::Hit::Back:
+      case UrlBar::Hit::Forward:
+        // L'historique arrive au J7 : le clic est reconnu, il ne fait
+        // simplement encore rien (meme raison que Alt+gauche/droite dans
+        // on_key()).
+        return;
+      case UrlBar::Hit::Reload:
+        reload_page();
+        return;
+      case UrlBar::Hit::Stop:
+        send(web::ToEngine{web::Stop{kTab}});
+        return;
+      case UrlBar::Hit::None:
+        break;
+    }
+  }
+
   const Rect c = content_rect(size_);
-  if (!c.contains(m.x, m.y)) return;   // le chrome sera servi à la tâche 10
+  if (!c.contains(m.x, m.y)) return;
+
+  // LE BOUTON DROIT DANS LE VIEWPORT OUVRE LE MENU CONTEXTUEL (souris
+  // d'abord, § gestes de la tache 10) : `button == 2`, meme convention que
+  // Files::on_mouse()/Session (files.cpp, session.cpp).
+  if (m.action == MouseAction::Press && m.button == 2) {
+    open_context_menu(m.x, m.y);
+    return;
+  }
+
   ++in_seq_;
   send(web::ToEngine{web::MouseIn{kTab, in_seq_, static_cast<uint8_t>(m.action),
                                   m.button, static_cast<uint16_t>(m.x),
                                   static_cast<uint16_t>(m.y - c.y), m.mods}});
+}
+
+std::vector<WebApp::ContextMenuItem> WebApp::context_menu_items() const {
+  // L'ORDRE EST CELUI DU TABLEAU DE GESTES DU BRIEF. « Arreter » n'APPARAIT
+  // QUE PENDANT UN CHARGEMENT -- meme motif que Files::menu_items() pour
+  // « Arreter le travail » (files.cpp) : une entree visible en permanence
+  // mais sans effet les trois quarts du temps use la confiance qu'on met
+  // dans les autres.
+  std::vector<ContextMenuItem> items;
+  items.push_back({ContextMenuItem::Cmd::Back, "Reculer", "Alt+gauche"});
+  items.push_back({ContextMenuItem::Cmd::Forward, "Avancer", "Alt+droite"});
+  items.push_back({ContextMenuItem::Cmd::Reload, "Recharger", "F5"});
+  if (loading_) items.push_back({ContextMenuItem::Cmd::Stop, "Arreter", "Echap"});
+  items.push_back({ContextMenuItem::Cmd::EditAddress, "Modifier l'adresse", "Ctrl+L"});
+  return items;
+}
+
+void WebApp::open_context_menu(int x, int y) {
+  menu_items_ = context_menu_items();
+  int widest = 0;
+  for (const ContextMenuItem& it : menu_items_) {
+    widest = std::max(widest, text_cells(it.label) + 2 + text_cells(it.keys));
+  }
+  const int w = std::min(std::max(1, size_.w), widest + 4);
+  const int h = std::min(std::max(1, size_.h), static_cast<int>(menu_items_.size()) + 2);
+  // IL TIENT DANS LA FENETRE, meme raison que Files::open_menu() : ouvert
+  // pres d'un bord, il deborderait et la View le couperait.
+  const int px = std::min(std::max(0, x), std::max(0, size_.w - w));
+  const int py = std::min(std::max(0, y), std::max(0, size_.h - h));
+  menu_rect_ = Rect{px, py, w, h};
+  menu_open_ = true;
+}
+
+void WebApp::draw_context_menu(View v) const {
+  if (!menu_open_) return;
+  const Style st{Color::def(), Color::def(), attr::Reverse};
+  v.fill(menu_rect_, st);
+  // Border::Unicode CODE EN DUR, comme Files::draw_menu() (files.cpp) :
+  // aucune App de ce projet ne recoit aujourd'hui le profil de sortie du
+  // client reel (voir le commentaire d'UrlBar::UrlBar(), urlbar.hpp) --
+  // limitation preexistante, pas quelque chose que cette tache invente.
+  v.box(menu_rect_, Border::Unicode, st);
+
+  const int x = menu_rect_.x + 1;
+  const int room = menu_rect_.w - 2;
+  for (size_t i = 0; i < menu_items_.size(); ++i) {
+    const int y = menu_rect_.y + 1 + static_cast<int>(i);
+    if (y >= menu_rect_.y + menu_rect_.h - 1) break;
+    const ContextMenuItem& it = menu_items_[i];
+    v.text(x, y, it.label, st);
+    // LE RACCOURCI CALE A DROITE : « raccourcis affiches en face », la
+    // clause du brief qui donne son nom au motif maison.
+    Style keys = st;
+    keys.attrs |= attr::Dim;
+    const int kw = text_cells(it.keys);
+    if (kw > 0 && kw < room) v.text(menu_rect_.x + menu_rect_.w - 1 - kw, y, it.keys, keys);
+  }
+}
+
+void WebApp::run_context_menu(ContextMenuItem::Cmd cmd) {
+  switch (cmd) {
+    case ContextMenuItem::Cmd::Back:
+    case ContextMenuItem::Cmd::Forward:
+      return;   // l'historique arrive au J7
+    case ContextMenuItem::Cmd::Reload:
+      reload_page();
+      return;
+    case ContextMenuItem::Cmd::Stop:
+      send(web::ToEngine{web::Stop{kTab}});
+      return;
+    case ContextMenuItem::Cmd::EditAddress:
+      urlbar_.begin_edit(url_);
+      return;
+  }
 }
 
 IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
@@ -297,6 +489,14 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
                        // qui ne peut pas être polluée par un moteur
                        // précédent.
                        served_ = true;
+
+                       // LOADING_ RETOMBE ICI, PAS DANS render() : une
+                       // grille recue est le signal que le moteur a
+                       // termine ce qu'il faisait pour repondre au dernier
+                       // Navigate -- la barre d'URL n'a plus de raison de
+                       // montrer [x] (Stop) tant qu'aucune nouvelle
+                       // navigation n'a ete demandee.
+                       loading_ = false;
                      },
                      [&](const web::Status& s) {
                        title_ = s.title;
@@ -427,9 +627,12 @@ int WebApp::refresh_ms() const {
 }
 
 void WebApp::draw_chrome(View v) {
-  const Style barre{Color::def(), Color::def(), attr::Reverse};
-  v.fill(Rect{0, 0, v.w(), 1}, barre);
-  v.text(1, 0, url_, barre);
+  // LA BARRE D'URL (tache 10) : layout() recalcule ici une geometrie PURE
+  // a chaque render() -- meme discipline que content_rect() et band_ plus
+  // bas -- et on_key()/on_mouse() ne font que relire le resultat du
+  // dernier appel (voir urlbar.hpp).
+  urlbar_.layout(Rect{0, 0, v.w(), 1});
+  urlbar_.draw(v, url_, loading_);
 
   const int y = v.h() - 1;
   if (y > 0) {
@@ -452,36 +655,53 @@ void WebApp::draw_chrome(View v) {
 
 void WebApp::render(View v) {
   draw_chrome(v);
-  if (!have_grid_) return;
 
-  const Rect c = content_rect(Size{v.w(), v.h()});
-  if (c.h <= 0 || c.w <= 0) return;
-  View page = v.sub(c);
+  if (have_grid_) {
+    const Rect c = content_rect(Size{v.w(), v.h()});
+    if (c.h > 0 && c.w > 0) {
+      View page = v.sub(c);
 
-  for (const web::WireRow& row : grid_.rows_data) {
-    int x = 0;
-    for (const web::WireRun& run : row.runs) {
-      const Style st{run.fg, run.bg, run.attrs};
-      for (uint16_t k = 0; k < run.count; ++k) {
-        page.put(x, row.y, run.ch, st);
-        x += char_width(run.ch);
+      for (const web::WireRow& row : grid_.rows_data) {
+        int x = 0;
+        for (const web::WireRun& run : row.runs) {
+          const Style st{run.fg, run.bg, run.attrs};
+          for (uint16_t k = 0; k < run.count; ++k) {
+            page.put(x, row.y, run.ch, st);
+            x += char_width(run.ch);
+          }
+        }
       }
+
+      // POSE L'ACQUITTEMENT, N'ÉCRIT RIEN. La trame que le démon compose en
+      // ce moment même contient désormais cette grille ; c'est ÇA qu'on
+      // acquitte, et c'est pour cela que le crédit ne peut pas partir
+      // d'ici : render() ne doit toucher ni au disque ni au réseau.
+      //
+      // served_ NE SE POSE PAS ICI (voir le commentaire du lambda Grid dans
+      // on_io()) : have_grid_ ne redevient jamais faux, donc render()
+      // re-peint la dernière grille connue à CHAQUE trame -- y compris pour
+      // un moteur tout neuf qui n'a lui-même encore rien envoyé. Le poser
+      // ici marquerait à tort CE moteur comme ayant servi, pour toujours,
+      // dès qu'un seul moteur -- n'importe lequel, même un lointain
+      // prédécesseur -- a un jour peint quelque chose.
+      ack_due_ = grid_.seq;
     }
   }
 
-  // POSE L'ACQUITTEMENT, N'ÉCRIT RIEN. La trame que le démon compose en ce
-  // moment même contient désormais cette grille ; c'est ÇA qu'on acquitte,
-  // et c'est pour cela que le crédit ne peut pas partir d'ici : render() ne
-  // doit toucher ni au disque ni au réseau.
-  //
-  // served_ NE SE POSE PAS ICI (voir le commentaire du lambda Grid dans
-  // on_io()) : have_grid_ ne redevient jamais faux, donc render() re-peint
-  // la dernière grille connue à CHAQUE trame -- y compris pour un moteur
-  // tout neuf qui n'a lui-même encore rien envoyé. Le poser ici marquerait
-  // à tort CE moteur comme ayant servi, pour toujours, dès qu'un seul
-  // moteur -- n'importe lequel, même un lointain prédécesseur -- a un jour
-  // peint quelque chose.
-  ack_due_ = grid_.seq;
+  // LE MENU CONTEXTUEL, PAR-DESSUS TOUT LE RESTE -- y compris la page,
+  // jamais l'inverse : peint AVANT lui, la boucle de contenu ci-dessus
+  // l'effacerait des qu'elle recouvre son emplacement. Dessine que
+  // have_grid_ soit vrai ou non : un clic droit peut arriver avant la
+  // toute premiere grille.
+  draw_context_menu(v);
+}
+
+bool WebApp::wants_cursor(Pos& out) const {
+  // PENDANT L'EDITION DE L'ADRESSE, LE CURSEUR EST DANS LA BARRE, au bout
+  // de ce qu'on tape -- meme convention que Terminal::wants_cursor() pour
+  // Mode::EditingPath (apps/terminal.cpp) : une saisie sans curseur a
+  // l'air d'une application figee.
+  return urlbar_.cursor(out);
 }
 
 }  // namespace sshos
