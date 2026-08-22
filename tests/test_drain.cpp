@@ -1,8 +1,11 @@
 #include "common/drain.hpp"
 
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -139,4 +142,93 @@ TEST(drain_reports_an_error_on_a_descriptor_it_cannot_read) {
 
   CHECK(fin == DrainOutcome::Error);
   CHECK_EQ(dec.seen, static_cast<size_t>(0));
+}
+
+namespace {
+
+volatile sig_atomic_t g_alarmes = 0;
+void compte_alarme(int) { g_alarmes = g_alarmes + 1; }
+
+// RESTAURE LE GESTIONNAIRE ET LA MINUTERIE, MEME SI UN REQUIRE REND TOT.
+// `tests/main.cpp` fait tourner TOUS les cas dans un unique processus
+// ouvrier : un gestionnaire de signal laissé en place serait vu par tous
+// les cas suivants.
+struct AlarmGuard {
+  struct sigaction avant {};
+  AlarmGuard() {
+    struct sigaction sa {};
+    sa.sa_handler = compte_alarme;
+    ::sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;   // SURTOUT PAS SA_RESTART : c'est tout l'objet du cas
+    ::sigaction(SIGALRM, &sa, &avant);
+  }
+  ~AlarmGuard() {
+    itimerval off {};
+    ::setitimer(ITIMER_REAL, &off, nullptr);
+    ::sigaction(SIGALRM, &avant, nullptr);
+  }
+  AlarmGuard(const AlarmGuard&) = delete;
+  AlarmGuard& operator=(const AlarmGuard&) = delete;
+};
+
+// REQUIRE fait un `return;` NU : un enfant non récolté devient un zombie
+// que le waitpid(-1) d'un autre fichier ramassera, et le try_reap() qui
+// l'attendait recevra ECHILD pour toujours.
+struct WaitGuard {
+  pid_t pid;
+  ~WaitGuard() {
+    if (pid <= 0) return;
+    int st = 0;
+    while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+  }
+};
+
+void dors_ms(int ms) {
+  timespec ts{ms / 1000, static_cast<long>(ms % 1000) * 1000000L};
+  ::nanosleep(&ts, nullptr);
+}
+
+}  // namespace
+
+TEST(drain_survives_a_signal_that_interrupts_the_read) {
+  // LA SEULE SURVIVANTE DE LA CAMPAGNE DE MUTATION SUR drain.hpp
+  // (« EINTR devient une erreur ») -- ET CE N'EST PAS UNE ÉQUIVALENCE : un
+  // signal parfaitement ordinaire (SIGCHLD quand un moteur meurt, SIGALRM,
+  // SIGWINCH) interrompt un read() bloquant. Traiter EINTR comme une erreur
+  // franche fermerait la liaison du client ou du moteur pour un événement
+  // qui ne dit rien du pair. Il fallait donc un cas, pas une déclaration.
+  int tube[2] = {-1, -1};
+  REQUIRE_EQ(::pipe(tube), 0);
+
+  const pid_t enfant = ::fork();
+  REQUIRE(enfant >= 0);
+  if (enfant == 0) {
+    ::close(tube[0]);
+    dors_ms(200);                     // BIEN APRÈS l'alarme : read() est bloqué
+    const ssize_t ecrit = ::write(tube[1], "abc", 3);
+    (void)ecrit;
+    dors_ms(50);
+    ::close(tube[1]);                 // puis la fermeture, donc l'EOF
+    ::_exit(0);
+  }
+  const WaitGuard recolte{enfant};
+  Fd lecture(tube[0]);
+  ::close(tube[1]);                   // sans quoi l'EOF n'arriverait jamais
+
+  g_alarmes = 0;
+  const AlarmGuard alarme;
+  itimerval t {};
+  t.it_value.tv_usec = 50000;         // 50 ms : pendant que read() dort
+  REQUIRE_EQ(::setitimer(ITIMER_REAL, &t, nullptr), 0);
+
+  FakeDecoder dec;
+  std::vector<char> buf(64);
+  const DrainOutcome fin = drain_into(lecture.get(), dec, buf.data(), buf.size());
+
+  // LA PRÉMISSE, VÉRIFIÉE ET PAS SUPPOSÉE : sans alarme reçue, ce cas ne
+  // mesurerait rien et passerait au vert sous le mutant.
+  CHECK(g_alarmes > 0);
+  CHECK(fin == DrainOutcome::Closed);
+  CHECK_EQ(dec.seen, static_cast<size_t>(3));
 }
