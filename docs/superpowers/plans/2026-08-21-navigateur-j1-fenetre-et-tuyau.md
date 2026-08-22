@@ -3172,6 +3172,7 @@ class WebApp : public App {
   void send(const web::ToEngine& m);
   void pump_out();
   void rearm(bool want_write);
+  void drop_source();   // retire le descripteur de l'epoll -- voir sa definition
   void draw_chrome(View v);
 
   // UNE SEULE DEFINITION DE LA GEOMETRIE, et elle prend une Size, pas une
@@ -3381,6 +3382,7 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
       // question.
       if (engine_.pid > 0) ::kill(-engine_.pid, SIGKILL);
       error_ = "le moteur a envoye n'importe quoi";
+      drop_source();
       host_->invalidate();
       return IoStatus::Closed;
     }
@@ -3391,6 +3393,7 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
     // NON GARANTI (§7). Celui qui passe en premier pose le message ; le
     // second ne doit rien defaire.
     if (error_.empty()) error_ = "le moteur s'est arrete";
+    drop_source();
     host_->invalidate();
     return IoStatus::Closed;
   }
@@ -3400,7 +3403,33 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
 
 void WebApp::on_child_exit(int) {
   if (error_.empty()) error_ = "le moteur s'est arrete";
+  drop_source();
   if (host_ != nullptr) host_->invalidate();
+}
+
+// RETIRER LE DESCRIPTEUR DE L'EPOLL, ET C'EST UN DEFAUT *CRITIQUE* QUAND ON
+// L'OUBLIE. Rendre IoStatus::Closed ne retire RIEN : le chemin generique du
+// demon (Session::on_fd_event) delegue ce geste a l'application, et le
+// commentaire d'app.hpp -- « l'hote retire la surveillance » -- decrit une
+// promesse que personne n'implemente.
+//
+// Or l'epoll de ce demon est de NIVEAU, et EPOLLHUP est signale QUEL QUE SOIT
+// le masque demande. Un socket de moteur mort qui reste enregistre fait donc
+// tourner le demon a 100 % d'un coeur, en silence, TANT QUE LA FENETRE RESTE
+// OUVERTE -- et cette fenetre est justement faite pour survivre a la mort du
+// moteur, pour porter sa bande [Recharger]. Le demon documente ce danger
+// exact en face de son propre socket client (daemon.cpp), ou il appelle
+// drop_client() pour cette seule raison.
+//
+// `HostImpl::unwatch` tolere explicitement un jeton inconnu -- son
+// commentaire prevoit « une application qui se debranche deux fois, une fois
+// sur EPOLLHUP, une fois dans son destructeur » -- donc appeler ceci depuis
+// les trois chemins de mort est sur par construction.
+void WebApp::drop_source() {
+  if (token_ == 0 || host_ == nullptr) return;
+  host_->unwatch(token_);
+  token_ = 0;
+  watching_write_ = false;
 }
 
 int WebApp::refresh_ms() const {
