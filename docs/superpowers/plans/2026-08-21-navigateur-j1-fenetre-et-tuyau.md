@@ -3294,6 +3294,12 @@ void WebApp::pump_out() {
   // traite comme une mort, ce qu'il est fonctionnellement.
   if (out_.take_overflow() != OutQueue::Overflow::None) {
     error_ = "le moteur ne lit plus";
+    // ET ON RETIRE LA SOURCE, comme les trois autres chemins de mort. Ce
+    // commentaire dit deux lignes plus haut qu'on traite ce cas comme une
+    // mort : ne pas debrancher ici serait un commentaire qui contredit son
+    // propre code, et surtout un socket de moteur sourd laisse dans un epoll
+    // DE NIVEAU. La ronde 2 de la tache 3 a trouve exactement ce trou.
+    drop_source();
     return;
   }
   out_.flush(engine_.sock.get());
