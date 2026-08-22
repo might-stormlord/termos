@@ -27,10 +27,16 @@ attribuait, et personne ne pouvait s'en apercevoir.
 Et un outil de verification doit lui-meme etre verifie contre un cas dont on
 connait la reponse :
 
+    mkdir -p /var/tmp/essai
     git archive <commit>^ src tests | tar x -C /var/tmp/essai
     python3 tools/balayage.py --racine /var/tmp/essai
 
 sur le commit qui a retire une orpheline connue doit la faire ressortir.
+
+⚠️ LES DEUX LIGNES VONT ENSEMBLE, ET LA PREMIERE N'EST PAS UN DETAIL. Une
+racine vide rendait « 0 candidats, dont 0 a trancher » et rc=0 -- un verdict
+vert sans avoir rien mesure. Depuis la revue finale du jalon 1, une racine
+sans fichier source sort 2 et le dit.
 
 LES SEPT PIEGES, ET LES SEPT PARADES SONT DANS decl() :
   1. `return foo(x);` ressemble a une declaration -- `return` passe pour un
@@ -168,6 +174,21 @@ def main():
 
     src = lignes(os.path.join(a.racine, "src"))
     tst = lignes(os.path.join(a.racine, "tests"))
+    # ⚠️ UNE RACINE SANS LE MOINDRE FICHIER SOURCE N'EST PAS UN ARBRE PROPRE
+    # (revue finale du jalon 1, C1 de la tranche 5). `os.walk()` ne rend rien
+    # pour un chemin absent, et rien n'exigeait d'avoir vu un seul fichier :
+    # une racine mal orthographiee, un `git archive` oublie, un montage
+    # absent -- tout cela rendait « 0 candidats, dont 0 a trancher » ET rc=0.
+    # C'est la forme exacte du verdict vert sans rien avoir mesure que ce
+    # projet traque, et le bilan du jalon l'a rejouee pour de vrai : la
+    # commande imprimee en face de « 18 candidats, 14 a trancher » pointait
+    # sur un repertoire jetable qui n'existe plus.
+    if not src:
+        print("RACINE VIDE : aucun fichier source sous %s -- rien n'a ete balaye"
+              % os.path.join(a.racine, "src"))
+        print("   (peupler la racine d'abord :"
+              " git archive <commit> src tests | tar x -C <racine>)")
+        return 2
     decls = {}
     for p, i, l in src:
         if not p.endswith(".hpp"):

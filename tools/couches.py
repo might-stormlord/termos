@@ -82,13 +82,19 @@ def scan(racine):
     """Toutes les arêtes (fichier, couche_source, couche_incluse) que
     portent les `#include "..."` de src/, source et destination différentes
     -- un fichier qui s'inclut lui-même n'est jamais une arête entre
-    couches."""
+    couches.
+
+    Rend AUSSI le nombre de fichiers réellement lus : sans lui, main() ne
+    peut pas distinguer « aucune arête interdite » de « je n'ai rien
+    ouvert du tout » (voir sa garde de racine vide)."""
     src = os.path.join(racine, "src")
     aretes = []
+    fichiers = 0
     for root, _, fs in os.walk(src):
         for f in sorted(fs):
             if not f.endswith((".cpp", ".hpp")):
                 continue
+            fichiers += 1
             p = os.path.join(root, f)
             rel = os.path.relpath(p, src).replace(os.sep, "/")
             c_de = couche(rel)
@@ -99,7 +105,7 @@ def scan(racine):
                 c_vers = couche(m.group(1))
                 if c_de != c_vers:
                     aretes.append((rel, c_de, c_vers))
-    return aretes
+    return aretes, fichiers
 
 
 def refus(aretes):
@@ -117,10 +123,25 @@ def exemptees(aretes):
 
 def essai():
     """L'ÉPREUVE : fabrique EN MÉMOIRE une arête qu'on sait interdite, sans
-    jamais toucher au disque, et vérifie que refus() la nomme. Si cette
-    fonction sort 0, c'est le script qui est cassé, pas l'arbre -- voir
-    l'avertissement en tête de fichier et le §9 bis de docs/REPRISE.md, où
-    balayage.py a menti de cette façon précise, deux fois."""
+    jamais toucher au disque, et vérifie que refus() la nomme.
+
+    ⚠️ SON CODE DE SORTIE PORTE SUR LE SCRIPT, PAS SUR L'ARBRE, et il a
+    fallu la revue finale du jalon 1 (I1 de la tranche 5) pour que la
+    distinction soit lisible par une machine. Cette fonction rendait `1`
+    DANS LES DEUX BRANCHES -- épreuve réussie et épreuve cassée -- au motif
+    qu'« une violation délibérément fabriquée doit sortir non nul ».
+    Démontré en cassant `refus()` : rc identique dans les deux cas. Or
+    docs/REPRISE-NAVIGATEUR.md documentait le critère de passage comme
+    « NON NUL » : toute CI, et tout lecteur, lisait donc une auto-épreuve
+    CASSÉE comme une auto-épreuve RÉUSSIE. C'est le seul contrôle qui
+    certifie le vérificateur, et sa moitié lisible par une machine ne
+    discriminait rien.
+
+    Convention désormais, et c'est la seule qui ne se retourne pas contre
+    elle-même : 0 = l'épreuve a réussi (le script voit ce qu'il doit voir),
+    non nul = le script est cassé. Voir l'avertissement en tête de fichier
+    et le §9 bis de docs/REPRISE.md, où balayage.py a menti de cette façon
+    précise, deux fois."""
     fausse = [("src/web/js/faux.cpp", "web/js", "web/dom")]
     v = refus(fausse)
     if not v:
@@ -129,7 +150,7 @@ def essai():
     for f, a, b in v:
         print("ESSAI (arete fabriquee) : %s (%s -> %s) -- trouvee" % (f, a, b))
     print("=== l'epreuve reussit : l'arete interdite ressort ===")
-    return 1  # une violation deliberement fabriquee doit sortir non nul
+    return 0
 
 
 def main():
@@ -144,7 +165,18 @@ def main():
     if a.essai:
         return essai()
 
-    aretes = scan(a.racine)
+    aretes, fichiers = scan(a.racine)
+    # ⚠️ UNE RACINE SANS LE MOINDRE FICHIER SOURCE N'EST PAS UN ARBRE PROPRE
+    # (revue finale du jalon 1, C1 de la tranche 5). `os.walk()` ne rend
+    # rien pour un chemin absent : une racine mal orthographiée, un
+    # `git archive` oublié, un montage manquant -- tout cela rendait
+    # « 0 arete(s) interdite(s) » ET rc=0, c'est-à-dire la forme exacte du
+    # verdict vert sans avoir rien mesuré que ce projet traque. Le bilan du
+    # jalon invoquait justement ce mode-là pour son voisin balayage.py.
+    if fichiers == 0:
+        print("RACINE VIDE : aucun fichier source sous %s -- rien n'a ete balaye"
+              % os.path.join(a.racine, "src"))
+        return 2
     v = refus(aretes)
     for f, c1, c2 in v:
         print("INTERDIT : %s (%s -> %s)" % (f, c1, c2))

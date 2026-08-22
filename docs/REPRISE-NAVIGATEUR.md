@@ -99,7 +99,21 @@ src/apps/browser/     browser.hpp/.cpp          WebApp, l'App mince : chrome (ba
                                                 (RLIMIT_AS/NPROC/FSIZE/CORE, no_new_privs,
                                                 setsid, sacrifice_to_oom, tuyau de rapport
                                                 d'échec d'exec).
-src/app/catalog.cpp   (modifié, 1 ligne)        {"navigateur", "Navigateur", &make_browser}.
+src/app/catalog.cpp   (modifié, 14 insertions)  {"navigateur", "Navigateur", &make_browser},
+                                                plus make_browser() et deux #include
+                                                (apps/browser/browser.hpp et spawn.hpp).
+                                                ⚠️ « 1 ligne » était le PLAN (§14.4), pas
+                                                le livré — corrigé à la revue finale, I3 de
+                                                la tranche 5. Elle en comptait alors 12,
+                                                dont daemon/daemonize.hpp : c'était la
+                                                SEULE entorse de couches délibérée du
+                                                jalon, et elle était invisible ici. Cet
+                                                include a disparu depuis (le moteur se
+                                                lance par l'INODE, engine_exe_path()), donc
+                                                l'entorse n'existe plus — mais la carte des
+                                                modules doit dire le livré, pas la
+                                                prescription. Re-dérivable :
+                                                `git diff --numstat bc17760 -- src/app/catalog.cpp`.
 src/main.cpp          (modifié)                 La branche --web-renderer, avant
                                                 current_socket_name(), absente de `usage:`.
 src/common/           overloaded.hpp            L'idiome overloaded, réutilisé (pas recopié)
@@ -213,8 +227,8 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | Suite, Debug (ASan+UBSan) | **1 561 cas, 0 échec**, ~81,5 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
 | Avertissements de compilation | **0** (`-Wall -Wextra -Wpedantic -Werror`) | logs de `cmake --build` |
 | `couches.py --strict` | **0 arête interdite** (1 exemption nommée : `web/renderer -> daemon` pour `Journal`) | `python3 tools/couches.py --strict` |
-| `couches.py --essai` | **NON NUL, arête nommée** (auto-épreuve réussie) | `python3 tools/couches.py --essai` |
-| `balayage.py`, référence avant J1 (`eb4674d`) | 18 candidats, 14 à trancher | `--racine /var/tmp/essai_bal` |
+| ⚠️ `couches.py --essai` — **CRITÈRE INVERSÉ À LA REVUE FINALE (I1 de la tranche 5)** : `essai()` rendait **1 dans les deux branches**, épreuve réussie ET épreuve cassée (démontré en cassant `refus()`). « NON NUL », le critère documenté ici, lisait donc une auto-épreuve cassée comme une auto-épreuve réussie — le seul contrôle qui certifie le vérificateur, et sa moitié lisible par une machine ne discriminait rien. | **0, arête nommée** (auto-épreuve réussie) ; non nul = le script est cassé | `python3 tools/couches.py --essai` |
+| ⚠️ `balayage.py`, référence avant J1 (`eb4674d`) — **LA COMMANDE IMPRIMÉE ICI NE RENDAIT PAS CE CHIFFRE (revue finale, C1 de la tranche 5)** : `/var/tmp/essai_bal` est un répertoire jetable qui ne survit pas, et sur une racine vide l'outil affichait « 0 candidats, dont 0 a trancher » en rendant **rc=0**. L'étape qui peuple la racine ne vivait que dans la docstring de l'outil. Depuis, une racine sans fichier source **sort 2 et le dit** — et les deux lignes sont imprimées ensemble. | 18 candidats, 14 à trancher | `rm -rf /var/tmp/essai_bal && mkdir -p /var/tmp/essai_bal`<br>`git archive eb4674d src tests \| tar x -C /var/tmp/essai_bal`<br>`python3 tools/balayage.py --racine /var/tmp/essai_bal \| tail -1` |
 | `balayage.py`, après J1 | 19 candidats, 16 à trancher — **+2, tous deux `Page::text_in_range`/`source_at`, déclarés orphelins à la tâche 7** | `python3 tools/balayage.py` |
 | ⚠️ Bande passante, repeint complet 100×36 — **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I1) : la ligne d'avant divisait une trame de TERMINAL ENTIER par un compte de cellules de CONTENU SEUL** (7 649 o / 3 600 cel = 2,125 -- deux grandeurs différentes, jamais comparables) | **5 890 o (contenu seul, imputé par rangée) / 3 600 cellules = 1,636 o/cellule** ; 7 649 o / 4 080 cellules = 1,875 o/cellule sur le terminal entier | `tools/mesure_bande_passante.py` |
 | … facteur contre la référence §11 (1,63 o/cellule, simulée, CONTENU SEUL) | **1,00×** (corrigé ; disait 1,30×) — le jalon est meilleur que ce que l'ancien bilan annonçait | idem |
@@ -234,7 +248,7 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | **`Page::text_in_range()` / `source_at()` sans appelant de production.** Aucune sélection n'existe au J1. Gardées parce qu'elles forcent la mise en page à conserver les décalages source, ce qui ne se reconstitue pas après coup ; leurs tests prouvent la correspondance, pas son usage. Premier appelant : J4. **Ne pas les retirer en croyant nettoyer.** | Sélection = §17.2, tranchée « oui », exigée dès J4. |
 | **`Journal` vit sous `daemon/`.** `web/renderer/renderer.cpp` en ouvre un pour raconter sa propre mort (un journal tenu par le survivant ne peut pas la raconter). `couches.py` porte l'arête comme exemption NOMMÉE, pas silencieuse. | Le déplacer vers `common/` touche les fichiers du démon ; ce jalon a assez de pièces mobiles. |
 | **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — justifié par la règle de couches (aucune `App` n'inclut `client/`), mais la duplication elle-même n'avait jamais été notée avant ce dossier. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |
-| **`kWireVersion` est défini et jamais vérifié.** Pertinent le jour où engine/démon peuvent diverger (`spawn_engine()` exec le binaire SUR DISQUE, le démon garde son image CHARGÉE — un scénario de mise à jour pourrait les désynchroniser). | Aucun mécanisme de mise à jour du moteur seul n'existe encore ; le vérifier sans ce scénario serait du code mort. |
+| ~~**`kWireVersion` est défini et jamais vérifié.**~~ **CLOS À LA REVUE FINALE (I1 de la tranche 3).** Le scénario redouté était réel et pire qu'annoncé : `make_browser()` lançait le moteur par le **chemin installé**, pas par l'inode, donc un démon survivant à une mise à jour lançait une AUTRE version comme moteur, sur un protocole **sans poignée de main de version**. Le correctif est `engine_exe_path()` (`/proc/self/exe`, voir `apps/browser/spawn.hpp`) : les deux processus sont désormais toujours la même image, la question de version ne se pose plus, et `kWireVersion` a été **retirée** plutôt que câblée. Effet de bord : `catalog.cpp` n'inclut plus `daemon/`. | — |
 | **Trois littéraux de chaîne corrompus par un renommage de contrôleur** : `tests/test_browser.cpp:385` et `tests/test_web_renderer.cpp:325,337`. Le mot français « deux » (utilisé comme URL arbitraire, à côté de « un ») est devenu `"two_labels"` des deux côtés — les tests restent corrects (toute URL invalide fait l'affaire), seul le commentaire environnant devient absurde à la lecture (« un » ET « deux » ne sont pas des URL valides, mais on lit « two_labels »). | Cosmétique, sans effet sur le comportement testé ; corrigé le jour où ce fichier est retouché pour autre chose. |
 | **`cols == 0` diverge dans `PlainTextPage::layout()`.** `cols_` est écrit avec l'argument BRUT, mais `wrap_line()` reçoit une valeur bornée (`safe_cols = cols == 0 ? 1 : cols`) — les deux divergent exactement à zéro. Marqué dans le code même : « jamais mesuré par un test ». | Une largeur de viewport nulle n'est pas un cas que le reste du moteur exclut lui-même ; garde-fou posé par prudence, jamais exercé. |
 | **Différé au-delà de ce jalon, avec sa raison** : le bac à sable **seccomp-BPF** (§7 — pas encore de crypto maison à protéger ; conséquence : si `openat` est interdit après armement, pas de cache disque en v1) et **`tools/atteignabilite.py`** (§15.2 — attend un second satellite de `src/web/`, `balayage.py`+`couches.py` suffisent tant qu'il n'y en a qu'un ; ⚠️ le lier au vrai `termos`, JAMAIS à `termos_tests`, qui garde tout vivant). | Écrit une fois pour ne pas être redécouvert comme un oubli. |
