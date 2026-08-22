@@ -110,12 +110,28 @@ def critere3(fd, _d):
     ligne_suivante_avant = lignes_avant[idx + 1] if idx >= 0 else ""
     print("   empreinte etroite (ligne sous PRETTY_NAME): %r" % ligne_suivante_avant.rstrip())
 
+    # ⚠️ ON DEFILE AVANT D'ELARGIR, ET CE N'EST PAS UN ORNEMENT (revue
+    # finale du jalon 1, I2 de la tranche 5). Sans ce PgDn, la sonde
+    # redimensionne depuis LE HAUT du document, ou le defaut reel --
+    # st.scroll jamais reborne apres une mise en page qui RACCOURCIT le
+    # document -- est structurellement invisible : au sommet, scroll vaut
+    # deja 0. Mesure de la revue : 35 rangees a 10 colonnes, scroll a 30,
+    # puis 200 colonnes -> 2 rangees, scroll toujours a 30 => ECRAN
+    # ENTIEREMENT BLANC. C'est le geste exact du critere 3.
+    os.write(fd, b"\x1b[6~")  # PgDn
+    time.sleep(0.4)
+    lignes_defile = sonde.suivre(fd, 0.8)
+    check("PgDn a bien defile avant l'elargissement (le critere mesure quelque chose)",
+          not any("PRETTY_NAME" in l for l in lignes_defile))
+
     # La poignee (glyphe "◢", wm/decor.cpp) DE LA FENETRE NAVIGATEUR -- PAS
     # une position calculee a l'avance : le Terminal ouvert par defaut au
     # demarrage est en cascade juste derriere, DECALE, et sa PROPRE poignee
     # est visible elle aussi. Navigateur a ete ouvert en dernier => sa
     # cascade est la plus decalee vers le bas-droite => sa poignee est celle
     # dont (y, x) est la PLUS GRANDE parmi toutes les occurrences.
+    # (Cherchee sur la grille d'AVANT le PgDn : defiler le CONTENU ne
+    # deplace ni le cadre ni sa poignee.)
     poignees = [(y, l.find("◢")) for y, l in enumerate(lignes_avant) if "◢" in l]
     py, px = max(poignees) if poignees else (-1, -1)
     check("la poignee de redimensionnement est localisee", py >= 0 and px >= 0)
@@ -124,6 +140,16 @@ def critere3(fd, _d):
     time.sleep(0.6)
     vu2, apres_txt = sonde.grid_has(fd, "PRETTY_NAME", seconds=3.0)
     lignes_apres = apres_txt.split("\n")
+    sonde.montre(lignes_apres, "apres elargissement (defile)")
+    # ⚠️ LA GARDE QUI MANQUAIT (revue finale, I2 de la tranche 5) : `vu2`
+    # etait calcule ici et JAMAIS RELU. Si PRETTY_NAME a disparu apres le
+    # redimensionnement -- ecran blanc, moteur mort, fenetre detruite --
+    # alors idx2 == -1, donc ligne_suivante_apres == "", qui DIFFERE d'un
+    # ligne_suivante_avant non vide : le check du repli rapportait OK
+    # precisement dans le cas ou le redimensionnement avait detruit le
+    # contenu. Meme famille que le defaut n° 9 du dossier (« un predicat
+    # tranche sur lignes[:1] ne peut jamais echouer »).
+    check("le contenu est toujours visible APRES le redimensionnement", vu2)
     idx2 = next((i for i, l in enumerate(lignes_apres) if "PRETTY_NAME" in l), -1)
     ligne_suivante_apres = lignes_apres[idx2 + 1] if idx2 >= 0 else ""
     print("   empreinte large (ligne sous PRETTY_NAME):  %r" % ligne_suivante_apres.rstrip())

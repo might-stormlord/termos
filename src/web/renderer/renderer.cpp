@@ -83,10 +83,40 @@ constexpr int32_t kWheelScrollRows = 3;
 // fichier (voir page.hpp) -- repeindre depuis une liste d'affichage déjà
 // prête coûte environ 50 us, une mise en page complète environ 1 ms, et le
 // budget de trame est 33 ms.
+// LA DERNIÈRE RANGÉE À LAQUELLE LE DÉFILEMENT A ENCORE UN SENS. Une seule
+// définition, lue par scroll_by() ET par clamp_scroll() : deux copies de
+// cette formule auraient pu diverger sans qu'aucun avertissement ne le dise.
+[[nodiscard]] uint32_t max_scroll_of(const TabState& st) {
+  if (!st.page) return 0;
+  const uint32_t height = st.page->height();
+  return height > st.rows ? height - st.rows : 0;
+}
+
+// REBORNE st.scroll AU DOCUMENT TEL QU'IL EST MAINTENANT. Rend vrai si la
+// valeur a bougé.
+//
+// APPELÉE APRÈS CHAQUE layout(), ET C'EST LE CORRECTIF (revue finale du
+// jalon 1, I1 de la tranche 2) : st.scroll n'était borné que par
+// scroll_by(), donc seulement par un geste de l'utilisateur. Or une mise en
+// page déclenchée par un Viewport change height() sans que personne ne
+// revérifie st.scroll -- et ÉLARGIR la fenêtre RACCOURCIT le document
+// (moins de repli). Mesuré : 35 rangées à 10 colonnes, scroll à 30 (le max
+// légitime), puis 200 colonnes -> 2 rangées, scroll toujours à 30 ->
+// ÉCRAN ENTIÈREMENT BLANC, jusqu'à ce que l'utilisateur défile au hasard.
+//
+// C'est le geste EXACT du critère 3 du §14.5 (« Redimensionner : le texte
+// se replie autrement »), et ce fichier énonce deux fois le principe qu'il
+// enfreignait -- « JAMAIS UN ÉCRAN VIDE » et « jamais une grille absente ».
+[[nodiscard]] bool clamp_scroll(TabState& st) {
+  const uint32_t max_scroll = max_scroll_of(st);
+  if (st.scroll <= max_scroll) return false;
+  st.scroll = max_scroll;
+  return true;
+}
+
 [[nodiscard]] bool scroll_by(TabState& st, int32_t delta) {
   if (!st.page) return false;
-  const uint32_t height = st.page->height();
-  const uint32_t max_scroll = height > st.rows ? height - st.rows : 0;
+  const uint32_t max_scroll = max_scroll_of(st);
 
   // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de la tâche 9 bis,
   // M2/M3 : remplacer `>` par `>=`, ou `<` par `<=`) : survit à la suite
@@ -397,6 +427,11 @@ std::string RendererCore::run() {
         // doit pas hériter d'un arrêt qui ne le concernait pas.
         interrupt_->reset();
         st.page->layout(st.cols, *interrupt_);
+        // APRÈS LA MISE EN PAGE, JAMAIS AVANT : height() vient de changer,
+        // et un st.scroll hérité de l'ancienne hauteur peint un ÉCRAN
+        // BLANC dès que le document RACCOURCIT (élargir la fenêtre replie
+        // moins). Voir clamp_scroll() plus haut pour la mesure.
+        (void)clamp_scroll(st);
         st.needs_layout = false;
         st.dirty = true;
         une_mise_en_page = true;

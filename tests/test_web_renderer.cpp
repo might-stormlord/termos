@@ -693,6 +693,57 @@ TEST(web_renderer_scrolling_does_not_relayout) {
   CHECK_EQ(layout_count(core, 0), apres_chargement);
 }
 
+// ÉLARGIR LA FENÊTRE PENDANT QU'ON EST DÉFILÉ NE DOIT PAS BLANCHIR L'ÉCRAN
+// (revue finale du jalon 1, I1 de la tranche 2). Le cas voisin
+// `..._rewraps_when_the_viewport_narrows` RÉTRÉCIT le viewport -- le
+// document s'allonge, st.scroll reste valide, et le défaut ne se voit pas.
+// C'est l'ÉLARGISSEMENT qui raccourcit le document, et c'est le geste exact
+// du critère 3 du §14.5.
+TEST(web_renderer_widening_the_viewport_never_leaves_a_blank_page) {
+  RendererCore core;
+  const std::string url =
+      "data:text/plain,alpha bravo charlie delta echo foxtrot golf hotel india "
+      "juliett kilo lima mike november oscar papa quebec romeo sierra tango";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 10, 5}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  REQUIRE(non_space(row_text(*g1, 0)) > 0);
+
+  // TOUT EN BAS DU DOCUMENT ÉTROIT, par des PgDn réels -- jamais en
+  // touchant st.scroll à la main.
+  uint32_t seq = g1->seq;
+  for (int i = 0; i < 20; ++i) {
+    (void)core.feed(request_bytes({ToEngine{Credit{0, seq}}}));
+    const std::string s = core.feed(request_bytes({
+        ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), static_cast<uint16_t>(Key::PgDn),
+                       0, 0}},
+    }));
+    const auto msgs = decode_back(s);
+    if (const Grid* g = first_grid(msgs)) seq = g->seq;
+  }
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  const uint32_t defile = it->second.scroll;
+  REQUIRE(defile > 0);   // sans cela, ce cas ne mesurerait rien
+
+  // ON ÉLARGIT : le document tient désormais en deux ou trois rangées, très
+  // au-dessus desquelles le défilement d'avant pointe encore.
+  (void)core.feed(request_bytes({ToEngine{Credit{0, seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{Viewport{0, 200, 5}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+
+  size_t vus = 0;
+  for (uint16_t y = 0; y < g2->rows; ++y) vus += non_space(row_text(*g2, y));
+  CHECK(vus > 0);   // L'ASSERTION : jamais un écran blanc
+  CHECK(row_text(*g2, 0).find("alpha") != std::string::npos);
+  CHECK(core.tabs_for_tests().find(0)->second.scroll < defile);
+}
+
 // DÉFILER SOUS LA FIN NE PEINT PAS DU VIDE AU HASARD : sur un document
 // COURT, PgDn répété reste borné à zéro (rien à défiler), et la seule ligne
 // du document reste visible.
