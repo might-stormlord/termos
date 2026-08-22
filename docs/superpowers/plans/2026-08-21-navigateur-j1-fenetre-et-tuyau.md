@@ -3989,6 +3989,21 @@ et la boucle d'émission devient :
     // `in_seq` ne bouge que quand le demon envoie une entree, `title` et `url`
     // qu'a la navigation. Le debit est donc borne par les gestes de
     // l'utilisateur -- exactement la meme borne que les KeyIn qui les causent.
+    // ⚠️ AUCUNE GARDE DE VIEWPORT ICI, ET C'EST LE POINT. La ronde 2 a
+    // montre qu'y remettre `if (st.cols != 0 && st.rows != 0)` -- ce qui
+    // parait innocent -- REINTRODUIT la circularite dans un etat plus
+    // etroit mais atteignable : une fenetre ouverte PUIS MINIMISEE avant sa
+    // premiere composition n'a jamais recu de Viewport (la boucle de
+    // composition saute les minimisees AVANT d'appeler on_resize), reste
+    // FOCALISEE, continue donc de recevoir des frappes -- et le moteur, bien
+    // vivant, n'emet plus rien du tout.
+    //
+    // La raison du silence-avant-viewport ne concerne QUE Grid, et le cas qui
+    // l'exige le dit lui-meme : « une GRILLE de zero par zero n'est pas une
+    // grille ». Un Status ne porte aucune geometrie -- titre, url, echo
+    // d'in_seq -- donc il ne peut pas faire peindre a l'App une page qui n'a
+    // jamais existe. Les deux cas de silence sont resserres de « aucune
+    // sortie » a « aucune Grid ».
     const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
     if (!st.last_status.has_value() || !meme_status(*st.last_status, maintenant)) {
       sortie += encode(FromEngine{maintenant});
