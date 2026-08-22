@@ -30,14 +30,16 @@ struct Url {
   // calculée.
   //
   // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 8) : aucun appelant de
-  // production aujourd'hui -- seul tests/test_web_url.cpp l'appelle (15
-  // fois pour parse_url, 8 pour serialize() ; balayage.py les signale tous
-  // deux comme candidats, src=0/tests=15 et src=0/tests=8). L'appelant réel
-  // attendu est la tâche suivante du jalon (§14.2 : web/url -> web/loader),
-  // où `Loader::start(Request)` analysera l'URL demandée et
-  // `apps/browser/urlbar` normalisera ce qu'affiche la barre d'adresse via
-  // serialize(). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que ce chemin d'appel
-  // existe.
+  // production aujourd'hui -- ses appelants sont des tests, uniquement
+  // (idem pour parse_url ci-dessous) ; balayage.py les signale tous deux
+  // comme candidats, le nombre exact se lit à la demande via
+  // `python3 tools/balayage.py`, jamais recopié ici -- un compte dans un
+  // commentaire pourrit au premier cas de test ajouté, et celui-ci a
+  // pourri en un commit. L'appelant réel attendu est la tâche suivante du
+  // jalon (§14.2 : web/url -> web/loader), où `Loader::start(Request)`
+  // analysera l'URL demandée et `apps/browser/urlbar` normalisera ce
+  // qu'affiche la barre d'adresse via serialize(). CE PARAGRAPHE DOIT ÊTRE
+  // RETIRÉ dès que ce chemin d'appel existe.
   [[nodiscard]] std::string serialize() const;
 };
 

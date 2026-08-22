@@ -127,7 +127,7 @@ def convert_case(index, case):
 def main(argv):
     if len(argv) != 3:
         sys.stderr.write(
-            "usage: vecteurs.py <urltestdata.json d'entree> <fichier .txt de sortie>\n")
+            "usage: vecteurs.py <urltestdata.json d'entrée> <fichier .txt de sortie>\n")
         return 2
 
     in_path, out_path = argv[1], argv[2]
