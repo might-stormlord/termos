@@ -49,7 +49,7 @@ std::string trim_trailing_spaces(std::string s) {
   return s;
 }
 
-Grid paint_grid(const Page& p, uint16_t scroll, uint16_t rows) {
+Grid paint_grid(const Page& p, uint32_t scroll, uint16_t rows) {
   Grid g;
   p.paint(g, scroll, rows);
   return g;
@@ -143,6 +143,73 @@ TEST(web_page_counts_a_wide_glyph_as_two_columns) {
   REQUIRE(!row1.empty());
   CHECK_EQ(row0[0], char32_t(0x4E2D));
   CHECK_EQ(row1[0], char32_t(0x6587));
+}
+
+// LE DOCUMENT QUI DÉPASSE 65 535 RANGÉES (revue finale du jalon 1, C1 de la
+// tranche 2). Une ligne par rangée, étiquetée par son numéro : la rangée
+// peinte se relit donc directement. 70 000 lignes de « Ln » font ~470 Kio --
+// n'importe quel journal système les dépasse.
+std::string tall_document(size_t lines) {
+  std::string out;
+  out.reserve(lines * 8);
+  for (size_t i = 0; i < lines; ++i) {
+    out += 'L';
+    out += std::to_string(i);
+    out += '\n';
+  }
+  return out;
+}
+
+TEST(web_page_paints_the_right_rows_past_the_sixteen_bit_boundary) {
+  // LE DÉFAUT : `paint()` prenait un `uint16_t scroll` alors que
+  // `Page::height()` et `TabState::scroll` sont des `uint32_t`, et
+  // `compose()` (web/renderer/renderer.cpp) y versait le second sans
+  // conversion explicite. Au-delà de la rangée 65 535, la vue REBOUCLAIT EN
+  // HAUT DU DOCUMENT -- sans un mot, sur une grille par ailleurs valide.
+  // `-Werror` ne peut pas voir ce rétrécissement-là.
+  constexpr size_t kLignes = 70000;
+  PlainTextPage page(tall_document(kLignes));
+  Interrupt in;
+  page.layout(40, in);
+  REQUIRE_EQ(page.height(), static_cast<uint32_t>(kLignes));
+
+  // En deçà de la frontière : déjà juste avant le correctif.
+  CHECK_EQ(trim_trailing_spaces(row_text(paint_grid(page, 65535u, 1), 0)),
+           std::string("L65535"));
+
+  // ⚠️ LA FRONTIÈRE EXACTE : 65 536 rendait « L0 » -- le sommet du document.
+  CHECK_EQ(trim_trailing_spaces(row_text(paint_grid(page, 65536u, 1), 0)),
+           std::string("L65536"));
+  CHECK_EQ(trim_trailing_spaces(row_text(paint_grid(page, 65540u, 1), 0)),
+           std::string("L65540"));
+  // Le bas du document, là où le défilement s'arrête réellement.
+  CHECK_EQ(trim_trailing_spaces(row_text(paint_grid(page, 69980u, 1), 0)),
+           std::string("L69980"));
+}
+
+TEST(web_page_source_at_stays_exact_past_the_sixteen_bit_boundary) {
+  // MÊME RÉTRÉCISSEMENT, MÊME FRONTIÈRE, sur la méthode dont la SÉLECTION
+  // du jalon 4 sera le premier appelant : elle aurait désigné un offset
+  // source situé 65 536 rangées trop haut.
+  constexpr size_t kLignes = 70000;
+  const std::string source = tall_document(kLignes);
+  PlainTextPage page(source);
+  Interrupt in;
+  page.layout(40, in);
+
+  // ⚠️ LE DÉFILEMENT VIENT D'UNE VALEUR CALCULÉE À L'EXÉCUTION, jamais d'un
+  // littéral -- c'est la forme de la production (`compose()` verse
+  // `st.scroll`), et c'est exactement ce qui rendait le défaut invisible :
+  // un littéral 65536 rétréci en uint16_t déclencherait `-Woverflow`, un
+  // uint32_t d'exécution ne déclenche rien du tout.
+  const uint32_t scroll = page.height() - 4464;   // = 65 536
+  REQUIRE_EQ(scroll, 65536u);
+  const auto pos = page.source_at(0, 0, scroll);
+  REQUIRE(pos.has_value());
+  // L'offset désigné doit tomber sur le « L » de « L65536 », pas sur celui
+  // de « L0 ».
+  CHECK_EQ(source.compare(pos->offset, 7, "L65536\n"), 0);
+  CHECK(pos->offset > 0);
 }
 
 TEST(web_page_scrolling_does_not_relayout) {

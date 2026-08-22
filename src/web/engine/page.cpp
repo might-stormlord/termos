@@ -246,7 +246,7 @@ void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
   }
 }
 
-void PlainTextPage::paint(Grid& out, uint16_t scroll, uint16_t rows) const {
+void PlainTextPage::paint(Grid& out, uint32_t scroll, uint16_t rows) const {
   out.cols = cols_;
   out.rows = rows;
   out.rows_data.clear();
@@ -295,7 +295,8 @@ std::string PlainTextPage::text_in_range(SourcePos a, SourcePos b) const {
   return source_.substr(lo, hi - lo);
 }
 
-std::optional<SourcePos> PlainTextPage::source_at(uint16_t x, uint16_t y, uint16_t scroll) const {
+std::optional<SourcePos> PlainTextPage::source_at(uint16_t x, uint16_t y,
+                                                 uint32_t scroll) const {
   const size_t abs_row = static_cast<size_t>(scroll) + y;
   if (abs_row >= rows_.size()) return std::nullopt;
   const Row& row = rows_[abs_row];

@@ -50,7 +50,17 @@ class Page {
   //
   // APPELANT DE PRODUCTION (tâche 9 bis) : `compose()`, dans
   // web/renderer/renderer.cpp -- RendererCore connaît désormais Page.
-  virtual void paint(Grid& out, uint16_t scroll, uint16_t rows) const = 0;
+  //
+  // ⚠️ `scroll` EST UN uint32_t, COMME height() ET COMME TabState::scroll --
+  // JAMAIS un uint16_t (revue finale du jalon 1, C1 de la tranche 2). Il
+  // l'a été, et `compose()` y versait `st.scroll` sans conversion
+  // explicite : au-delà de la rangée 65 535, la vue REBOUCLAIT EN HAUT DU
+  // DOCUMENT, en silence, sur une grille par ailleurs parfaitement valide.
+  // `-Wall -Wextra -Wpedantic -Werror` ne voit pas ce rétrécissement-là
+  // (`-Wconversion` n'est pas activé sur ce dépôt, et ne peut pas l'être),
+  // donc rien d'autre qu'un cas de test ne le rattrape :
+  // web_page_paints_the_right_rows_past_the_sixteen_bit_boundary.
+  virtual void paint(Grid& out, uint32_t scroll, uint16_t rows) const = 0;
 
   // Nombre total de rangées après mise en page -- ce dont la barre de
   // défilement a besoin.
@@ -95,8 +105,14 @@ class Page {
   // ORPHELINE DÉCLARÉE, ET DÉLIBÉRÉE (tâche 7) : même raison que
   // text_in_range() ci-dessus, même retrait attendu au même moment -- la
   // sélection appelle les deux ensemble (ancre et point courant).
+  //
+  // ⚠️ MÊME `uint32_t scroll` QUE paint(), ET POUR LA MÊME RAISON : cette
+  // signature portait le même rétrécissement silencieux, et c'est la
+  // SÉLECTION du jalon 4 qui en aurait hérité -- elle aurait désigné un
+  // offset source situé 65 536 rangées trop haut, le pire mode d'échec
+  // possible pour une copie de texte.
   [[nodiscard]] virtual std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
-                                                            uint16_t scroll) const = 0;
+                                                            uint32_t scroll) const = 0;
 };
 
 // Un document texte brut : replié mot par mot à la largeur du viewport,
@@ -107,11 +123,11 @@ class PlainTextPage : public Page {
   explicit PlainTextPage(std::string source);
 
   void layout(uint16_t cols, Interrupt& in) override;
-  void paint(Grid& out, uint16_t scroll, uint16_t rows) const override;
+  void paint(Grid& out, uint32_t scroll, uint16_t rows) const override;
   [[nodiscard]] uint32_t height() const override;
   [[nodiscard]] std::string text_in_range(SourcePos a, SourcePos b) const override;
   [[nodiscard]] std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
-                                                    uint16_t scroll) const override;
+                                                    uint32_t scroll) const override;
 
   // COMPTE LES layout() RÉELS, PAS LES paint(). C'est le compteur qui rend
   // observable la propriété qui décide de tout ce fichier : un défilement
