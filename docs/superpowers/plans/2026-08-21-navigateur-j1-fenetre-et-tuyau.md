@@ -2878,10 +2878,11 @@ namespace sshos::web {
 // sortie du processus : 0 quand le demon a ferme proprement, non nul sinon.
 int run_renderer(int sock_fd);
 
-// `<donnees>/web-journal.log`, ou vide si on ne sait pas ou. Jumelle de
-// daemon_journal_path(), et separee d'elle a dessein : un journal tenu par le
-// survivant ne peut pas raconter la mort de l'autre. (Branchee a la tache 5.)
-std::string web_journal_path();
+// ⚠️ `web_journal_path()` N'EST PAS DECLAREE ICI : elle appartient a la
+// tache 5, avec le journal qu'elle sert. La declarer des maintenant en
+// ferait une orpheline -- un candidat de plus au balayage -- pour rien.
+// C'est la doctrine du projet appliquee a la lettre : on ecrit l'aiguillage
+// quand son appelant arrive.
 
 // L'ETAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
 // chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
@@ -3784,6 +3785,27 @@ n'est **jamais peinte**.
 La parade est inchangée et reste nécessaire : sans crédit, le moteur **compose quand même
 et garde sa dernière grille**, qu'il émet dès le crédit reçu. Une trame n'est jamais perdue,
 seulement **supersédée**.
+
+> ⚠️ **CE QUE LA TÂCHE 3 A DÉJÀ POSÉ, ET POURQUOI CE N'EST PAS FINI.** Un test
+> appartenant à cette tâche-ci s'était glissé dans le brief de la tâche 3 — mon erreur —
+> et l'a donc forcée à livrer **la moitié daemon** du crédit : `WebApp` porte déjà
+> `bool ack_due_`, `refresh_ms()` et `on_refresh()`, et `on_refresh()` efface le drapeau
+> **avant** de tenter l'envoi. Côté moteur, la branche `Credit` est restée **vide**, ce qui
+> est correct : le bouchon ne compose que sur évènement, donc rien ne peut le noyer.
+>
+> **Ce qui reste à faire ici, et ce n'est pas cosmétique :**
+> 1. **Côté moteur** — tout : `credit`, `pending`, `last_sent`, et la branche `Credit` qui
+>    cesse d'être vide.
+> 2. **Côté démon — `ack_due_` doit passer de `bool` à `uint32_t`**, et c'est un vrai
+>    défaut, pas un changement de type. Avec un booléen, `on_refresh()` envoie
+>    `Credit{kTab, grid_.seq}` — **la séquence COURANTE, pas celle qui a été peinte**. Une
+>    grille qui arrive entre le `render()` qui a posé le drapeau et le `on_refresh()` qui
+>    l'acquitte fait donc créditer une trame **que l'utilisateur n'a jamais vue**, et le
+>    moteur reçoit l'autorisation d'en émettre une de plus pour rien. Le numéro doit être
+>    **capturé à la peinture**.
+>
+> Le cas `browser_credits_only_after_the_frame_has_been_composed` de cette tâche est rouge
+> contre l'état livré par la tâche 3 (il exige `c->seq == 5`), et c'est le rouge à constater.
 
 **Files:**
 - Modify: `src/web/renderer/renderer.hpp`, `src/web/renderer/renderer.cpp`
