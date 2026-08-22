@@ -9,6 +9,15 @@
 
 namespace sshos {
 
+// LE DESCRIPTEUR SUR LEQUEL LE MOTEUR TROUVE SON TUYAU. Une constante
+// PARTAGEE : les deux bouts doivent s'accorder, et le moteur ne reçoit
+// aucun argument pour le lui dire -- il lit fd 3, point final. Exposée ici
+// (plutôt que gardée locale à spawn.cpp) pour que `main.cpp`, qui pose ce
+// même numéro dans `run_renderer(3)`, n'ait plus à le retenir séparément :
+// deux littéraux qui doivent rester égaux sans rien qui les relie sont
+// exactement le genre de couplage silencieux que ce projet a déjà payé.
+inline constexpr int kEngineSocketFd = 3;
+
 // LE MOTEUR, SON PROCESSUS, ET NOTRE BOUT DU TUYAU.
 struct EngineProc {
   pid_t pid = -1;

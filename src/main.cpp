@@ -7,6 +7,7 @@
 #include <fstream>
 #include <string>
 
+#include "apps/browser/spawn.hpp"        // pour kEngineSocketFd, et pour lui seul
 #include "client/client.hpp"
 #include "client/launch.hpp"
 #include "client/restart.hpp"
@@ -72,7 +73,7 @@ int main(int argc, char** argv) {
   // ABSENTE DE LA LIGNE `usage:` PLUS BAS, délibérément : ce n'est pas un
   // mode humain, c'est le nom que le démon se donne à lui-même.
   if (argc > 1 && std::strcmp(argv[1], "--web-renderer") == 0) {
-    return sshos::web::run_renderer(3);
+    return sshos::web::run_renderer(sshos::kEngineSocketFd);
   }
 
   // A4 : current_socket_name() appelle read_boot_id(), qui lève depuis le

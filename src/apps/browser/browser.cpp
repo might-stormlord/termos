@@ -74,13 +74,18 @@ void WebApp::attach(Host& host) {
 }
 
 void WebApp::send(const web::ToEngine& m) {
-  if (!engine_.sock.valid()) return;
+  // UN MOTEUR DEJA DECLARE MORT (error_ non vide) N'EST PLUS UN
+  // DESTINATAIRE : sans cette garde, un geste tardif (une frappe apres que
+  // le moteur a raccroche) rappellerait pump_out(), qui rappellerait
+  // rearm() -- et ENREGISTRERAIT DE NOUVEAU un jeton que drop_source()
+  // vient de retirer.
+  if (!error_.empty() || !engine_.sock.valid()) return;
   out_.push(web::encode(m));
   pump_out();
 }
 
 void WebApp::pump_out() {
-  if (!engine_.sock.valid()) return;
+  if (!error_.empty() || !engine_.sock.valid()) return;
   // UN DÉBORDEMENT ICI N'EST PAS DE LA CONTRE-PRESSION. Ce sens ne porte que
   // du contrôle : s'il s'accumule, c'est que le moteur ne lit plus. On le
   // traite comme une mort, ce qu'il est fonctionnellement.
@@ -101,6 +106,20 @@ void WebApp::rearm(bool want_write) {
   token_ = host_->watch(engine_.sock.get(),
                         want_write ? (EPOLLIN | EPOLLOUT) : EPOLLIN);
   watching_write_ = want_write;
+}
+
+void WebApp::drop_source() {
+  // IDEMPOTENTE PAR CONSTRUCTION : host_->unwatch() tolere deja un jeton
+  // inconnu (son propre commentaire anticipe une application qui se
+  // debranche deux fois), et cette garde evite meme de le lui redemander.
+  // token_ = 0 EST LA PARTIE QUI COMPTE : c'est elle qui rend un second
+  // appel a on_io() avec l'ancien numero inoffensif (`token != token_`),
+  // et qui empeche rearm() de reenregistrer quoi que ce soit pour un
+  // moteur deja mort (voir la garde sur error_ dans send()/pump_out()).
+  if (token_ == 0 || host_ == nullptr) return;
+  host_->unwatch(token_);
+  token_ = 0;
+  watching_write_ = false;
 }
 
 Rect WebApp::content_rect(Size s) const {
@@ -179,6 +198,7 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
       // question.
       if (engine_.pid > 0) ::kill(-engine_.pid, SIGKILL);
       error_ = "le moteur a envoye n'importe quoi";
+      drop_source();
       host_->invalidate();
       return IoStatus::Closed;
     }
@@ -187,8 +207,11 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
   if ((events & (EPOLLHUP | EPOLLERR)) != 0) {
     // Traitement IDEMPOTENT : on_child_exit et l'EOF arrivent dans un ordre
     // NON GARANTI (§7). Celui qui passe en premier pose le message ; le
-    // second ne doit rien défaire.
+    // second ne doit rien défaire. drop_source() lui-même est idempotent
+    // (voir son commentaire), donc peu importe lequel des deux chemins
+    // (celui-ci ou on_child_exit()) l'appelle en premier.
     if (error_.empty()) error_ = "le moteur s'est arrete";
+    drop_source();
     host_->invalidate();
     return IoStatus::Closed;
   }
@@ -197,7 +220,13 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
 }
 
 void WebApp::on_child_exit(int) {
+  // MEME TRAITEMENT IDEMPOTENT QUE LA BRANCHE EPOLLHUP DE on_io() -- CE
+  // CHEMIN-CI ARRIVE PAR SIGCHLD, TOTALEMENT HORS DE L'EPOLL DE CE
+  // DESCRIPTEUR, donc lui aussi doit retirer la surveillance : rien
+  // d'autre ne le fera si l'EOF n'arrive jamais (l'enfant peut mourir
+  // sans jamais fermer proprement son bout, ou l'ordre peut s'inverser).
   if (error_.empty()) error_ = "le moteur s'est arrete";
+  drop_source();
   if (host_ != nullptr) host_->invalidate();
 }
 

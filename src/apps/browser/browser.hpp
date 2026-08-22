@@ -54,6 +54,16 @@ class WebApp : public App {
   void rearm(bool want_write);
   void draw_chrome(View v);
 
+  // RETIRE LA SURVEILLANCE DU SOCKET DU MOTEUR, et rend le jeton NEUTRE
+  // (0) : appelée par les TROIS chemins de mort du moteur (protocole
+  // félon, EPOLLHUP/ERR, fin de l'enfant). Idempotente -- host_->unwatch()
+  // tolère un jeton inconnu, et la garde `token_ == 0` évite même de le
+  // lui demander une seconde fois. SANS CET APPEL, l'epoll DE NIVEAU du
+  // démon continuerait de signaler EPOLLHUP pour ce descripteur -- quel
+  // que soit le masque enregistré -- et ferait tourner le démon ENTIER à
+  // 100 % d'un cœur, en silence, tant que la fenêtre reste ouverte.
+  void drop_source();
+
   // UNE SEULE DÉFINITION DE LA GÉOMÉTRIE, et elle prend une Size, pas une
   // View : render(), on_resize() et on_mouse() en ont besoin, et seul le
   // premier a une View sous la main. Deux calculs de la même géométrie sont

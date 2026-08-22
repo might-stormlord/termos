@@ -415,19 +415,22 @@ TEST(browser_never_talks_to_an_engine_whose_launch_failed) {
 
 TEST(browser_keeps_the_first_error_when_a_second_one_arrives) {
   // M14 : TRAITEMENT IDEMPOTENT (§7) -- on_child_exit et l'EOF arrivent dans
-  // un ordre non garanti, et rien ne garantit non plus qu'un hôte qui vient
-  // de recevoir IoStatus::Closed n'ait pas déjà un second évènement en file
-  // pour la même source. Celui qui pose le message en premier gagne ; le
-  // second ne doit rien défaire -- vérifié ici avec le message le plus
-  // spécifique des deux (le moteur félon), que le message générique de
-  // raccrochage effacerait sinon.
+  // un ordre non garanti. Celui qui pose le message en premier gagne ; le
+  // second ne doit rien défaire.
   //
-  // LE SECOND APPEL NE PORTE QUE EPOLLHUP, JAMAIS EPOLLIN : dec_.failed()
-  // est définitif (comme take_overflow(), il ne se répare pas tout seul), et
-  // un second appel qui porterait encore EPOLLIN redéclencherait la branche
-  // félonne elle-même avant d'atteindre la branche EPOLLHUP visée ici --
-  // c'est exactement ce qui a fait échouer une première version de ce cas,
-  // trouvée par la campagne de mutation.
+  // REVU EN RONDE DE CORRECTION 1 : ce cas datait d'avant drop_source().
+  // Depuis, un second appel à on_io() AVEC L'ANCIEN JETON ne peut plus
+  // jamais atteindre la branche EPOLLHUP du tout -- token_ vaut déjà 0
+  // (drop_source() l'a remis à neutre dès la détection félonne), donc
+  // `token != token_` rejette l'appel avant même d'y regarder. C'est une
+  // protection PLUS EN AMONT et STRICTEMENT PLUS FORTE que le garde
+  // `if (error_.empty())` que ce cas visait à l'origine : ce dernier devient
+  // inatteignable par construction pour un jeton périmé, donc équivalent à
+  // toute mutation qui le retirerait -- voir
+  // browser_unwatch_is_idempotent_when_hangup_arrives_before_child_exit et
+  // ..._when_child_exit_arrives_before_hangup pour l'idempotence qui compte
+  // réellement désormais (on_child_exit face à l'EOF, le seul couple qui
+  // puisse encore courir l'un contre l'autre).
   FauxMoteur m;
   WebApp app(m.launcher());
   FakeHost host;
@@ -442,9 +445,113 @@ TEST(browser_keeps_the_first_error_when_a_second_one_arrives) {
   (void)sent;
   REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Closed, true);
 
-  CHECK_EQ(app.on_io(1, EPOLLHUP) == IoStatus::Closed, true);
+  // Rejeté par `token != token_`, pas par une seconde évaluation de la
+  // branche EPOLLHUP : le jeton est déjà neutre.
+  CHECK_EQ(app.on_io(1, EPOLLHUP) == IoStatus::Ok, true);
 
   Surface s(40, 10);
   app.render(s.root());
   CHECK(s.text_row(9).find("n'importe quoi") != std::string::npos);
+}
+
+// TROUVES PAR LA REVUE (ronde de correction 1), PAS PAR MOI : IoStatus::Closed
+// ne retirait rien tout seul -- la promesse d'app.hpp (« Closed veut dire
+// cette source est morte : l'hote retire la surveillance ») n'etait
+// implementee NULLE PART. Sans drop_source(), un moteur mort resterait
+// enregistre dans l'epoll DE NIVEAU du demon, ou EPOLLHUP est signale quel
+// que soit le masque : le demon tournerait alors a 100% d'un coeur, en
+// silence, tant que la fenetre reste ouverte -- exactement le danger que le
+// demon documente deja pour son propre socket client (drop_client()).
+
+TEST(browser_unwatches_the_engine_when_it_hangs_up) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.nous.reset();  // le moteur ferme son bout
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+  REQUIRE_EQ(host.unwatched.size(), static_cast<size_t>(1));
+  CHECK_EQ(host.unwatched[0], static_cast<uint64_t>(1));
+}
+
+TEST(browser_unwatches_the_engine_when_it_sends_garbage) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  std::string faux;
+  faux += static_cast<char>(0xEE);
+  faux += std::string(4, '\0');
+  const ssize_t sent = ::write(m.nous.get(), faux.data(), faux.size());
+  (void)sent;
+  CHECK(app.on_io(1, EPOLLIN) == IoStatus::Closed);
+  REQUIRE_EQ(host.unwatched.size(), static_cast<size_t>(1));
+  CHECK_EQ(host.unwatched[0], static_cast<uint64_t>(1));
+}
+
+TEST(browser_unwatches_the_engine_when_the_child_exits_alone) {
+  // SANS AUCUN EPOLLHUP PREALABLE : Session recolte les enfants par un
+  // canal totalement separe de l'epoll de ce descripteur (SIGCHLD, pas
+  // EPOLLHUP), donc on_child_exit() doit lui aussi retirer la surveillance.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_child_exit(0);
+  REQUIRE_EQ(host.unwatched.size(), static_cast<size_t>(1));
+  CHECK_EQ(host.unwatched[0], static_cast<uint64_t>(1));
+}
+
+TEST(browser_unwatch_is_idempotent_when_hangup_arrives_before_child_exit) {
+  // L'IDEMPOTENCE QUI COMPTE : on_child_exit et l'EOF arrivent dans un ordre
+  // NON GARANTI (§7). Ici l'EOF d'abord : un seul retrait doit etre
+  // enregistre malgre les deux signaux, et le message garde celui du
+  // premier arrive.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.nous.reset();
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+  app.on_child_exit(0);
+
+  CHECK_EQ(host.unwatched.size(), static_cast<size_t>(1));
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
+}
+
+TEST(browser_unwatch_is_idempotent_when_child_exit_arrives_before_hangup) {
+  // MEME IDEMPOTENCE, AUTRE SENS : l'enfant est recolte avant que l'EOF
+  // n'atteigne le descripteur. Une fois drop_source() passe par
+  // on_child_exit(), le jeton devient neutre (0) : l'appel a on_io() qui
+  // suit, avec l'ANCIEN numero, ne correspond plus a rien et rend
+  // IoStatus::Ok -- la meme garde `token != token_` qui protege deja toute
+  // source retiree, appliquee ici un cran plus tot.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_child_exit(0);
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Ok);
+
+  CHECK_EQ(host.unwatched.size(), static_cast<size_t>(1));
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(9).find("le moteur s'est arrete") != std::string::npos);
 }

@@ -17,10 +17,8 @@
 namespace sshos {
 namespace {
 
-// Le descripteur sur lequel le moteur trouve son tuyau. Une constante, parce
-// que les deux bouts doivent s'accorder et que le moteur ne reçoit aucun
-// argument pour le lui dire.
-constexpr int kEngineSocketFd = 3;
+// kEngineSocketFd vit désormais dans spawn.hpp, partagée avec main.cpp
+// (voir son commentaire là-bas).
 
 // Plafonds du bac à sable. Généreux : ils ne sont pas là pour régler la
 // consommation d'un moteur normal, mais pour borner ce qu'un moteur COMPROMIS

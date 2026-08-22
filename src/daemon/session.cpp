@@ -824,8 +824,14 @@ void Session::on_fd_event(uint64_t key, uint32_t events) {
   if (w == nullptr || w->host == nullptr) return;  // fenêtre déjà fermée
   auto* host = static_cast<HostImpl*>(w->host.get());
   if (host->deliver(key, events) == IoStatus::Closed) {
-    // L'application a perdu sa source. Elle reste vivante : c'est à elle de
-    // décider si elle veut continuer, et Battement le fait.
+    // L'hôte retire la surveillance -- c'est ce qu'app.hpp promet depuis le
+    // jalon 2, et ce que personne n'implémentait. Sans ce retrait, une
+    // source morte reste dans un epoll DE NIVEAU où EPOLLHUP est signalé
+    // quel que soit le masque : le démon tourne alors à 100 % d'un cœur en
+    // silence, et ce tant que la fenêtre reste ouverte -- ce qu'elle est
+    // précisément faite pour rester (bande « Recharger »). L'application
+    // reste vivante : c'est à elle de décider si elle veut continuer.
+    host->unwatch(key);
   }
 }
 
