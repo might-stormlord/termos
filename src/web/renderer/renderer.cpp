@@ -118,6 +118,16 @@ bool write_all(int fd, std::string_view s) {
   return true;
 }
 
+// COMPARAISON LOCALE À CE FICHIER, PAS UN `operator==` SUR `web::Status` :
+// ce type traverse le fil, et lui ajouter une égalité serait un changement
+// de surface publique pour un besoin qui n'existe qu'ici (ronde de
+// correction 1, T4-R2). `title` n'est comparé que par prudence -- elle vaut
+// toujours "Navigateur" aujourd'hui (§6.5) -- pour ne pas dépendre de le
+// savoir à cet endroit précis du fichier.
+bool same_status(const Status& a, const Status& b) {
+  return a.tab == b.tab && a.in_seq == b.in_seq && a.title == b.title && a.url == b.url;
+}
+
 }  // namespace
 
 std::string RendererCore::feed(std::string_view bytes) {
@@ -190,11 +200,29 @@ std::string RendererCore::feed(std::string_view bytes) {
       // minimisé. Ce qui est borné, c'est l'ÉMISSION, pas le travail.
       st.pending = compose(tab, st);
     }
+
+    // Status HORS DU CRÉDIT DE Grid (ronde de correction 1, T4-R2) : voir
+    // le commentaire de `TabState::last_status`. La garde de viewport
+    // reste la MÊME que pour Grid -- pas de Status avant qu'un Viewport
+    // n'ait donné un sens à `in_seq`/`url` -- sans quoi
+    // web_renderer_says_nothing_until_it_has_a_viewport et
+    // web_renderer_says_nothing_for_a_one_sided_zero_viewport, qui exigent
+    // un `feed()` totalement muet tant qu'aucun viewport n'est connu,
+    // deviendraient fausses. ÉMIS SEULEMENT SUR CHANGEMENT (`same_status`) :
+    // sans ce filtre, un `feed()` sans rien de neuf réémettrait le même
+    // Status à chaque appel, pour toujours.
+    if (st.cols != 0 && st.rows != 0) {
+      const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
+      if (!st.last_status.has_value() || !same_status(*st.last_status, maintenant)) {
+        sortie += encode(FromEngine{maintenant});
+        st.last_status = maintenant;
+      }
+    }
+
     if (!st.credit || !st.pending.has_value()) continue;
     st.credit = false;
     st.last_sent = st.pending->seq;
     sortie += encode(FromEngine{*st.pending});
-    sortie += encode(FromEngine{Status{tab, st.in_seq, "Navigateur", st.url}});
     st.pending.reset();
   }
   return sortie;

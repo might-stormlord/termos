@@ -99,11 +99,16 @@ class WebApp : public App {
   //
   // `ack_due_ == 0` VEUT DIRE « RIEN À FAIRE », ce qui ne tient que parce
   // qu'aucune grille ne porte le numéro 0 : compose() (côté moteur) fait
-  // `++st.seq` avant d'écrire, donc la toute première grille porte 1, et
-  // web_renderer_sequence_numbers_never_repeat le garde. Le jour où
-  // quelqu'un fait repartir `seq` de zéro, le premier repeint de chaque
-  // page ne sera jamais acquitté et le navigateur se figera après une
-  // trame.
+  // `++st.seq` avant d'écrire, donc la toute première grille porte 1. Deux
+  // gardes distinctes, pas une seule (corrigé en ronde de correction 1,
+  // T4-R2 -- la première rédaction de ce commentaire en citait une qui ne
+  // couvrait que la moitié du problème) : web_renderer_sequence_numbers_
+  // never_repeat garde la CROISSANCE (deux grilles ne portent jamais le
+  // même numéro), et c'est l'assertion `REQUIRE(g0->seq != 0)` de ce même
+  // cas, sur la toute première grille jamais composée, qui garde le POINT
+  // DE DÉPART. Le jour où quelqu'un fait repartir `seq` de zéro, le premier
+  // repeint de chaque page ne sera jamais acquitté et le navigateur se
+  // figera après une trame.
   //
   // refresh_ms() s'en sert pour demander un réveil COURT (kCreditWakeMs) le
   // temps d'émettre le crédit du tour précédent ; on_refresh() le remet à

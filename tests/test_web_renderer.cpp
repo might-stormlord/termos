@@ -99,6 +99,12 @@ TEST(web_renderer_echoes_the_keystrokes_it_receives) {
   // nécessaire, pas cosmétique : sans ce crédit rendu, la grille des frappes
   // ne sortirait jamais, et le cas resterait rouge pour une raison étrangère
   // à ce qu'il vérifie (l'écho des frappes, pas le crédit).
+  //
+  // CE CAS-CI PORTE SUR Grid, PAS SUR Status : depuis la ronde de correction
+  // 1 (T4-R2), Status voyage HORS du crédit -- voir
+  // web_renderer_reports_status_even_when_no_credit_remains, qui le prouve
+  // sans jamais rendre de crédit. Grid, lui, reste borné à une trame non
+  // acquittée par onglet, et c'est ce crédit-là qu'il faut rendre ici.
   RendererCore core;
   const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
   const auto msgs_ouverture = decode_back(ouverture);
@@ -129,16 +135,17 @@ TEST(web_renderer_echoes_the_input_sequence_back_in_its_status) {
   // bande d'attente de la tâche 11 n'a aucun moyen de se déclencher, et une
   // absence de trame pendant dix secondes serait indiscernable d'un blocage.
   //
-  // MÊME GARDE QU'AU CAS PRÉCÉDENT : Status voyage COLLÉ à sa grille (même
-  // ligne d'émission dans RendererCore::feed()), donc il attend le même
-  // crédit qu'elle. Le rendre ici est donc nécessaire pour voir le Status
-  // du KeyIn, pas seulement celui -- déjà consommé -- de l'ouverture.
+  // CORRIGÉ EN RONDE DE CORRECTION 1 (T4-R2) : ce commentaire affirmait que
+  // Status voyage collé à sa grille et attend donc le même crédit -- c'était
+  // vrai à l'écriture, et c'est devenu faux : Status voyage maintenant HORS
+  // du crédit de Grid (voir `TabState::last_status`). AUCUN CRÉDIT N'EST
+  // RENDU ICI, et c'est le point : ce cas prouve que l'écho arrive quand
+  // même, alors que la grille de l'ouverture a déjà tout dépensé.
   RendererCore core;
   const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
   const auto msgs_ouverture = decode_back(ouverture);
   const Grid* g0 = first_grid(msgs_ouverture);
   REQUIRE(g0 != nullptr);
-  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
 
   const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 77, 2, U'a', 0}}}));
   bool vu = false;
@@ -164,6 +171,13 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
   const auto msgs_ouverture = decode_back(ouverture);
   const Grid* g0 = first_grid(msgs_ouverture);
   REQUIRE(g0 != nullptr);
+  // LA VRAIE GARDE DE L'INVARIANT « AUCUNE GRILLE NE PORTE 0 » (ronde de
+  // correction 1, T4-R2) : le reste de ce cas montre que les numéros
+  // CROISSENT, jamais qu'ils démarrent à 1 -- ce qui est la moitié dont
+  // dépend `ack_due_ == 0` (browser.hpp) pour signifier « rien à faire ».
+  // C'est cette assertion-ci, sur la toute première grille jamais composée
+  // par ce `RendererCore`, qui la garde vraiment.
+  REQUIRE(g0->seq != 0);
   uint32_t precedent = g0->seq;
   uint32_t a_crediter = g0->seq;
   for (int i = 0; i < 5; ++i) {
@@ -393,4 +407,87 @@ TEST(web_renderer_ignores_a_credit_for_a_tab_it_never_opened) {
   // n'est pas le cas ici, mais c'est le genre de dérive qu'un test à
   // vecteurs devrait aussi pouvoir voir.
   CHECK_EQ(core.tabs_for_tests().size(), static_cast<size_t>(1));
+}
+
+// AJOUTÉ EN RONDE DE CORRECTION 1 (T4-R2) : Status ne doit PAS attendre le
+// crédit de Grid. `in_seq` est le seul signal de « le moteur travaille
+// encore » (tâche 11) ; le faire attendre le crédit d'une grille le
+// gèlerait exactement quand il sert le plus -- pendant que l'utilisateur
+// tape et que rien ne s'affiche encore, faute de crédit disponible.
+TEST(web_renderer_reports_status_even_when_no_credit_remains) {
+  RendererCore core;
+  const std::string ouverture = core.feed(request_bytes(
+      {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "un"}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  // AUCUN CRÉDIT RENDU ICI, EXPRÈS : le crédit gratuit est déjà dépensé par
+  // l'ouverture, et rien ne le restitue.
+  const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 42, 2, U'z', 0}}}));
+  const auto msgs = decode_back(sortie);
+  CHECK(first_grid(msgs) == nullptr);   // toujours aucun credit : pas de grille
+  bool vu = false;
+  for (const auto& m : msgs) {
+    if (const Status* st = std::get_if<Status>(&m)) {
+      CHECK_EQ(st->in_seq, 42u);
+      vu = true;
+    }
+  }
+  CHECK(vu);
+}
+
+// TROUVÉ PAR LA CAMPAGNE DE MUTATION DE LA RONDE DE CORRECTION 1 (M23),
+// PAS DANS LE BRIEF : sans mettre à jour `last_status` après émission,
+// celui-ci reste `nullopt` pour toujours, et le filtre `same_status` ne
+// filtre plus rien -- chaque `feed()` réémettrait le même Status, à
+// l'infini, même quand rien de pertinent n'a changé.
+TEST(web_renderer_does_not_repeat_an_unchanged_status) {
+  RendererCore core;
+  const std::string ouverture = core.feed(request_bytes(
+      {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "un"}}}));
+  bool vu_ouverture = false;
+  for (const auto& m : decode_back(ouverture)) {
+    if (std::get_if<Status>(&m) != nullptr) vu_ouverture = true;
+  }
+  CHECK(vu_ouverture);
+
+  // Un Credit pour un AUTRE onglet ne touche à rien de l'état du nôtre :
+  // in_seq et url restent identiques -- aucun second Status ne doit sortir.
+  const std::string rien = core.feed(request_bytes({ToEngine{Credit{99, 0}}}));
+  bool vu_encore = false;
+  for (const auto& m : decode_back(rien)) {
+    if (std::get_if<Status>(&m) != nullptr) vu_encore = true;
+  }
+  CHECK(!vu_encore);
+}
+
+// TROUVÉ PAR LA CAMPAGNE DE MUTATION DE LA RONDE DE CORRECTION 1 (M19),
+// PAS DANS LE BRIEF : `same_status` doit comparer `url`, pas seulement
+// `in_seq` -- sinon un Navigate qui change l'URL sans qu'aucune frappe
+// n'arrive entre-temps (in_seq inchangé) ne rendrait plus jamais de
+// Status, et la barre d'adresse resterait périmée.
+TEST(web_renderer_reports_status_when_only_the_url_changes) {
+  RendererCore core;
+  const std::string ouverture = core.feed(request_bytes(
+      {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "un"}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  bool vu = false;
+  for (const auto& m : msgs_ouverture) {
+    if (const Status* st = std::get_if<Status>(&m)) {
+      CHECK_EQ(st->url, std::string("un"));
+      vu = true;
+    }
+  }
+  REQUIRE(vu);
+
+  // NAVIGATE SEUL, in_seq INCHANGÉ (toujours 0) : seule l'URL bouge.
+  const std::string sortie = core.feed(request_bytes({ToEngine{Navigate{0, "deux"}}}));
+  bool vu2 = false;
+  for (const auto& m : decode_back(sortie)) {
+    if (const Status* st = std::get_if<Status>(&m)) {
+      CHECK_EQ(st->url, std::string("deux"));
+      vu2 = true;
+    }
+  }
+  CHECK(vu2);
 }

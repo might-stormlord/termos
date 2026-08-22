@@ -47,6 +47,16 @@ struct TabState {
   // séquence -- passée ou future -- ne débloque rien (voir la branche
   // Credit de RendererCore::feed()).
   uint32_t last_sent = 0;
+
+  // LE DERNIER Status ÉMIS. Status voyage HORS du crédit de Grid (ronde de
+  // correction 1, T4-R2) : `in_seq` est le seul signal de « le moteur
+  // travaille encore » (tâche 11), et le lier au crédit d'une grille le
+  // gèlerait pendant qu'il sert le plus -- l'utilisateur tape, rien ne
+  // s'affiche encore faute de crédit, et la bande d'attente devrait
+  // pourtant voir l'écho bouger. `optional`, pas un simple drapeau : c'est
+  // la valeur elle-même qu'on compare pour n'émettre QUE sur changement
+  // (voir `same_status()` dans renderer.cpp), jamais à chaque `feed()`.
+  std::optional<Status> last_status;
 };
 
 // LE MOTEUR, ET IL EST PUR : ni descripteur, ni horloge, ni processus.

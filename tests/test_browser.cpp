@@ -385,7 +385,7 @@ TEST(browser_credits_the_number_it_painted_even_if_a_newer_frame_arrived_since) 
   (void)app.on_io(1, EPOLLIN);
 
   Surface s(40, 10);
-  app.render(s.root());   // peint g1 (seq=7), pose l'acquittement a 7
+  app.render(s.root());   // peint g1 (seq=7), pose l'acquittement à 7
 
   web::Grid g2 = grid_saying(40, 8, 0, "deux");
   g2.seq = 8;
