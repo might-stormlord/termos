@@ -37,13 +37,9 @@ class Interrupt {
   // rien conclure ; un drapeau sans pompe n'est jamais levé pendant le seul
   // moment où il servirait.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (ruling T6-R2) : aucun appelant de
-  // production aujourd'hui -- la tâche 6 pose la couture avant que la
-  // branche `Stop` du moteur (RendererCore::feed(), tâche 9 bis) n'existe
-  // pour la lever. CE PARAGRAPHE DOIT ÊTRE RETIRÉ le jour où cette branche
-  // appelle request_stop() : une orpheline déclarée qui survit à son
-  // appelant devient un commentaire qui ment, et ce jalon en a déjà réparé
-  // deux.
+  // APPELANT DE PRODUCTION (tâche 9 bis) : la branche `Stop` de
+  // `RendererCore::run()` -- voir web/renderer/renderer.cpp -- qui l'appelle
+  // dès qu'un `Stop` sort de `inbox_`.
   void request_stop() { stopped_ = true; }
 
   // LE DRAPEAU, LU PAR LES BOUCLES LONGUES. Premier appelant de production :

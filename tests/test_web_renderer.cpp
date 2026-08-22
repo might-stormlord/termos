@@ -1,11 +1,19 @@
 #include "web/renderer/renderer.hpp"
 
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "common/paths.hpp"
 #include "daemon/journal.hpp"
 #include "harness.hpp"
+#include "input/events.hpp"
+#include "web/engine/page.hpp"
 #include "web/wire/wire.hpp"
 
 using namespace sshos;
@@ -47,6 +55,20 @@ std::string request_bytes(std::initializer_list<ToEngine> msgs) {
   std::string fil;
   for (const ToEngine& m : msgs) fil += encode(m);
   return fil;
+}
+
+// COMPTE LES layout() RÉELS D'UN ONGLET, EN PASSANT PAR LA VRAIE Page --
+// PAS PAR UN ACCESSEUR _for_tests DÉDIÉ SUR RendererCore : `TabState::page`
+// porte l'interface `Page`, et `layout_count_for_tests()` n'existe que sur
+// `PlainTextPage`. Le static_cast est sûr ici, et seulement ici : au J1, le
+// SEUL type concret que RendererCore construit derrière `Page` est
+// `PlainTextPage` (voir la branche Navigate de RendererCore::run()) --
+// le document HTML du J4 introduira un second type, et ce cast-là devra
+// alors redevenir un dynamic_cast ou disparaître.
+uint32_t layout_count(const RendererCore& core, TabId tab) {
+  const auto it = core.tabs_for_tests().find(tab);
+  if (it == core.tabs_for_tests().end() || !it->second.page) return 0;
+  return static_cast<const PlainTextPage&>(*it->second.page).layout_count_for_tests();
 }
 
 }  // namespace
@@ -96,7 +118,10 @@ TEST(web_renderer_says_nothing_for_a_one_sided_zero_viewport) {
   CHECK(!core.failed());
 }
 
-TEST(web_renderer_paints_the_url_it_was_given) {
+// LE CRITÈRE N° 2 DU §14.5, ENFIN ATTEIGNABLE (tâche 9 bis) : compose() ne
+// peint plus la STUB de la tâche 3 (bannière, URL en clair, écho des
+// frappes) -- il charge, met en page et peint le VRAI contenu du fichier.
+TEST(web_renderer_paints_the_contents_of_a_local_file) {
   RendererCore core;
   const std::string sortie = core.feed(request_bytes({
       ToEngine{Open{0}},
@@ -106,45 +131,59 @@ TEST(web_renderer_paints_the_url_it_was_given) {
   const auto msgs = decode_back(sortie);
   const Grid* g = first_grid(msgs);
   REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 1).find("file:///etc/os-release") != std::string::npos);
+  // /etc/os-release porte NAME= sur toute distribution Linux standard --
+  // present ici pour prouver que c'est le CONTENU du fichier qui est peint,
+  // pas son URL (ce que l'ancien bouchon de la tâche 3 peignait à la
+  // rangée 1).
+  bool trouve = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("NAME=") != std::string::npos) { trouve = true; break; }
+  }
+  CHECK(trouve);
 }
 
-TEST(web_renderer_echoes_the_keystrokes_it_receives) {
-  // DEPUIS LA TÂCHE 4, L'OUVERTURE (Open+Viewport) CONSOMME DÉJÀ LE CRÉDIT
-  // GRATUIT -- elle compose et émet sa propre grille dès que la taille est
-  // connue (voir web_renderer_shows_the_viewport_size_at_exactly_six_rows,
-  // qui le prouve indépendamment). Le rendre ici avant les frappes est donc
-  // nécessaire, pas cosmétique : sans ce crédit rendu, la grille des frappes
-  // ne sortirait jamais, et le cas resterait rouge pour une raison étrangère
-  // à ce qu'il vérifie (l'écho des frappes, pas le crédit).
-  //
-  // CE CAS-CI PORTE SUR Grid, PAS SUR Status : depuis la ronde de correction
-  // 1 (T4-R2), Status voyage HORS du crédit -- voir
-  // web_renderer_reports_status_even_when_no_credit_remains, qui le prouve
-  // sans jamais rendre de crédit. Grid, lui, reste borné à une trame non
-  // acquittée par onglet, et c'est ce crédit-là qu'il faut rendre ici.
-  RendererCore core;
-  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
-  const auto msgs_ouverture = decode_back(ouverture);
-  const Grid* g0 = first_grid(msgs_ouverture);
-  REQUIRE(g0 != nullptr);
-  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+// DÉFAUT N° 10 DU §9 BIS DE REPRISE.md, CORRIGÉ ICI (revue de la tâche 9) :
+// aucun test, avant celui-ci, ne construisait une Request via le VRAI
+// parse_url() -- chaque cas de test_web_loader.cpp fabrique son Url à la
+// main. Le contrat « parse_url produit un chemin percent-encodé » / «
+// load_file le décode » n'avait donc jamais été exercé de bout en bout.
+// Un nom de fichier avec une ESPACE force parse_url() à produire un « %20 »
+// réel, que load_file() doit décoder pour retrouver le fichier.
+TEST(web_renderer_navigates_through_a_percent_encoded_path_to_a_real_file) {
+  const std::string chemin = "/var/tmp/termos_9bis fichier avec espace.txt";
+  const std::string contenu = "bonjour depuis un fichier dont le nom contient une espace\n";
 
+  const int fd = ::open(chemin.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+  REQUIRE(fd >= 0);
+  const ssize_t ecrit = ::write(fd, contenu.data(), contenu.size());
+  (void)ecrit;
+  ::close(fd);
+  struct UnlinkGuard {
+    std::string p;
+    ~UnlinkGuard() { ::unlink(p.c_str()); }
+  } guard{chemin};
+
+  RendererCore core;
+  // LA CHAÎNE TAPÉE PORTE UNE ESPACE LITTÉRALE, PAS UN « %20 » DÉJÀ ÉCRIT À
+  // LA MAIN : c'est parse_url() qui doit la percent-encoder (comme le
+  // ferait un utilisateur tapant une vraie URL), et load_file() qui doit la
+  // décoder pour ouvrir le VRAI chemin sur disque.
   const std::string sortie = core.feed(request_bytes({
-      ToEngine{KeyIn{0, 1, 2, U'o', 0}},
-      ToEngine{KeyIn{0, 2, 2, U'k', 0}},
+      ToEngine{Open{0}},
+      ToEngine{Viewport{0, 80, 10}},
+      ToEngine{Navigate{0, "file://" + chemin}},
   }));
-  // LIÉ À UN NOM AVANT L'APPEL : decode_back(sortie) rend un vecteur
-  // TEMPORAIRE, et first_grid() en rendrait un pointeur qui pendrait dès la
-  // fin de l'expression complète (le temporaire est détruit juste après),
-  // exactement le use-after-free que confirme ASan si on écrit
-  // `first_grid(decode_back(sortie))` en une seule expression. Corrigé ici
-  // comme dans web_renderer_paints_the_url_it_was_given, le seul des huit cas
-  // de ce fichier qui prenait déjà ce détour.
   const auto msgs = decode_back(sortie);
   const Grid* g = first_grid(msgs);
   REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 3).find("frappes : ok") != std::string::npos);
+  bool trouve = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("bonjour depuis un fichier") != std::string::npos) {
+      trouve = true;
+      break;
+    }
+  }
+  CHECK(trouve);
 }
 
 TEST(web_renderer_echoes_the_input_sequence_back_in_its_status) {
@@ -254,73 +293,6 @@ TEST(web_renderer_forgets_a_closed_tab) {
 // quatre cas qui suivent, chacun aux FRONTIÈRES EXACTES de compose() -- voir
 // task-3-report.md pour la correspondance avec les survivantes.
 
-TEST(web_renderer_shows_the_url_row_at_exactly_two_rows) {
-  // La rangée d'URL n'apparaît qu'à `rows > 1` : à deux rangées pile, elle
-  // doit déjà être là.
-  RendererCore core;
-  const std::string sortie = core.feed(request_bytes({
-      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 2}}, ToEngine{Navigate{0, "u"}},
-  }));
-  const auto msgs = decode_back(sortie);
-  const Grid* g = first_grid(msgs);
-  REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 1).find("u") != std::string::npos);
-}
-
-TEST(web_renderer_shows_the_keystroke_row_at_exactly_four_rows) {
-  // La rangée d'écho n'apparaît qu'à `rows > 3` : à quatre rangées pile,
-  // elle doit déjà être là.
-  //
-  // L'OUVERTURE CONSOMME LE CRÉDIT GRATUIT (tâche 4) : la rendre avant la
-  // frappe, sans quoi la grille de la frappe ne sortirait jamais.
-  RendererCore core;
-  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 4}}}));
-  const auto msgs_ouverture = decode_back(ouverture);
-  const Grid* g0 = first_grid(msgs_ouverture);
-  REQUIRE(g0 != nullptr);
-  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
-
-  const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 1, 2, U'z', 0}}}));
-  const auto msgs = decode_back(sortie);
-  const Grid* g = first_grid(msgs);
-  REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 3).find("frappes : z") != std::string::npos);
-}
-
-TEST(web_renderer_shows_the_viewport_size_at_exactly_six_rows) {
-  // La rangée de taille n'apparaît qu'à `rows > 5` : à six rangées pile,
-  // elle doit déjà être là, avec les vraies dimensions (pas "0 x 0").
-  RendererCore core;
-  const std::string sortie =
-      core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 42, 6}}}));
-  const auto msgs = decode_back(sortie);
-  const Grid* g = first_grid(msgs);
-  REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 5).find("42 x 6") != std::string::npos);
-}
-
-TEST(web_renderer_does_not_echo_a_del_character) {
-  // L'ÉCHO SE BORNE AUX IMPRIMABLES ASCII, `< 0x7F` compris : DEL (0x7F) ne
-  // doit pas s'insérer entre "frappes : " et la frappe suivante.
-  //
-  // L'OUVERTURE CONSOMME LE CRÉDIT GRATUIT (tâche 4) : la rendre avant les
-  // frappes, sans quoi leur grille ne sortirait jamais.
-  RendererCore core;
-  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
-  const auto msgs_ouverture = decode_back(ouverture);
-  const Grid* g0 = first_grid(msgs_ouverture);
-  REQUIRE(g0 != nullptr);
-  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
-
-  const std::string sortie = core.feed(request_bytes({
-      ToEngine{KeyIn{0, 1, 2, 0x7F, 0}},
-      ToEngine{KeyIn{0, 2, 2, U'y', 0}},
-  }));
-  const auto msgs = decode_back(sortie);
-  const Grid* g = first_grid(msgs);
-  REQUIRE(g != nullptr);
-  CHECK(row_text(*g, 3).find("frappes : y") != std::string::npos);
-}
 
 TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
   // LA PREMIÈRE EST GRATUITE, les suivantes se paient. Sans cette garde, un
@@ -328,20 +300,23 @@ TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
   // l'OutQueue du CLIENT -- 1 Mo -- et un débordement Dirty ferme la session.
   //
   // OUVERTURE ET NAVIGATE DANS LE MÊME feed() : Open+Viewport composent et
-  // émettent déjà tout seuls dès que la taille est connue (voir
-  // web_renderer_shows_the_viewport_size_at_exactly_six_rows), donc les
-  // séparer consommerait la grille GRATUITE sur une réponse jetée -- avant
-  // même que "un" soit envoyé -- et fausserait ce cas précis, qui vérifie
-  // JUSTEMENT ce qui se passe autour de cette première grille.
+  // émettent déjà tout seuls dès que la taille est connue, donc les séparer
+  // consommerait la grille GRATUITE sur une réponse jetée -- avant même que
+  // "un" soit envoyé -- et fausserait ce cas précis, qui vérifie JUSTEMENT
+  // ce qui se passe autour de cette première grille.
+  //
+  // « un » ET « two_labels » NE SONT PAS DES URL VALIDES (aucun schéma,
+  // aucune base) : depuis la tâche 9 bis, parse_url() échoue sur les deux,
+  // et chacune devient une page d'erreur qui NOMME l'entrée fautive --
+  // exactement ce qui permet à ce cas de vérifier, comme avant, que c'est
+  // la SECONDE qui gagne, jamais la première ni les deux empilées.
   RendererCore core;
   const std::string a = core.feed(request_bytes(
       {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "un"}}}));
-  // NOMMÉ AVANT DÉRÉFÉRENCEMENT : voir le commentaire de
-  // web_renderer_paints_the_url_it_was_given plus haut dans ce fichier --
-  // decode_back(a) rend un vecteur TEMPORAIRE, et le déréférencer après la
-  // fin de cette instruction (g1->seq, plus bas) serait un
-  // use-after-free (ASan le confirme). Le nommer garde le vecteur en vie
-  // jusqu'à la fin de la fonction.
+  // NOMMÉ AVANT DÉRÉFÉRENCEMENT : decode_back(a) rend un vecteur TEMPORAIRE,
+  // et le déréférencer après la fin de cette instruction (g1->seq, plus
+  // bas) serait un use-after-free (ASan le confirme). Le nommer garde le
+  // vecteur en vie jusqu'à la fin de la fonction.
   const auto msgs_a = decode_back(a);
   const Grid* g1 = first_grid(msgs_a);
   REQUIRE(g1 != nullptr);
@@ -354,9 +329,14 @@ TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
   const auto msgs_c = decode_back(c);
   const Grid* g2 = first_grid(msgs_c);
   REQUIRE(g2 != nullptr);
-  // SUPERSÉDÉE, JAMAIS PERDUE : c'est « two_labels » qui arrive, pas « un » à
-  // nouveau, et surtout pas les deux à la suite.
-  CHECK(row_text(*g2, 1).find("two_labels") != std::string::npos);
+  // SUPERSÉDÉE, JAMAIS PERDUE : c'est l'erreur nommant « two_labels » qui
+  // arrive, pas celle de « un » à nouveau, et surtout pas les deux à la
+  // suite.
+  bool trouve = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("two_labels") != std::string::npos) { trouve = true; break; }
+  }
+  CHECK(trouve);
 }
 
 TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
@@ -369,13 +349,17 @@ TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
   // précédent -- Open+Viewport composent et émettent déjà tout seuls, donc
   // les séparer jetterait la grille GRATUITE avant tout Navigate.
   RendererCore core;
-  const std::string a = core.feed(
-      request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "a"}}}));
+  const std::string a = core.feed(request_bytes(
+      {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}},
+       ToEngine{Navigate{0, "data:text/plain,minimisee mais toujours composee"}}}));
   const auto msgs_a = decode_back(a);   // même garde qu'au cas précédent
   const Grid* g1 = first_grid(msgs_a);
   REQUIRE(g1 != nullptr);
   const uint32_t seq1 = g1->seq;
 
+  // Cinquante frappes ORDINAIRES (ni PgUp ni PgDn, donc aucun défilement) :
+  // chacune marque `dirty`, donc chacune recompose -- mais sans crédit,
+  // AUCUNE ne sort.
   for (int i = 0; i < 50; ++i) {
     const std::string rien = core.feed(request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'z', 0}}}));
     REQUIRE(first_grid(decode_back(rien)) == nullptr);
@@ -385,8 +369,17 @@ TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
   const auto msgs_c = decode_back(c);
   const Grid* g2 = first_grid(msgs_c);
   REQUIRE(g2 != nullptr);
-  // Cinquante frappes, UNE seule grille, et elle porte les cinquante.
-  CHECK(row_text(*g2, 3).find("zzz") != std::string::npos);
+  // Cinquante frappes, UNE seule grille -- et son contenu est TOUJOURS
+  // exact : composer sans relâche pendant que la fenêtre est minimisée n'a
+  // corrompu ni la page ni le défilement.
+  bool trouve = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("minimisee mais toujours composee") != std::string::npos) {
+      trouve = true;
+      break;
+    }
+  }
+  CHECK(trouve);
 }
 
 TEST(web_renderer_ignores_a_credit_for_a_sequence_it_never_sent) {
@@ -590,4 +583,792 @@ TEST(web_renderer_journal_path_lives_beside_the_daemon_journal) {
   } else {
     ::unsetenv("XDG_DATA_HOME");
   }
+}
+
+// ----------------------------------------------------------------------
+// TÂCHE 9 BIS : LE MOTEUR CHARGE, MET EN PAGE ET PEINT POUR DE VRAI.
+// ----------------------------------------------------------------------
+
+namespace {
+size_t non_space(const std::string& s) {
+  size_t n = 0;
+  for (char c : s) {
+    if (c != ' ') ++n;
+  }
+  return n;
+}
+
+// UN FICHIER JETABLE SOUS /var/tmp (jamais /tmp -- tmpfs de 2,7 Go déjà
+// rempli une fois par un essai de compilation). RAII : supprimé même si un
+// REQUIRE rend la main tôt.
+struct TempFile {
+  std::string path;
+  explicit TempFile(const std::string& name, const std::string& content) {
+    path = "/var/tmp/" + name;
+    const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+      const ssize_t ignore = ::write(fd, content.data(), content.size());
+      (void)ignore;
+      ::close(fd);
+    }
+  }
+  ~TempFile() { ::unlink(path.c_str()); }
+  TempFile(const TempFile&) = delete;
+  TempFile& operator=(const TempFile&) = delete;
+};
+}  // namespace
+
+// CRITÈRE N° 3 DU §14.5 : Viewport -> layout() -> une grille différente.
+TEST(web_renderer_rewraps_when_the_viewport_narrows) {
+  RendererCore core;
+  const std::string url =
+      "data:text/plain,un deux trois quatre cinq six sept huit neuf dix";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const std::string large = row_text(*g1, 0);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{Viewport{0, 5, 20}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  const std::string narrow = row_text(*g2, 0);
+
+  CHECK(narrow != large);
+  // UNE RANGEE DE 5 COLONNES TIENT MOINS DE MOTS QU'UNE DE 60 : le repli
+  // greedy commence par les MÊMES mots dans les deux cas, donc la rangée 0
+  // large ne peut porter QUE AUTANT, ou plus, de caractères utiles.
+  CHECK(non_space(large) > non_space(narrow));
+}
+
+// LE COMPTEUR DE layout() NE BOUGE PAS après cent défilements : la
+// propriété qui décide de tout ce jalon (page.hpp). Repeindre depuis une
+// liste d'affichage ≈ 50 µs, une mise en page complète ≈ 1 ms, le budget de
+// trame est 33 ms.
+TEST(web_renderer_scrolling_does_not_relayout) {
+  RendererCore core;
+  // « %0A », PAS UN VRAI '\n' DANS LA CHAÎNE C++ : le prétraitement WHATWG
+  // (url.cpp:760) retire tout tabulation/retour à la ligne LITTÉRAL d'une
+  // URL avant même l'analyse -- percent-encodé, «%0A» traverse intact et
+  // load_data_url() le décode en un vrai octet 0x0A dans le corps.
+  const std::string url =
+      "data:text/plain,ligne1%0Aligne2%0Aligne3%0Aligne4%0Aligne5%0A"
+      "ligne6%0Aligne7%0Aligne8%0Aligne9%0Aligne10";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 3}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const uint32_t apres_chargement = layout_count(core, 0);
+  CHECK(apres_chargement >= 1);
+  const std::string rangee0_avant = row_text(*g1, 0);
+
+  bool a_bouge = false;
+  uint32_t seq = g1->seq;
+  for (int i = 0; i < 100; ++i) {
+    (void)core.feed(request_bytes({ToEngine{Credit{0, seq}}}));
+    const std::string s = core.feed(request_bytes({
+        ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), static_cast<uint16_t>(Key::PgDn),
+                       0, 0}},
+    }));
+    // NOMMÉ AVANT DÉRÉFÉRENCEMENT : decode_back(s) rend un vecteur
+    // TEMPORAIRE, et first_grid(decode_back(s)) rendrait un pointeur qui
+    // pendrait dès la fin de cette instruction (le temporaire est détruit
+    // juste après) -- exactement le use-after-free que confirme ASan.
+    const auto msgs = decode_back(s);
+    const Grid* g = first_grid(msgs);
+    if (g == nullptr) continue;
+    seq = g->seq;
+    // PgDn DOIT VRAIMENT DÉFILER (pas seulement « ne pas relayouter ») :
+    // sans cette assertion, un scroll_by() qui ne ferait jamais rien
+    // survivrait à ce cas entier -- il ne relayoute jamais lui non plus.
+    if (row_text(*g, 0) != rangee0_avant) a_bouge = true;
+  }
+  CHECK(a_bouge);
+  CHECK_EQ(layout_count(core, 0), apres_chargement);
+}
+
+// DÉFILER SOUS LA FIN NE PEINT PAS DU VIDE AU HASARD : sur un document
+// COURT, PgDn répété reste borné à zéro (rien à défiler), et la seule ligne
+// du document reste visible.
+TEST(web_renderer_scroll_is_clamped_to_the_document) {
+  RendererCore core;
+  const std::string url = "data:text/plain,une seule ligne";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 5}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  CHECK(row_text(*g1, 0).find("une seule ligne") != std::string::npos);
+
+  uint32_t seq = g1->seq;
+  for (int i = 0; i < 10; ++i) {
+    (void)core.feed(request_bytes({ToEngine{Credit{0, seq}}}));
+    const std::string s = core.feed(request_bytes({
+        ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), static_cast<uint16_t>(Key::PgDn),
+                       0, 0}},
+    }));
+    // NOMMÉ AVANT DÉRÉFÉRENCEMENT : même raison que ci-dessus.
+    const auto msgs = decode_back(s);
+    const Grid* g = first_grid(msgs);
+    if (g == nullptr) continue;
+    seq = g->seq;
+    CHECK(row_text(*g, 0).find("une seule ligne") != std::string::npos);
+  }
+}
+
+// JAMAIS UN ÉCRAN VIDE : une URL invalide, un fichier absent, un schéma non
+// supporté peignent tous une page qui NOMME la raison portée par
+// Response::error -- le même argument que la bande d'erreur de la tâche 5.
+TEST(web_renderer_names_the_reason_a_url_could_not_be_loaded) {
+  struct Cas {
+    std::string url;
+    std::string doit_contenir;
+  };
+  const std::vector<Cas> cas = {
+      {"file:///var/tmp/termos_9bis_ce_fichier_n_existe_pas.txt", "ouvrir"},
+      {"https://example.invalid/", "schema"},
+      {"un truc qui n'est pas une url", "invalide"},
+  };
+  for (const Cas& c : cas) {
+    RendererCore core;
+    const std::string sortie = core.feed(request_bytes({
+        ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, c.url}},
+    }));
+    const auto msgs = decode_back(sortie);
+    const Grid* g = first_grid(msgs);
+    CHECK(g != nullptr);
+    if (g == nullptr) continue;
+
+    bool nomme = false;
+    bool non_vide = false;
+    for (uint16_t y = 0; y < g->rows; ++y) {
+      const std::string t = row_text(*g, y);
+      if (t.find(c.doit_contenir) != std::string::npos) nomme = true;
+      if (non_space(t) > 0) non_vide = true;
+    }
+    CHECK(nomme);
+    CHECK(non_vide);
+  }
+}
+
+// `Stop` A UN APPELANT, ET LA COUTURE DE LA TÂCHE 6 AUSSI : une mise en
+// page assez longue pour que plusieurs consultations d'Interrupt aient
+// lieu s'arrête bien avant d'avoir traité tout le document.
+TEST(web_renderer_stop_aborts_a_long_layout) {
+  // UN FICHIER, PAS UN data: GÉANT : Navigate.url est plafonné à
+  // kMaxUrlBytes (64 Kio, web/wire/wire.cpp) -- un data: de deux millions
+  // de caractères ferait échouer le DÉCODAGE de la trame elle-même
+  // (frames_.fail(), RendererCore définitivement `failed()`), bien avant
+  // d'atteindre parse_url(). Le corps, lui, n'est borné que par
+  // Loader::kMaxDataUrlBytes une fois LU depuis Response::body -- d'où un
+  // vrai fichier sur disque.
+  const std::string enorme(2'000'000, 'x');
+  TempFile fichier("termos_9bis_enorme.txt", enorme);
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+
+  // DÉJÀ DANS LE TUBE AVANT feed() : pump() le lira PENDANT la mise en
+  // page, sans le traiter -- exactement ce que ce cas doit prouver.
+  const std::string stop_bytes = encode(ToEngine{Stop{0}});
+  REQUIRE(::write(fds[1], stop_bytes.data(), stop_bytes.size()) ==
+          static_cast<ssize_t>(stop_bytes.size()));
+
+  // UN SEUL MOT GÉANT (aucun espace) : wrap_line() poll() À CHAQUE GLYPHE
+  // sur cette branche dégénérée -- assez pour qu'une consultation
+  // d'Interrupt ait lieu bien avant la fin des 2 000 000 caractères.
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  REQUIRE(it->second.page != nullptr);
+  // 2 000 000 caractères sur 80 colonnes demanderaient environ 25 000
+  // rangées si la mise en page était allée jusqu'au bout : très en-deçà,
+  // c'est la preuve de l'arrêt prématuré.
+  CHECK(it->second.page->height() < 1000u);
+}
+
+// `pump()` ALIMENTE, IL NE TRAITE PAS : un `Navigate` arrivé PENDANT une
+// mise en page longue n'est traité qu'APRÈS elle, jamais pendant -- sans
+// quoi le document bougerait sous les pieds de celui qui le parcourt.
+TEST(web_renderer_a_navigate_arriving_during_a_long_layout_is_handled_after_it) {
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  const std::string a =
+      core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+  const auto msgs_a = decode_back(a);
+  const Grid* g0 = first_grid(msgs_a);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
+  // DÉJÀ DANS LE TUBE AVANT LA MISE EN PAGE ÉNORME : un Stop (pour que ce
+  // cas reste rapide, comme web_renderer_stop_aborts_a_long_layout) SUIVI
+  // d'un second Navigate, qui ne doit être traité qu'une fois la première
+  // mise en page revenue.
+  const std::string queued =
+      encode(ToEngine{Stop{0}}) +
+      encode(ToEngine{Navigate{0, "data:text/plain,0123456789 fin de la seconde page"}});
+  REQUIRE(::write(fds[1], queued.data(), queued.size()) ==
+          static_cast<ssize_t>(queued.size()));
+
+  // UN FICHIER, PAS UN data: GÉANT : même raison que
+  // web_renderer_stop_aborts_a_long_layout -- Navigate.url est plafonné à
+  // kMaxUrlBytes (64 Kio).
+  const std::string enorme(2'000'000, 'x');
+  TempFile fichier("termos_9bis_enorme_2.txt", enorme);
+  const std::string b =
+      core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g = first_grid(msgs_b);
+  REQUIRE(g != nullptr);
+
+  bool trouve = false;
+  bool contamine = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    const std::string t = row_text(*g, y);
+    if (t.find("fin de la seconde page") != std::string::npos) trouve = true;
+    if (t.find('x') != std::string::npos) contamine = true;
+  }
+  CHECK(trouve);
+  CHECK(!contamine);
+}
+
+// LE CHARGEMENT PRÉCÉDENT EST ANNULÉ, PAS EMPILÉ -- ET Loader::cancel()
+// GAGNE SON APPELANT DE PRODUCTION.
+// PAS SEULEMENT « LA SECONDE GAGNE » -- CE QUE apply_response() PROUVERAIT
+// DÉJÀ TOUT SEUL PAR SON FILTRE D'IDENTIFIANT, cancel() OU PAS (voir le
+// commentaire de ce filtre dans renderer.cpp) : la vraie preuve que
+// Loader::cancel() a un effet est que la PREMIÈRE requête n'est JAMAIS
+// SERVIE DU TOUT, pas seulement ignorée une fois revenue. Un fichier ÉNORME
+// pour la première navigation rend ceci mesurable SANS HORLOGE : le lire
+// (si, par bogue, cancel() ne l'empêchait pas) ferait consulter au moins
+// une fois la Source de l'Interrupt PARTAGÉ (kPollInterval = 256 lectures
+// de 64 Kio chacune) ; l'annulation le maintient à zéro.
+TEST(web_renderer_a_second_navigate_cancels_the_first) {
+  const std::string enorme(20u * 1024u * 1024u, 'x');  // ~320 blocs de 64 Kio
+  TempFile premier("termos_9bis_jamais_servi.txt", enorme);
+  const std::string petit_contenu = "seconde page";
+  TempFile second("termos_9bis_servie.txt", petit_contenu);
+
+  RendererCore core;
+  // UNE SOURCE QUI NE DIT JAMAIS D'ARRÊTER, MAIS QUI EXISTE : sans elle,
+  // Interrupt::poll() rend la main à sa toute première ligne (« sans
+  // source ne s'arrête jamais ») et n'incrémente MÊME PAS son compteur --
+  // polls_for_tests() resterait à zéro quoi qu'il arrive, et ce cas ne
+  // prouverait rien du tout.
+  Interrupt interrupt([] { return false; });
+  core.set_interrupt(interrupt);
+
+  const std::string sortie = core.feed(request_bytes({
+      ToEngine{Open{0}},
+      ToEngine{Viewport{0, 60, 10}},
+      ToEngine{Navigate{0, "file://" + premier.path}},
+      ToEngine{Navigate{0, "file://" + second.path}},
+  }));
+  const auto msgs = decode_back(sortie);
+  const Grid* g = first_grid(msgs);
+  REQUIRE(g != nullptr);
+  bool trouve_seconde = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find(petit_contenu) != std::string::npos) trouve_seconde = true;
+  }
+  CHECK(trouve_seconde);
+  // LA PREUVE QUI DISTINGUE cancel() DE LA SEULE SUPERSESSION PAR
+  // IDENTIFIANT : si le premier fichier (≈320 blocs de 64 Kio) avait été lu
+  // -- même pour rien, même son résultat aussitôt jeté -- au moins un de
+  // ces blocs aurait fait franchir kPollInterval à l'Interrupt partagé.
+  CHECK_EQ(interrupt.polls_for_tests(), static_cast<size_t>(0));
+}
+
+// PgDn/PgUp AVANT TOUTE NAVIGATION (aucune page chargée) NE DOIT JAMAIS
+// FAIRE PLANTER LE MOTEUR : scroll_by() garde `st.page` en premier, et
+// c'est cette garde-ci qui l'exerce -- rien d'autre dans ce fichier n'a de
+// raison d'envoyer PgDn sans qu'aucune page n'existe.
+TEST(web_renderer_page_down_before_any_page_is_loaded_does_not_crash) {
+  RendererCore core;
+  const std::string sortie = core.feed(request_bytes({
+      ToEngine{Open{0}},
+      ToEngine{Viewport{0, 40, 10}},
+      ToEngine{KeyIn{0, 1, static_cast<uint16_t>(Key::PgDn), 0, 0}},
+  }));
+  CHECK(!core.failed());
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  CHECK(it->second.page == nullptr);
+  CHECK_EQ(it->second.scroll, 0u);
+}
+
+// TUE M9 (« apply_response ne remet pas scroll à zéro ») : défiler UNE
+// page, puis naviguer vers une AUTRE, plus courte que le défilement
+// accumulé -- si le défilement n'était pas remis à zéro, la nouvelle page
+// se peindrait ENTIÈREMENT VIDE (`abs_row >= rows_.size()` pour chaque
+// rangée demandée, voir PlainTextPage::paint()), pas seulement décalée.
+TEST(web_renderer_navigating_again_resets_the_scroll_position) {
+  RendererCore core;
+  const std::string doc1 =
+      "data:text/plain,l1%0Al2%0Al3%0Al4%0Al5%0Al6%0Al7%0Al8%0Al9%0Al10";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 3}}, ToEngine{Navigate{0, doc1}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const std::string rangee0_avant = row_text(*g1, 0);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({
+      ToEngine{KeyIn{0, 1, static_cast<uint16_t>(Key::PgDn), 0, 0}},
+  }));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  // CONFIRME QU'ON A BIEN DÉFILÉ (sinon le reste du cas ne prouve rien).
+  REQUIRE(row_text(*g2, 0) != rangee0_avant);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string doc2 = "data:text/plain,PAGE SUIVANTE, UNE SEULE LIGNE";
+  const std::string c = core.feed(request_bytes({ToEngine{Navigate{0, doc2}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g3 = first_grid(msgs_c);
+  REQUIRE(g3 != nullptr);
+  // LA NOUVELLE PAGE COMMENCE EN HAUT, jamais au défilement hérité de la
+  // précédente.
+  CHECK(row_text(*g3, 0).find("PAGE SUIVANTE") != std::string::npos);
+}
+
+// ----------------------------------------------------------------------
+// LES DIX CAS CI-DESSOUS TUENT CHACUN UNE SURVIVANTE DE LA CAMPAGNE DE
+// MUTATION DE CETTE TÂCHE (voir task-9bis-report.md pour la correspondance
+// M<n> -> cas). Aucun n'était dans le plan : ils ont été écrits APRÈS avoir
+// constaté qu'une mutation donnée survivait à la suite filtrée d'alors.
+// ----------------------------------------------------------------------
+
+// TUE M22 (« Stop n'appelle plus interrupt_->request_stop() ») -- ET SANS
+// AUCUN pump() : un `Stop` qui arrive dans le MÊME lot qu'un `Navigate`,
+// traité par le chemin ORDINAIRE (std::visit, pas la pompe), doit lui aussi
+// armer l'interruption -- sans quoi ce cas précis, qui ne câble aucune
+// Interrupt externe, chargerait le fichier en entier.
+TEST(web_renderer_a_stop_right_after_navigate_cancels_the_load_without_pump) {
+  const std::string contenu = "ce contenu ne doit jamais s'afficher";
+  TempFile fichier("termos_9bis_stop_ordinaire.txt", contenu);
+
+  RendererCore core;  // AUCUN set_interrupt() : l'Interrupt par défaut, jamais de pompe.
+  const std::string sortie = core.feed(request_bytes({
+      ToEngine{Open{0}},
+      ToEngine{Viewport{0, 60, 10}},
+      ToEngine{Navigate{0, "file://" + fichier.path}},
+      ToEngine{Stop{0}},
+  }));
+  const auto msgs = decode_back(sortie);
+  const Grid* g = first_grid(msgs);
+  REQUIRE(g != nullptr);
+  bool interrompu = false;
+  bool contamine = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    const std::string t = row_text(*g, y);
+    if (t.find("interrompu") != std::string::npos) interrompu = true;
+    if (t.find("ce contenu ne doit jamais") != std::string::npos) contamine = true;
+  }
+  CHECK(interrompu);
+  CHECK(!contamine);
+}
+
+// TUE M10 (« apply_response ignore l'identifiant de la requête ») : deux
+// onglets, l'onglet 1 navigue EN PREMIER (sa requête est donc servie EN
+// PREMIER par poll(), FIFO), mais tabs_ est un std::map ORDONNÉ PAR TabId
+// -- apply_response() visite l'onglet 0 avant l'onglet 1. Sans comparer
+// l'identifiant de la requête à celui attendu par CHAQUE onglet, la
+// première réponse (celle de l'onglet 1) serait appliquée au premier
+// onglet trouvé AVEC une requête en attente -- l'onglet 0 -- au lieu de
+// celui qui l'a réellement demandée.
+TEST(web_renderer_a_response_is_applied_to_the_tab_that_requested_it) {
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Open{1}},
+      ToEngine{Viewport{0, 40, 10}}, ToEngine{Viewport{1, 40, 10}},
+      ToEngine{Navigate{1, "data:text/plain,PAGE POUR L'ONGLET UN"}},
+      ToEngine{Navigate{0, "data:text/plain,PAGE POUR L'ONGLET ZERO"}},
+  }));
+  const auto it0 = core.tabs_for_tests().find(0);
+  const auto it1 = core.tabs_for_tests().find(1);
+  REQUIRE(it0 != core.tabs_for_tests().end());
+  REQUIRE(it1 != core.tabs_for_tests().end());
+  REQUIRE(it0->second.page != nullptr);
+  REQUIRE(it1->second.page != nullptr);
+  CHECK_EQ(it0->second.page->text_in_range(SourcePos{0}, SourcePos{1000}),
+           std::string("PAGE POUR L'ONGLET ZERO"));
+  CHECK_EQ(it1->second.page->text_in_range(SourcePos{0}, SourcePos{1000}),
+           std::string("PAGE POUR L'ONGLET UN"));
+}
+
+// TUE M12 (« pump ignore un protocole félon ») : un tag inconnu, déjà dans
+// le tube, doit arrêter une mise en page longue tout autant qu'un `Stop` --
+// un moteur félon ne mérite pas d'attendre son tour.
+TEST(web_renderer_a_felon_message_during_a_long_layout_aborts_it_too) {
+  TempFile fichier("termos_9bis_felon.txt", std::string(2'000'000, 'x'));
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+
+  std::string felon;
+  felon += static_cast<char>(0xEE);
+  felon += std::string(4, '\0');
+  REQUIRE(::write(fds[1], felon.data(), felon.size()) == static_cast<ssize_t>(felon.size()));
+
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  REQUIRE(it->second.page != nullptr);
+  CHECK(it->second.page->height() < 1000u);
+}
+
+// TUE M13 (« pump traite un EOF comme s'il restait du travail ») : le
+// démon qui ferme son bout du tube pendant une mise en page longue doit
+// l'arrêter tout autant qu'un `Stop` -- plus rien d'utile ne peut arriver.
+TEST(web_renderer_the_engine_socket_closing_during_a_long_layout_aborts_it_too) {
+  TempFile fichier("termos_9bis_eof.txt", std::string(2'000'000, 'x'));
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  ::close(fds[1]);  // LE « DÉMON » A DÉJÀ FERMÉ SON BOUT.
+  struct FdGuard {
+    int a;
+    ~FdGuard() { ::close(a); }
+  } guard{fds[0]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  REQUIRE(it->second.page != nullptr);
+  CHECK(it->second.page->height() < 1000u);
+}
+
+// TUE M15 (« Navigate ne remet plus l'interrupt à zéro ») : après qu'une
+// mise en page a été interrompue, une NOUVELLE navigation vers un AUTRE
+// fichier -- interruptible lui aussi (load_file()) -- ne doit PAS hériter
+// du drapeau `stopped_` laissé par la précédente : sans la remise à zéro
+// propre à Navigate, son tout premier octet la verrait déjà « interrompue ».
+TEST(web_renderer_a_navigate_after_a_stop_is_not_itself_aborted) {
+  TempFile enorme_fichier("termos_9bis_apres_stop_gros.txt", std::string(2'000'000, 'x'));
+  const std::string contenu2 = "0123456789 deuxieme fichier charge sans encombre";
+  TempFile petit_fichier("termos_9bis_apres_stop_petit.txt", contenu2);
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  const std::string a =
+      core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+  const auto msgs_a = decode_back(a);
+  const Grid* g0 = first_grid(msgs_a);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
+  // DÉJÀ DANS LE TUBE : un Stop (pour arrêter vite la mise en page énorme),
+  // suivi d'un second Navigate vers un AUTRE fichier.
+  const std::string queued =
+      encode(ToEngine{Stop{0}}) +
+      encode(ToEngine{Navigate{0, "file://" + petit_fichier.path}});
+  REQUIRE(::write(fds[1], queued.data(), queued.size()) ==
+          static_cast<ssize_t>(queued.size()));
+
+  const std::string b =
+      core.feed(request_bytes({ToEngine{Navigate{0, "file://" + enorme_fichier.path}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g = first_grid(msgs_b);
+  REQUIRE(g != nullptr);
+
+  bool trouve = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("deuxieme fichier charge sans encombre") != std::string::npos) {
+      trouve = true;
+      break;
+    }
+  }
+  CHECK(trouve);
+}
+
+// TUE M24 (« needs_layout ne remet plus l'interrupt à zéro ») : après
+// qu'une mise en page a été interrompue, un simple REDIMENSIONNEMENT (pas
+// une nouvelle navigation -- donc SANS passer par le reset() de Navigate)
+// doit tout de même mener sa mise en page JUSQU'AU BOUT.
+TEST(web_renderer_a_resize_after_a_stop_is_not_itself_aborted) {
+  TempFile fichier("termos_9bis_resize_apres_stop.txt", std::string(2'000'000, 'x'));
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+  const std::string stop_bytes = encode(ToEngine{Stop{0}});
+  REQUIRE(::write(fds[1], stop_bytes.data(), stop_bytes.size()) ==
+          static_cast<ssize_t>(stop_bytes.size()));
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+
+  const auto it_avant = core.tabs_for_tests().find(0);
+  REQUIRE(it_avant != core.tabs_for_tests().end());
+  REQUIRE(it_avant->second.page != nullptr);
+  CHECK(it_avant->second.page->height() < 1000u);  // bien interrompue
+
+  // AUCUN Stop CETTE FOIS : le redimensionnement seul doit réussir sa mise
+  // en page JUSQU'AU BOUT, même si l'interrupt est resté armé.
+  (void)core.feed(request_bytes({ToEngine{Viewport{0, 40, 20}}}));
+  const auto it_apres = core.tabs_for_tests().find(0);
+  REQUIRE(it_apres != core.tabs_for_tests().end());
+  REQUIRE(it_apres->second.page != nullptr);
+  CHECK(it_apres->second.page->height() > 1000u);
+}
+
+// TUE M17 (« Navigate ne suit plus la base pour la prochaine résolution »)
+// : navigue d'abord vers un RÉPERTOIRE, puis vers un nom RELATIF seul --
+// qui ne peut se résoudre que si RendererCore fait suivre l'URL précédente
+// comme base à parse_url().
+TEST(web_renderer_resolves_a_relative_navigation_against_the_previous_url) {
+  const std::string dir = "/var/tmp/termos_9bis_relatif";
+  ::mkdir(dir.c_str(), 0700);
+  const std::string cible = dir + "/cible.txt";
+  const std::string contenu = "trouve par resolution relative";
+  const int fd = ::open(cible.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+  REQUIRE(fd >= 0);
+  const ssize_t ecrit = ::write(fd, contenu.data(), contenu.size());
+  (void)ecrit;
+  ::close(fd);
+  struct Nettoyage {
+    std::string f, d;
+    ~Nettoyage() {
+      ::unlink(f.c_str());
+      ::rmdir(d.c_str());
+    }
+  } nettoyage{cible, dir};
+
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}},
+      ToEngine{Viewport{0, 60, 10}},
+      ToEngine{Navigate{0, "file://" + dir + "/"}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g0 = first_grid(msgs_a);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, "cible.txt"}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g = first_grid(msgs_b);
+  REQUIRE(g != nullptr);
+  bool trouve = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("trouve par resolution relative") != std::string::npos) {
+      trouve = true;
+      break;
+    }
+  }
+  CHECK(trouve);
+}
+
+// TUE M21 (« molette haut/bas inversés ») ET M26 (« kWheelScrollRows devient
+// zéro ») : la molette doit vraiment défiler, dans le bon sens, et revenir
+// en arrière dans l'autre.
+TEST(web_renderer_mouse_wheel_scrolls_in_the_right_direction) {
+  RendererCore core;
+  const std::string url =
+      "data:text/plain,ligne1%0Aligne2%0Aligne3%0Aligne4%0Aligne5%0A"
+      "ligne6%0Aligne7%0Aligne8%0Aligne9%0Aligne10";
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 3}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const std::string rangee0_avant = row_text(*g1, 0);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({
+      ToEngine{MouseIn{0, 1, static_cast<uint8_t>(MouseAction::WheelDown), 0, 0, 0, 0}},
+  }));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  const std::string rangee0_apres_bas = row_text(*g2, 0);
+  // LA MOLETTE VERS LE BAS FAIT VRAIMENT AVANCER : la rangée 0 a changé.
+  CHECK(rangee0_apres_bas != rangee0_avant);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string c = core.feed(request_bytes({
+      ToEngine{MouseIn{0, 2, static_cast<uint8_t>(MouseAction::WheelUp), 0, 0, 0, 0}},
+  }));
+  const auto msgs_c = decode_back(c);
+  const Grid* g3 = first_grid(msgs_c);
+  REQUIRE(g3 != nullptr);
+  // ET LA MOLETTE VERS LE HAUT REVIENT EN ARRIÈRE, au même pas.
+  CHECK_EQ(row_text(*g3, 0), rangee0_avant);
+}
+
+// TUE M23 (« needs_layout garde retirée (cols) ») : naviguer AVANT que le
+// viewport ne soit connu ne doit déclencher AUCUNE mise en page prématurée
+// (à une largeur bidon de 1) -- seulement UNE, une fois la largeur connue.
+TEST(web_renderer_does_not_lay_out_before_the_viewport_is_known) {
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Navigate{0, "data:text/plain,contenu"}},
+  }));
+  CHECK_EQ(layout_count(core, 0), 0u);
+  (void)core.feed(request_bytes({ToEngine{Viewport{0, 40, 10}}}));
+  CHECK_EQ(layout_count(core, 0), 1u);
+}
+
+// TUE UNE VARIANTE COMPILABLE DE M18 (« Viewport relayoute même sans
+// changement de largeur ») : un redimensionnement qui ne change QUE la
+// hauteur ne doit PAS relancer layout() -- seule la largeur le justifie
+// (voir le commentaire de la branche Viewport dans renderer.cpp).
+TEST(web_renderer_a_height_only_resize_does_not_relayout) {
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}},
+      ToEngine{Navigate{0, "data:text/plain,contenu"}},
+  }));
+  const auto msgs_a = decode_back(a);
+  REQUIRE(first_grid(msgs_a) != nullptr);
+  const uint32_t apres_chargement = layout_count(core, 0);
+  CHECK(apres_chargement >= 1);
+
+  // MÊME LARGEUR (40), SEULE LA HAUTEUR CHANGE (10 -> 5).
+  (void)core.feed(request_bytes({ToEngine{Viewport{0, 40, 5}}}));
+  CHECK_EQ(layout_count(core, 0), apres_chargement);
+}
+
+// TUE M27 (« pump() ne boucle plus, une seule lecture ») : un message
+// DÉJÀ ENTIÈREMENT DANS LE TUBE mais PLUS GROS QUE LE TAMPON D'UN SEUL
+// recv() (au moins 4 Kio) doit être décodé EN ENTIER par une SEULE
+// consultation de la Source -- pas seulement partiellement, en laissant le
+// reste moisir dans le tube jusqu'à une consultation ultérieure qui
+// pourrait ne jamais venir (une mise en page peut très bien se terminer
+// avant qu'une deuxième consultation n'ait lieu, comme c'est le cas ici).
+//
+// LA RUSE POUR RENDRE CECI VÉRIFIABLE SANS DÉPENDRE DU CONTENU CHARGÉ :
+// l'URL en attente est un `data:` dont l'en-tête MIME (avant la virgule)
+// est énorme -- gonflant le CADRE du message bien au-delà de 4 Kio -- mais
+// dont le CORPS (après la virgule, ce qui est réellement mis en page) est
+// minuscule. Le document EN COURS de chargement, lui, est juste assez
+// long (plusieurs mots) pour qu'une seule consultation de la Source ait
+// lieu pendant sa mise en page -- ni plus, ni moins.
+TEST(web_renderer_pump_drains_a_message_larger_than_one_read_in_a_single_poll) {
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  int consultations = 0;
+  Interrupt interrupt([&] {
+    ++consultations;
+    return core.pump(fds[0]);
+  });
+  core.set_interrupt(interrupt);
+
+  const std::string a =
+      core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+  const auto msgs_a = decode_back(a);
+  const Grid* g0 = first_grid(msgs_a);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
+  // ~9 Ko sur le fil (l'en-tête MIME gonflé), un corps de quelques octets.
+  const std::string long_url =
+      "data:" + std::string(9000, 'a') + ",MARQUEUR COURT";
+  const std::string queued = encode(ToEngine{Navigate{0, long_url}});
+  REQUIRE(::write(fds[1], queued.data(), queued.size()) ==
+          static_cast<ssize_t>(queued.size()));
+
+  // ~240 caractères, plusieurs mots : la mise en page de CE document ne
+  // consulte la Source qu'UNE SEULE FOIS (mesuré).
+  std::string moyen;
+  for (int i = 0; i < 60; ++i) moyen += "mot ";
+  const std::string b =
+      core.feed(request_bytes({ToEngine{Navigate{0, "data:text/plain," + moyen}}}));
+
+  const auto msgs_b = decode_back(b);
+  const Grid* g = first_grid(msgs_b);
+  REQUIRE(g != nullptr);
+  // LE MESSAGE EN ATTENTE A ÉTÉ TRAITÉ DANS LE MÊME feed() : la page
+  // affichée est déjà la SECONDE navigation (celle mise en file dans le
+  // tube), pas la première.
+  CHECK(row_text(*g, 0).find("MARQUEUR COURT") != std::string::npos);
 }

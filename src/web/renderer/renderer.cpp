@@ -1,16 +1,21 @@
 #include "web/renderer/renderer.hpp"
 
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "common/overloaded.hpp"
 #include "common/paths.hpp"
 #include "common/platform.hpp"
 #include "daemon/journal.hpp"
+#include "input/events.hpp"
 #include "render/width.hpp"
 #include "web/wire/wire.hpp"
 
@@ -24,15 +29,6 @@ class RowBuilder {
  public:
   explicit RowBuilder(uint16_t y) { row_.y = y; }
 
-  // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de la tâche 3,
-  // M16_row_builder_never_merges_runs) : remplacer la condition ci-dessous
-  // par `false` -- une plage par cellule au lieu d'une fusion -- ne change
-  // NI le texte décodé (row_text développe les plages une par une) NI la
-  // largeur totale (qui somme déjà `run.count`, fusionné ou non). Seule la
-  // taille sur le fil change, et rien de ce jalon ne la mesure : c'est une
-  // optimisation d'encodage, pas un comportement observable depuis
-  // RendererCore::feed(). Inobservable par construction, donc laissée
-  // survivante plutôt que couverte par un cas qui ne prouverait rien.
   void push(char32_t ch, Color fg, Color bg, uint16_t attrs) {
     if (!row_.runs.empty()) {
       WireRun& last = row_.runs.back();
@@ -55,6 +51,10 @@ class RowBuilder {
 // avec des espaces jusqu'à `cols`. LA RANGÉE EST TOUJOURS PLEINE : une
 // grille complète est ce que le §6.3 transporte, et une rangée courte
 // laisserait à l'App le soin de deviner ce qu'il y a derrière.
+//
+// TOUJOURS UTILISÉE AUJOURD'HUI POUR LA PAGE VIDE (aucune navigation
+// encore aboutie) : le contenu réel d'une page CHARGÉE, lui, est peint par
+// `Page::paint()` -- voir compose() plus bas.
 WireRow full_row(uint16_t y, uint16_t cols, std::string_view row_text, Color fg, Color bg,
               uint16_t attrs) {
   RowBuilder b(y);
@@ -68,44 +68,84 @@ WireRow full_row(uint16_t y, uint16_t cols, std::string_view row_text, Color fg,
   return b.take();
 }
 
-std::string to_decimal(unsigned v) {
-  if (v == 0) return "0";
-  std::string out;
-  while (v > 0) {
-    out.insert(out.begin(), static_cast<char>('0' + (v % 10)));
-    v /= 10;
+// Le nombre de rangées défilées par un cran de molette -- convention
+// courante de terminal/navigateur, indépendante de la hauteur du viewport
+// (contrairement à PgUp/PgDn, qui défilent d'une page entière).
+constexpr int32_t kWheelScrollRows = 3;
+
+// AJUSTE st.scroll de `delta` rangées (positif = vers le bas, négatif =
+// vers le haut), BORNÉ au document -- JAMAIS de défilement au-delà de la
+// dernière rangée utile, et jamais en-dessous de zéro. Rend vrai si
+// `scroll` a réellement changé, pour que l'appelant ne marque `dirty` que
+// lorsque quelque chose a vraiment bougé.
+//
+// NE TOUCHE JAMAIS À layout() : c'est la propriété qui décide de tout ce
+// fichier (voir page.hpp) -- repeindre depuis une liste d'affichage déjà
+// prête coûte environ 50 us, une mise en page complète environ 1 ms, et le
+// budget de trame est 33 ms.
+[[nodiscard]] bool scroll_by(TabState& st, int32_t delta) {
+  if (!st.page) return false;
+  const uint32_t height = st.page->height();
+  const uint32_t max_scroll = height > st.rows ? height - st.rows : 0;
+
+  // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de la tâche 9 bis,
+  // M2/M3 : remplacer `>` par `>=`, ou `<` par `<=`) : survit à la suite
+  // filtrée, et c'est DÉMONTRABLE, pas seulement faute d'avoir trouvé de
+  // cas. `delta == 0` est le SEUL cas que ces deux mutations changent
+  // (`>=`/`<=` ne diffèrent de `>`/`<` qu'à la frontière), et il n'est
+  // atteignable QUE si `st.rows == 0` -- tous les appelants (KeyIn PgUp/
+  // PgDn passent ±static_cast<int32_t>(st.rows), MouseIn passe
+  // ±kWheelScrollRows, jamais 0 littéral). Deux faits ferment la boucle :
+  // (1) à `delta == 0`, la branche `>=`/`<=` mutée calcule
+  // `nouveau += 0` ou `nouveau -= 0` -- ARITHMÉTIQUEMENT IDENTIQUE à ne
+  // rien faire (le comportement d'origine) ; (2) même si ce n'était pas le
+  // cas, `st.rows == 0` empêche TOUT `compose()` de peindre quoi que ce
+  // soit pour cet onglet (garde `st.cols != 0 && st.rows != 0` dans
+  // `run()`), donc `st.scroll` ne serait de toute façon jamais observable
+  // avant qu'un `Viewport` ultérieur ne rende `st.rows` non nul -- et ce
+  // `Viewport`-là rend aussi `delta` non nul pour tout appel suivant.
+  // Aucune entrée atteignable ne peut donc distinguer les deux formes.
+  uint32_t nouveau = st.scroll;
+  if (delta > 0) {
+    nouveau += static_cast<uint32_t>(delta);
+  } else if (delta < 0) {
+    const uint32_t d = static_cast<uint32_t>(-delta);
+    nouveau = (d > nouveau) ? 0 : nouveau - d;
   }
-  return out;
+  if (nouveau > max_scroll) nouveau = max_scroll;
+
+  if (nouveau == st.scroll) return false;
+  st.scroll = nouveau;
+  return true;
 }
 
+// LE VRAI compose() (tâche 9 bis) : peint la PAGE de l'onglet, pas une
+// grille fixe. `st.page` peut être nullptr -- aucune navigation n'a encore
+// abouti -- auquel cas une grille pleine mais VIDE est peinte : jamais une
+// grille absente (même discipline que full_row ci-dessus), et ce n'est PAS
+// le cas d'erreur que le brief interdit de laisser blanc (voir la branche
+// Navigate de RendererCore::run() : une URL invalide ou un chargement en
+// échec deviennent tous deux une PlainTextPage qui NOMME la raison, jamais
+// nullptr).
+//
 // APPELÉE UNIQUEMENT QUAND `st.cols` ET `st.rows` SONT NON NULS : c'est
-// `RendererCore::feed()` qui tranche « pas de viewport connu, rien à
+// `RendererCore::run()` qui tranche « pas de viewport connu, rien à
 // peindre » -- une seconde garde ici serait un code qu'aucun appel ne peut
 // plus jamais exercer, puisque compose() n'a pas d'autre appelant que cette
 // boucle-là.
 Grid compose(TabId tab, TabState& st) {
   Grid g;
   g.tab = tab;
-  g.cols = st.cols;
-  g.rows = st.rows;
   g.seq = ++st.seq;
 
-  // Une bande inversée en tête : elle prouve à l'œil nu que ce qu'on voit
-  // est peint par LE MOTEUR, pas par l'App.
-  g.rows_data.push_back(
-      full_row(0, st.cols, " moteur termos --web-renderer ", Color::def(), Color::def(),
-            attr::Reverse));
-  if (st.rows > 1) {
-    g.rows_data.push_back(full_row(1, st.cols, st.url, Color::def(), Color::def(), 0));
-  }
-  if (st.rows > 3) {
-    g.rows_data.push_back(full_row(3, st.cols, "frappes : " + st.echo, Color::def(),
-                                Color::def(), 0));
-  }
-  if (st.rows > 5) {
-    const std::string taille = to_decimal(st.cols) + " x " + to_decimal(st.rows);
-    g.rows_data.push_back(full_row(5, st.cols, "viewport : " + taille, Color::def(),
-                                Color::def(), attr::Dim));
+  if (st.page) {
+    st.page->paint(g, st.scroll, st.rows);
+  } else {
+    g.cols = st.cols;
+    g.rows = st.rows;
+    for (uint16_t y = 0; y < st.rows; ++y) {
+      g.rows_data.push_back(full_row(y, st.cols, "", Color::def(), Color::def(), 0));
+    }
   }
   return g;
 }
@@ -131,62 +171,201 @@ bool same_status(const Status& a, const Status& b) {
   return a.tab == b.tab && a.in_seq == b.in_seq && a.title == b.title && a.url == b.url;
 }
 
+// APPLIQUE une réponse de Loader à l'onglet qui l'attendait, si un tel
+// onglet existe encore -- il peut avoir été fermé (Close) ou avoir déjà
+// navigué ailleurs (auquel cas Loader::cancel() a déjà retiré cette
+// requête de la file, et cette réponse-ci ne devrait même pas exister ;
+// l'absence de correspondance reste gérée ici par prudence, sans jamais
+// planter). `resp.error` EST peinte, jamais avalée : voir le commentaire
+// de la branche Navigate plus bas -- une page qui échoue DOIT dire
+// pourquoi.
+void apply_response(std::map<TabId, TabState>& tabs, const Response& resp) {
+  for (auto& [tab, st] : tabs) {
+    if (!st.pending_request || *st.pending_request != resp.id) continue;
+    (void)tab;
+    st.pending_request.reset();
+    st.page = std::make_unique<PlainTextPage>(resp.ok ? resp.body : ("Erreur : " + resp.error));
+    st.scroll = 0;
+    st.needs_layout = true;
+    return;
+  }
+}
+
 }  // namespace
+
+bool RendererCore::pump(int fd) {
+  bool vu_stop = false;
+  for (;;) {
+    char buf[4096];
+    const ssize_t n = ::recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+    if (n > 0) {
+      dec_.feed(std::string_view(buf, static_cast<size_t>(n)));
+      while (const auto msg = dec_.next()) {
+        if (std::holds_alternative<Stop>(*msg)) vu_stop = true;
+        inbox_.push_back(std::move(*msg));
+      }
+      if (dec_.failed()) return true;  // protocole félon : autant s'arrêter vite
+      continue;                        // peut-être encore quelque chose à lire
+    }
+    if (n == 0) return true;  // le démon a fermé : rien d'utile ne peut plus arriver
+    if (n < 0 && errno == EINTR) continue;
+    return vu_stop;  // EAGAIN/EWOULDBLOCK, ou une autre erreur : rien de plus à lire
+  }
+}
 
 std::string RendererCore::feed(std::string_view bytes) {
   dec_.feed(bytes);
-
-  while (const auto msg = dec_.next()) {
-    // std::visit EXHAUSTIF, DANS LES DEUX PROCESSUS. Ajouter un message sans
-    // le traiter ici ne compile pas. Ne JAMAIS y mettre de `default` ni de
-    // surcharge `auto&&` : c'est la porte d'entrée du moteur, et le silence à
-    // une porte d'entrée est ce qui a coûté vingt-quatre défauts à ce projet.
-    std::visit(overloaded{
-                   [&](const Open& m) { tabs_[m.tab]; },
-                   [&](const Close& m) { tabs_.erase(m.tab); },
-                   [&](const Navigate& m) {
-                     TabState& st = tabs_[m.tab];
-                     st.url = m.url;
-                     st.dirty = true;
-                   },
-                   [&](const Viewport& m) {
-                     TabState& st = tabs_[m.tab];
-                     st.cols = m.cols;
-                     st.rows = m.rows;
-                     st.dirty = true;
-                   },
-                   [&](const KeyIn& m) {
-                     TabState& st = tabs_[m.tab];
-                     st.in_seq = m.in_seq;
-                     if (m.ch >= 0x20 && m.ch < 0x7F && st.echo.size() < 64) {
-                       st.echo += static_cast<char>(m.ch);
-                     }
-                     st.dirty = true;
-                   },
-                   [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
-                   [&](const Credit& m) {
-                     auto it = tabs_.find(m.tab);
-                     // GARDE VÉRIFIÉE PAR CAMPAGNE DE MUTATION (M1) : la
-                     // retirer « survit » à la suite filtrée en Release --
-                     // sous ASan (build-debug), c'est un vrai
-                     // stack-buffer-overflow (déréférencer tabs_.end()
-                     // lit au-delà de l'objet `RendererCore`, voir
-                     // web_renderer_ignores_a_credit_for_a_tab_it_never_opened).
-                     // La campagne, qui ne compile qu'en Release, ne peut
-                     // pas le voir ; le test, lui, le voit sous ASan.
-                     if (it == tabs_.end()) return;
-                     // ACQUITTÉE PAR NUMÉRO, jamais « la dernière ». Un
-                     // crédit pour une trame qu'on n'a pas envoyée -- passée
-                     // ou future -- ne débloque rien.
-                     if (m.seq != it->second.last_sent) return;
-                     it->second.credit = true;
-                   },
-                   [&](const Stop&) {},
-               },
-               *msg);
-  }
-
+  while (const auto msg = dec_.next()) inbox_.push_back(*msg);
   if (dec_.failed()) return {};
+  return run();
+}
+
+std::string RendererCore::run() {
+  // LA BOUCLE UNIQUE : traite `inbox_` en priorité, puis les réponses de
+  // Loader déjà prêtes, puis les mises en page en attente -- et reprend au
+  // sommet dès que l'une de ces trois choses en produit une autre, jusqu'à
+  // ce qu'il n'y ait plus RIEN à faire. C'est cette répétition qui rend
+  // "traité après, pas au milieu" vrai même à l'intérieur d'un seul appel :
+  // un message ajouté à `inbox_` par pump() PENDANT un layout() long n'est
+  // vu qu'après que ce layout() a rendu la main, jamais pendant lui, mais
+  // il est bien vu ICI, dans ce même run(), dès que ce layout() revient
+  // (voir web_renderer_a_navigate_arriving_during_a_long_layout_is_handled_after_it).
+  for (;;) {
+    if (!inbox_.empty()) {
+      const ToEngine msg = std::move(inbox_.front());
+      inbox_.pop_front();
+      // std::visit EXHAUSTIF, DANS LES DEUX PROCESSUS. Ajouter un message sans
+      // le traiter ici ne compile pas. Ne JAMAIS y mettre de `default` ni de
+      // surcharge `auto&&` : c'est la porte d'entrée du moteur, et le silence à
+      // une porte d'entrée est ce qui a coûté vingt-quatre défauts à ce projet.
+      std::visit(overloaded{
+                     [&](const Open& m) { tabs_[m.tab]; },
+                     [&](const Close& m) { tabs_.erase(m.tab); },
+                     [&](const Navigate& m) {
+                       TabState& st = tabs_[m.tab];
+                       st.url = m.url;
+                       st.dirty = true;
+
+                       // UNE SECONDE NAVIGATION ANNULE LA PREMIÈRE, PAS
+                       // EMPILÉE : PREMIER APPELANT DE PRODUCTION de
+                       // Loader::cancel() (tâche 9 bis).
+                       if (st.pending_request) {
+                         loader_.cancel(*st.pending_request);
+                         st.pending_request.reset();
+                       }
+                       // ENTRE DEUX NAVIGATIONS (Interrupt::reset()) :
+                       // sans cet appel, un Stop encore armé par la
+                       // navigation PRÉCÉDENTE interromprait celle-ci
+                       // avant sa toute première ligne.
+                       interrupt_->reset();
+
+                       const std::optional<Url> parsed = parse_url(
+                           m.url, st.current_url ? &*st.current_url : nullptr);
+                       if (!parsed) {
+                         // JAMAIS UN ÉCRAN VIDE : une URL invalide peint
+                         // une page qui le DIT (même argument que la
+                         // bande d'erreur de la tâche 5).
+                         st.page = std::make_unique<PlainTextPage>("URL invalide : " + m.url);
+                         st.scroll = 0;
+                         st.needs_layout = true;
+                         return;
+                       }
+                       st.current_url = *parsed;
+                       st.pending_request = loader_.start(Request{*parsed});
+                     },
+                     [&](const Viewport& m) {
+                       TabState& st = tabs_[m.tab];
+                       const bool largeur_a_change = st.cols != m.cols;
+                       st.cols = m.cols;
+                       st.rows = m.rows;
+                       st.dirty = true;
+                       // « Viewport -> layout à nouveau » (la largeur a
+                       // changé) : la HAUTEUR seule ne relance jamais la
+                       // mise en page, seule paint() en tient compte.
+                       if (largeur_a_change && st.page) st.needs_layout = true;
+                     },
+                     [&](const KeyIn& m) {
+                       TabState& st = tabs_[m.tab];
+                       st.in_seq = m.in_seq;
+                       // PgUp/PgDn DÉFILENT, ET NE RELAYOUTENT JAMAIS
+                       // (critère 4 du §14.5) : scroll_by() ne touche
+                       // qu'à st.scroll.
+                       if (m.key == static_cast<uint16_t>(Key::PgDn)) {
+                         (void)scroll_by(st, static_cast<int32_t>(st.rows));
+                       } else if (m.key == static_cast<uint16_t>(Key::PgUp)) {
+                         (void)scroll_by(st, -static_cast<int32_t>(st.rows));
+                       }
+                       // dirty INCONDITIONNEL, même raison qu'avant la
+                       // tâche 9 bis : Credit borne l'ÉMISSION, pas la
+                       // composition, et un feed() qui ne composerait pas
+                       // ici casserait web_renderer_sequence_numbers_never_repeat.
+                       st.dirty = true;
+                     },
+                     [&](const MouseIn& m) {
+                       TabState& st = tabs_[m.tab];
+                       st.in_seq = m.in_seq;
+                       bool bouge = false;
+                       if (m.action == static_cast<uint8_t>(MouseAction::WheelDown)) {
+                         bouge = scroll_by(st, kWheelScrollRows);
+                       } else if (m.action == static_cast<uint8_t>(MouseAction::WheelUp)) {
+                         bouge = scroll_by(st, -kWheelScrollRows);
+                       }
+                       if (bouge) st.dirty = true;
+                     },
+                     [&](const Credit& m) {
+                       auto it = tabs_.find(m.tab);
+                       // GARDE VÉRIFIÉE PAR CAMPAGNE DE MUTATION (M1) : la
+                       // retirer « survit » à la suite filtrée en Release --
+                       // sous ASan (build-debug), c'est un vrai
+                       // stack-buffer-overflow (déréférencer tabs_.end()
+                       // lit au-delà de l'objet `RendererCore`, voir
+                       // web_renderer_ignores_a_credit_for_a_tab_it_never_opened).
+                       // La campagne, qui ne compile qu'en Release, ne peut
+                       // pas le voir ; le test, lui, le voit sous ASan.
+                       if (it == tabs_.end()) return;
+                       // ACQUITTÉE PAR NUMÉRO, jamais « la dernière ». Un
+                       // crédit pour une trame qu'on n'a pas envoyée -- passée
+                       // ou future -- ne débloque rien.
+                       if (m.seq != it->second.last_sent) return;
+                       it->second.credit = true;
+                     },
+                     [&](const Stop&) {
+                       // LE CHANGEMENT D'UNE LIGNE ANNONCÉ AU §14.1 : c'est
+                       // lui qui donne à Interrupt::request_stop() son
+                       // premier appelant de production (tâche 9 bis).
+                       interrupt_->request_stop();
+                     },
+                 },
+                 msg);
+      continue;
+    }
+
+    if (const std::optional<Response> resp = loader_.poll(*interrupt_)) {
+      apply_response(tabs_, *resp);
+      continue;
+    }
+
+    bool une_mise_en_page = false;
+    for (auto& [tab, st] : tabs_) {
+      (void)tab;
+      if (st.needs_layout && st.page && st.cols != 0) {
+        // AVANT CHAQUE layout(), PAS SEULEMENT ENTRE DEUX NAVIGATIONS :
+        // un Stop peut avoir été armé par une mise en page précédente
+        // (celle-là même qui a produit la page d'erreur "chargement
+        // interrompu") sans qu'aucune navigation nouvelle ne soit
+        // arrivée depuis -- un simple redimensionnement de viewport ne
+        // doit pas hériter d'un arrêt qui ne le concernait pas.
+        interrupt_->reset();
+        st.page->layout(st.cols, *interrupt_);
+        st.needs_layout = false;
+        st.dirty = true;
+        une_mise_en_page = true;
+      }
+    }
+    if (une_mise_en_page) continue;
+
+    break;  // inbox_ vide, aucune réponse en attente, aucune page à mettre en page
+  }
 
   std::string sortie;
   for (auto& [tab, st] : tabs_) {
@@ -268,10 +447,19 @@ int run_renderer(int sock_fd) {
   // bien plus riche, et l'écraser serait une perte sèche.
   RealPlatform plat;
   Journal journal(plat, web_journal_path());
-  journal.note("demarrage pid=" + to_decimal(static_cast<unsigned>(::getpid())));
+  journal.note("demarrage pid=" + std::to_string(static_cast<unsigned>(::getpid())));
   arm_crash_note(journal.path());
 
   RendererCore core;
+  // LA POMPE D'INTERRUPTION, BRANCHÉE SUR LE MÊME DESCRIPTEUR (tâche 9 bis) :
+  // pendant qu'une mise en page ou un chargement de fichier bloquent (le
+  // moteur EN A LE DROIT, décision 3.3), c'est cette Source qui lit -- sans
+  // bloquer -- le socketpair pour y trouver un éventuel Stop, une
+  // navigation ailleurs, un redimensionnement ou une fermeture, qui doivent
+  // TOUS aboutir. C'est LE changement d'une ligne annoncé au §14.1.
+  Interrupt interrupt([&] { return core.pump(sock_fd); });
+  core.set_interrupt(interrupt);
+
   char buf[64 * 1024];
 
   for (;;) {

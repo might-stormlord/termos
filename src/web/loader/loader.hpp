@@ -54,11 +54,9 @@ class Loader {
   // suite. N'ACCOMPLIT AUCUNE ENTRÉE-SORTIE elle-même : c'est poll() qui
   // traite la requête, au moment où le moteur peut se permettre d'attendre.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 9) : aucun appelant de
-  // production aujourd'hui -- ce module est écrit et éprouvé seul, avant
-  // d'être branché. Le premier appelant réel est la tâche 9 bis, où
-  // RendererCore démarre un chargement quand une navigation commence. CE
-  // PARAGRAPHE DOIT ÊTRE RETIRÉ dès que ce chemin d'appel existe.
+  // APPELANT DE PRODUCTION (tâche 9 bis) : la branche `Navigate` de
+  // `RendererCore::run()`, qui démarre un chargement dès qu'une navigation
+  // analysée avec succès existe.
   //
   // ⚠️ ET `tools/balayage.py` NE SIGNALE PAS celle-ci -- même angle mort
   // que cancel() ci-dessous : `FileJob::start()`
@@ -71,17 +69,10 @@ class Loader {
   // réponse -- ou nullopt si aucune requête n'attend. INTERRUPTIBLE : une
   // lecture en cours consulte `in` et s'arrête dès qu'un arrêt a été
   // demandé, plutôt que de vider un fichier énorme jusqu'au bout.
-  // DEUXIÈME appelant de production d'Interrupt, après
-  // PlainTextPage::layout (tâche 7) -- au sens où c'est la PREMIÈRE FOIS
-  // que cette méthode-ci est exercée par autre chose qu'un test ; poll()
-  // elle-même reste sans appelant de production tant que la tâche 9 bis
-  // n'a pas écrit la boucle qui l'invoque à chaque tour.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 9) : même raison et même
-  // appelant réel attendu que start() ci-dessus (RendererCore, tâche 9
-  // bis, qui appellera poll() à chaque tour pour récupérer les réponses
-  // prêtes). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que ce chemin d'appel
-  // existe.
+  // APPELANT DE PRODUCTION (tâche 9 bis) : `RendererCore::run()` l'appelle
+  // en boucle à chaque tour, après avoir traité `inbox_`, pour récupérer
+  // toutes les réponses prêtes.
   //
   // ⚠️ ET `tools/balayage.py` NE SIGNALE PAS celle-ci NON PLUS -- encore le
   // même angle mort : `Interrupt::poll()` (web/engine/interrupt.hpp), APPELÉ
@@ -94,10 +85,9 @@ class Loader {
   // traitée : poll() ne la verra jamais, comme si elle n'avait jamais été
   // demandée. Sans effet si `id` est déjà traitée ou inconnue.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 9) : aucun appelant de
-  // production aujourd'hui -- le premier est la tâche 9 bis, où un second
-  // Navigate annule le premier chargement encore en cours. CE PARAGRAPHE
-  // DOIT ÊTRE RETIRÉ dès que ce chemin d'appel existe.
+  // APPELANT DE PRODUCTION (tâche 9 bis) : la branche `Navigate` de
+  // `RendererCore::run()`, quand un second `Navigate` arrive sur un onglet
+  // dont le chargement précédent n'est pas encore servi.
   //
   // ⚠️ ET `tools/balayage.py` NE SIGNALE PAS celle-ci -- même angle mort
   // que celui documenté pour Page::layout() dans web/engine/page.hpp :

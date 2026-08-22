@@ -30,12 +30,9 @@ class Page {
   // gratuit dans un corps chaud (une consultation sur kPollInterval), donc
   // la boucle de repli l'appelle elle aussi. Voir Interrupt.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : aucun appelant de
-  // production aujourd'hui, exactement comme paint() et height()
-  // ci-dessous, et même appelant réel attendu -- la tâche 9 bis, où
-  // `RendererCore::run()` enchaîne Loader::poll -> PlainTextPage ->
-  // layout(). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès que cette boucle appelle
-  // layout().
+  // APPELANT DE PRODUCTION (tâche 9 bis) : `RendererCore::run()` l'appelle
+  // dès qu'une page vient de charger (Loader::poll -> PlainTextPage ->
+  // layout()) et à chaque fois que la largeur du viewport change.
   //
   // ⚠️ ET `tools/balayage.py` NE SIGNALE PAS celle-ci, contrairement aux
   // quatre autres de ce fichier -- c'est pourquoi elle a failli rester
@@ -51,21 +48,16 @@ class Page {
   // Peint la fenêtre [scroll, scroll + rows) dans la grille. NE RELAYOUTE
   // JAMAIS : c'est la propriété qui rend le défilement fluide.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : aucun appelant de
-  // production aujourd'hui -- RendererCore::compose() peint encore une
-  // grille fixe (tâche 3) et ne connaît ni Page ni PlainTextPage. Son
-  // appelant réel est la tâche 9 bis (le moteur charge, met en page et
-  // peint pour de vrai), déjà planifiée dans ce même jalon. CE PARAGRAPHE
-  // DOIT ÊTRE RETIRÉ dès que cette boucle appelle paint().
+  // APPELANT DE PRODUCTION (tâche 9 bis) : `compose()`, dans
+  // web/renderer/renderer.cpp -- RendererCore connaît désormais Page.
   virtual void paint(Grid& out, uint16_t scroll, uint16_t rows) const = 0;
 
   // Nombre total de rangées après mise en page -- ce dont la barre de
   // défilement a besoin.
   //
-  // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : même raison que paint()
-  // ci-dessus, même appelant réel attendu (tâche 9 bis, puis la barre de
-  // défilement elle-même). CE PARAGRAPHE DOIT ÊTRE RETIRÉ dès qu'un
-  // appelant de production existe.
+  // APPELANT DE PRODUCTION (tâche 9 bis) : la borne de défilement de
+  // `RendererCore` (voir web/renderer/renderer.cpp) ; la barre de
+  // défilement elle-même viendra s'y ajouter plus tard.
   [[nodiscard]] virtual uint32_t height() const = 0;
 
   // LE TEXTE SOURCE d'une plage, JAMAIS la grille (§12). Sur un îlot pixel

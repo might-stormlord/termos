@@ -60,14 +60,13 @@ struct Url {
 // nullopt = l'entrée n'est pas une URL valide. [[nodiscard]] : un résultat
 // d'analyse ignoré est une erreur de COMPILATION.
 //
-// ORPHELINE DÉCLARÉE, ET TEMPORAIRE : aucun appelant de production
-// aujourd'hui. L'APPELANT RÉEL ATTENDU EST LA TÂCHE 9 BIS DU JALON, où
-// `Navigate{chaîne}` analysera l'URL tapée par l'utilisateur -- PAS
-// `Loader::start(Request)`, qui reçoit une Url déjà analysée (ruling
+// APPELANT DE PRODUCTION (tâche 9 bis) : la branche `Navigate` de
+// `RendererCore::run()` (web/renderer/renderer.cpp), qui analyse la chaîne
+// tapée par l'utilisateur -- avec la précédente URL réussie de l'onglet
+// comme base -- avant de transmettre le résultat à
+// `Loader::start(Request{url})`, qui reçoit déjà une Url analysée (ruling
 // T9-R1, voir le paragraphe orpheline-déclarée de Url::serialize()
-// ci-dessus pour le détail de la correction) -- avant de transmettre le
-// résultat à `Loader::start(Request{url})`. CE PARAGRAPHE DOIT ÊTRE
-// RETIRÉ dès que ce chemin d'appel existe.
+// ci-dessus).
 [[nodiscard]] std::optional<Url> parse_url(std::string_view input,
                                             const Url* base = nullptr);
 

@@ -1,10 +1,17 @@
 #pragma once
 
+#include <cstdint>
+#include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include "web/engine/interrupt.hpp"
+#include "web/engine/page.hpp"
+#include "web/loader/loader.hpp"
+#include "web/url/url.hpp"
 #include "web/wire/wire.hpp"
 
 namespace sshos::web {
@@ -29,17 +36,47 @@ int run_renderer(int sock_fd);
 // run_renderer() dans renderer.cpp, §7 de la spec).
 std::string web_journal_path();
 
-// L'ÉTAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
-// chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
-// viewport, l'URL et les frappes traversent le tuyau dans les deux sens.
+// L'ÉTAT D'UN ONGLET. Depuis la tâche 9 bis, ce n'est plus un bouchon : un
+// onglet porte la PAGE chargée (ou nullptr, avant toute navigation), le
+// DÉFILEMENT courant, et ce qu'il faut pour annuler un chargement encore en
+// vol quand une nouvelle navigation le supersède.
 struct TabState {
   uint16_t cols = 0;
   uint16_t rows = 0;
   uint32_t seq = 0;
   uint32_t in_seq = 0;
   std::string url;
-  std::string echo;
   bool dirty = false;
+
+  // LE DOCUMENT CHARGÉ, OU nullptr TANT QU'AUCUNE NAVIGATION N'A ENCORE
+  // ABOUTI. `PlainTextPage` aujourd'hui, le document HTML au J4 -- c'est
+  // pour cela que ce champ porte l'interface `Page`, jamais le type concret.
+  std::unique_ptr<Page> page;
+
+  // L'ORIGINE DE PEINTURE, en rangées depuis le haut du document mis en
+  // page. NE DÉCLENCHE JAMAIS layout() : c'est la propriété qui rend le
+  // défilement fluide (voir page.hpp). Remis à zéro à chaque nouvelle page
+  // chargée -- un défilement d'hier n'a aucun sens sur le document
+  // d'aujourd'hui.
+  uint32_t scroll = 0;
+
+  // VRAI ENTRE LE MOMENT OÙ UNE PAGE VIENT DE CHANGER (nouveau chargement,
+  // ou largeur de viewport modifiée) ET LE PROCHAIN layout() : c'est ce
+  // drapeau, consulté une fois par tour dans RendererCore::run(), qui
+  // sépare « une page attend sa mise en page » de « le défilement seul a
+  // bougé » -- ce dernier ne le pose JAMAIS.
+  bool needs_layout = false;
+
+  // LA REQUÊTE DE CHARGEMENT EN COURS, si une navigation a été lancée mais
+  // pas encore servie par `Loader::poll()`. Une SECONDE navigation avant
+  // que celle-ci ne réponde annule la première (`Loader::cancel()`) plutôt
+  // que de l'empiler.
+  std::optional<RequestId> pending_request;
+
+  // LA DERNIÈRE URL ANALYSÉE AVEC SUCCÈS, servant de BASE à la PROCHAINE
+  // résolution -- ce qui fait de `parse_url(entrée, base)` une résolution
+  // relative réelle, pas un simple passe-plat vers `nullptr`.
+  std::optional<Url> current_url;
 
   // LE CRÉDIT : au plus UNE grille non acquittée par onglet. La première est
   // gratuite -- sans quoi rien ne démarrerait jamais.
@@ -51,7 +88,7 @@ struct TabState {
   // LE NUMÉRO DE LA DERNIÈRE GRILLE ÉMISE : c'est lui, et LUI SEUL, qu'un
   // Credit doit citer pour rendre le crédit. Un Credit pour toute autre
   // séquence -- passée ou future -- ne débloque rien (voir la branche
-  // Credit de RendererCore::feed()).
+  // Credit de RendererCore::run()).
   uint32_t last_sent = 0;
 
   // LE DERNIER Status ÉMIS. Status voyage HORS du crédit de Grid (ronde de
@@ -65,18 +102,52 @@ struct TabState {
   std::optional<Status> last_status;
 };
 
-// LE MOTEUR, ET IL EST PUR : ni descripteur, ni horloge, ni processus.
+// LE MOTEUR. PRESQUE PUR : ni horloge, ni processus, et son ÉTAT (`tabs_`,
+// `inbox_`) ne se pilote qu'en octets ou en messages depuis un test -- une
+// machine à états qui se rejoue depuis une seule graine, comme vt::Screen.
+// La SEULE exception, volontaire, est `pump()` : elle seule touche un
+// descripteur réel, et seulement parce que c'est SA raison d'être (lire le
+// même tuyau que `feed()`, sans bloquer, PENDANT qu'une mise en page ou un
+// chargement tournent déjà). Un test qui n'appelle jamais `pump()` --
+// c'est-à-dire qui n'installe pas d'`Interrupt` dont la Source la
+// mentionne -- ne voit jamais cette exception : `feed()` reste octet par
+// octet, déterministe, sans fd.
 //
-// C'est la même décision que pour vt::Screen, et pour la même raison : une
-// machine à états sans entrées/sorties se pilote octet par octet depuis un
-// test, se fuzze sans forker, et se rejoue depuis une seule graine. La boucle
-// d'entrées/sorties, elle, tient en vingt lignes et ne décide de RIEN -- ce
-// qui est exactement ce qu'on veut du seul endroit qu'aucun test unitaire ne
-// peut atteindre.
+// DEUX PHASES, DÉLIBÉRÉMENT SÉPARÉES (voir le commentaire de `pump()`) :
+// décoder des octets en messages est une chose, TRAITER ces messages
+// (qui peut bloquer longtemps -- une mise en page, une lecture de fichier)
+// en est une autre. `feed()` fait encore les deux à la suite, par
+// commodité et pour ne rien casser des dizaines de cas déjà écrits contre
+// elle -- mais `pump()`, elle, ne fait QUE la première : un message lu
+// PENDANT un traitement long ne doit jamais être traité AVANT que ce
+// traitement ne rende la main.
 class RendererCore {
  public:
-  // Avale les octets venus du démon, rend ceux à lui renvoyer.
+  // Avale les octets venus du démon, rend ceux à lui renvoyer. Décode dans
+  // `inbox_` puis traite entièrement ce qui s'y trouve (voir le
+  // commentaire de classe) -- ce qui inclut tout message que `pump()`
+  // aurait ajouté PENDANT ce traitement même, mais seulement APRÈS le
+  // message en cours d'exécution, jamais pendant.
   [[nodiscard]] std::string feed(std::string_view bytes);
+
+  // LA POMPE D'INTERRUPTION (tâche 9 bis). Lecture NON BLOQUANTE sur `fd`
+  // (le même descripteur que celui dont `feed()` reçoit déjà les octets,
+  // lu ici depuis l'INTÉRIEUR d'une boucle longue via la Source injectée
+  // dans `Interrupt` -- voir run_renderer() dans renderer.cpp) : les
+  // messages décodés rejoignent `inbox_`, EXACTEMENT COMME `feed()`, mais
+  // ne sont JAMAIS traités ici. Rend vrai si un `Stop` figure parmi eux --
+  // c'est ce qui permet à `Interrupt::poll()` d'arrêter la boucle longue en
+  // cours SANS attendre que `inbox_` soit vidée. [[nodiscard]] : un arrêt
+  // détecté et ignoré serait un moteur qui n'arrête jamais rien.
+  [[nodiscard]] bool pump(int fd);
+
+  // BRANCHE LA COUTURE D'INTERRUPTION (tâche 9 bis). Sans appel, le moteur
+  // utilise une Interrupt interne SANS source -- elle ne s'arrête jamais,
+  // et c'est le bon défaut pour tous les tests qui ne testent pas `Stop`
+  // lui-même (voir Interrupt::Interrupt()). `in` doit survivre au moins
+  // aussi longtemps que ce `RendererCore` : run_renderer() les construit
+  // tous deux sur la même pile, dans cet ordre.
+  void set_interrupt(Interrupt& in) { interrupt_ = &in; }
 
   // Le démon nous parle un protocole que nous ne connaissons pas. Définitif.
   [[nodiscard]] bool failed() const { return dec_.failed(); }
@@ -84,8 +155,26 @@ class RendererCore {
   const std::map<TabId, TabState>& tabs_for_tests() const { return tabs_; }
 
  private:
+  // TRAITE ENTIÈREMENT `inbox_` et rend les octets à renvoyer au démon --
+  // la vraie boucle du moteur : Navigate -> parse_url -> Loader::start,
+  // Loader::poll -> Response -> Page::layout, puis compose()/paint() pour
+  // chaque onglet. PRIVÉE : rien, en dehors de `feed()`, n'a besoin de
+  // l'appeler -- `pump()` ne le fait justement PAS, et c'est tout le
+  // point.
+  [[nodiscard]] std::string run();
+
   ToEngineDecoder dec_;
   std::map<TabId, TabState> tabs_;
+  std::deque<ToEngine> inbox_;
+  Loader loader_;
+
+  // L'INTERRUPT PAR DÉFAUT : sans source, elle ne s'arrête jamais (voir
+  // Interrupt::Interrupt()). `interrupt_` y pointe tant que
+  // `set_interrupt()` n'a pas été appelée, pour que `run()` ait TOUJOURS
+  // une Interrupt valide à passer à `layout()`/`Loader::poll()`, y compris
+  // dans les dizaines de tests qui ne testent pas `Stop`.
+  Interrupt default_interrupt_;
+  Interrupt* interrupt_ = &default_interrupt_;
 };
 
 }  // namespace sshos::web
