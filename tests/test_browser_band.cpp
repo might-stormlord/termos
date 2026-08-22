@@ -50,7 +50,6 @@ TEST(browser_band_hit_misses_everywhere_no_button_was_drawn) {
   CHECK_EQ(b.hit(0, 5), -1);      // sur le message
   CHECK_EQ(b.hit(20, 4), -1);     // au-dessus de la bande
   CHECK_EQ(b.hit(20, 6), -1);     // en dessous
-  CHECK_EQ(b.hit(39, 5) >= -1, true);
 }
 
 // TROUVÉ PAR LA CAMPAGNE DE MUTATION, PAS DANS LE PLAN : aucun des trois cas

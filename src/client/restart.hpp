@@ -47,7 +47,7 @@ class RestartBudget {
   // Une session fructueuse remet le compte à zéro : sans cela, un unique
   // aller-retour stérile -- suivi de mois de bureau normal -- laisserait le
   // client avec un seul redémarrage en réserve pour toujours.
-  bool allow(bool fruitful);
+  [[nodiscard]] bool allow(bool fruitful);
 
  private:
   int max_;

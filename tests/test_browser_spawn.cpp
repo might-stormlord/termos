@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "daemon/journal.hpp"
 #include "harness.hpp"
 
 using namespace sshos;
@@ -211,12 +212,59 @@ TEST(browser_spawn_bounds_the_file_size) {
   // marge n'est plus nulle. Depuis que web/renderer/renderer.cpp ouvre son
   // propre Journal (§7), un plafond à zéro octet livrait SIGXFSZ au tout
   // premier `write()` -- le moteur mourait à CHAQUE démarrage, avant même
-  // d'écrire sa ligne « demarrage » (voir le commentaire de kMaxFileSize,
-  // src/apps/browser/spawn.cpp, et tools/verif_moteur_meurt.py qui l'a
-  // trouvé pour de vrai, un test unitaire seul ne le pouvant pas).
+  // d'écrire sa ligne « demarrage » (voir le commentaire de
+  // kEngineMaxFileSize, src/apps/browser/spawn.hpp, et
+  // tools/verif_moteur_meurt.py qui l'a trouvé pour de vrai, un test
+  // unitaire seul ne le pouvant pas). La valeur ATTENDUE se lit sur la
+  // constante elle-même, jamais recopiée en dur : voir aussi
+  // browser_spawn_engine_file_size_ceiling_stays_above_the_journal_cap
+  // ci-dessous, qui pin le RAPPORT avec kJournalMaxBytes.
   const std::string vu =
       ce_que_lenfant_voit("awk '/^Max file size/{print $4}' /proc/self/limits >&3");
-  CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")), std::string("262144"));
+  CHECK_EQ(vu.substr(0, vu.find_first_of(" \n")),
+          std::to_string(static_cast<unsigned long long>(kEngineMaxFileSize)));
+}
+
+// GARDE-FOU MÉCANIQUE, PAS SEULEMENT UN COMMENTAIRE -- exactement le motif
+// que proto.hpp met en garde contre pour kHeaderSize : « deux copies
+// entretenues à la main auraient pu diverger sans qu'aucun avertissement du
+// compilateur ne le signale ». kEngineMaxFileSize (spawn.hpp) et
+// kJournalMaxBytes (daemon/journal.hpp) sont couplés par un commentaire
+// depuis le correctif de la tâche 5 ; ce cas-ci VÉRIFIE ce rapport plutôt
+// que de le laisser au seul commentaire (qui reste, lui, en place -- il
+// explique, ce garde applique).
+//
+// tests/ n'est pas balayé par tools/couches.py (qui ne scanne que src/) :
+// inclure daemon/journal.hpp ici, depuis un fichier de test d'apps/browser,
+// ne viole donc aucune règle de couches -- une telle inclusion resterait
+// INTERDITE dans spawn.cpp lui-même (voir INTERDIT.add(("apps/browser",
+// "daemon")) dans couches.py), qui ne connaît donc PAS kJournalMaxBytes ;
+// c'est exactement pourquoi kEngineMaxFileSize porte sa valeur en dur,
+// commentée, plutôt que calculée à partir de l'autre.
+//
+// static_assert, PAS UN CHECK() À L'EXÉCUTION : les deux valeurs sont des
+// `inline constexpr` connues au moment de la compilation, donc la
+// comparaison peut se faire à la COMPILATION -- un garde qui ne peut même
+// pas être sauté par erreur (un filtre de campagne trop étroit, un binaire
+// de test jamais relancé) vaut mieux qu'un qui pourrait l'être. Si
+// kJournalMaxBytes grossit un jour au-delà de kEngineMaxFileSize, LA
+// COMPILATION ÉCHOUE ici, avec le message ci-dessous nommant SIGXFSZ --
+// plutôt que de laisser le moteur remourir en silence à chaque démarrage,
+// invisible à la suite unitaire (voir browser_spawn_bounds_the_file_size
+// ci-dessus, et tools/verif_moteur_meurt.py qui a trouvé ce défaut la
+// première fois).
+static_assert(sshos::kEngineMaxFileSize > sshos::kJournalMaxBytes,
+             "kEngineMaxFileSize (apps/browser/spawn.hpp) doit rester "
+             "au-dessus de kJournalMaxBytes (daemon/journal.hpp) : sinon "
+             "le premier write() du journal du moteur redepasse "
+             "RLIMIT_FSIZE, le noyau leve SIGXFSZ, et le moteur meurt a "
+             "chaque demarrage (mesure le 22 aout 2026)");
+
+TEST(browser_spawn_engine_file_size_ceiling_stays_above_the_journal_cap) {
+  // Le static_assert ci-dessus EST le garde ; ce cas n'existe que pour que
+  // la suite en affiche le nom -- un garde de compilation invisible dans la
+  // liste des cas serait plus facile à oublier qu'on l'a posé.
+  CHECK(kEngineMaxFileSize > kJournalMaxBytes);
 }
 
 TEST(browser_spawn_bounds_core_dumps_to_zero) {

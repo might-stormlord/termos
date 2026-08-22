@@ -100,7 +100,7 @@ class WebApp : public App {
     // Voir RestartBudget::allow() : une session FRUCTUEUSE remet le compte
     // à zéro, jamais rationnée elle-même ; ce qui est borné, c'est l'aller-
     // retour STÉRILE consécutif.
-    bool allow(bool fruitful) {
+    [[nodiscard]] bool allow(bool fruitful) {
       if (fruitful) {
         sterile_ = 0;
         return true;

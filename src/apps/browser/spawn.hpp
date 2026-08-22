@@ -1,5 +1,6 @@
 #pragma once
 
+#include <sys/resource.h>
 #include <sys/types.h>
 
 #include <string>
@@ -17,6 +18,19 @@ namespace sshos {
 // deux littéraux qui doivent rester égaux sans rien qui les relie sont
 // exactement le genre de couplage silencieux que ce projet a déjà payé.
 inline constexpr int kEngineSocketFd = 3;
+
+// LE PLAFOND RLIMIT_FSIZE DU MOTEUR (voir spawn.cpp pour l'historique du
+// correctif de la tâche 5 : `RLIMIT_FSIZE = 0` livrait SIGXFSZ dès le
+// premier `write()` du journal du moteur). Exposée ici, plutôt que gardée
+// locale à spawn.cpp, pour la MÊME raison que `kEngineSocketFd` ci-dessus :
+// cette valeur doit rester au-dessus de `kJournalMaxBytes`
+// (`daemon/journal.hpp`), et un test (`tests/test_browser_spawn.cpp`,
+// `browser_spawn_engine_file_size_ceiling_stays_above_the_journal_cap`)
+// vérifie mécaniquement ce rapport plutôt que de le laisser au seul
+// commentaire -- exactement le motif que `proto.hpp` met en garde contre
+// pour `kHeaderSize` : deux copies entretenues à la main auraient pu
+// diverger sans qu'aucun avertissement du compilateur ne le signale.
+inline constexpr rlim_t kEngineMaxFileSize = 256ull * 1024;  // 256 Kio
 
 // LE MOTEUR, SON PROCESSUS, ET NOTRE BOUT DU TUYAU.
 struct EngineProc {
