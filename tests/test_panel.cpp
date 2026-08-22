@@ -632,7 +632,11 @@ TEST(panel_folds_nothing_that_would_have_fitted_at_the_short_label) {
   Panel p;
   p.set_edge(PanelEdge::Bottom);
   WindowManager wm;
-  for (int i = 0; i < 3; ++i) {
+  // DEUX fenêtres, pas trois : le catalogue porte désormais QUATRE entrées
+  // (le navigateur, tâche 3 du jalon navigateur), une de plus qu'à l'écriture
+  // de ce cas. Le nombre total d'entrées de la barre -- ce dont dépend le
+  // calcul testé ici -- reste donc le même qu'avant : 4 + 2 = 3 + 3.
+  for (int i = 0; i < 2; ++i) {
     Window* w = wm.open(std::make_unique<Bloc>(), Rect{0, 0, 80, 23});
     REQUIRE(w != nullptr);
     w->title = "Terminal (build)";
@@ -652,8 +656,15 @@ TEST(panel_folds_nothing_that_would_have_fitted_at_the_short_label) {
 // cellules pour un compteur qui ne servira pas, et le titre y perd un
 // caractère sans que rien ne l'ait exigé.
 //
-// À 80 colonnes, deux fenêtres nommées « Terminal (build) » et les trois
-// entrées du catalogue laissent tout juste quinze cellules par titre.
+// À 80 colonnes, deux fenêtres nommées « Terminal (build) » et les QUATRE
+// entrées du catalogue -- le navigateur compris depuis la tâche 3 du jalon
+// navigateur, une entrée toujours présente de plus qu'à l'écriture de ce cas
+// -- laissent tout juste neuf cellules par titre, contre quinze avant son
+// ajout : "Navigateur" (dix caractères) pousse le plafond de l'étirement
+// vers le bas, puisque `longest` reste borné par le plus long libellé
+// présent mais que la barre a désormais UNE ENTRÉE DE PLUS à loger dans la
+// même largeur. Mesuré ici sur le code réel (Panel::layout), pas recalculé
+// à la main : c'est le point même du commentaire ci-dessus.
 TEST(panel_spends_every_free_cell_on_its_labels) {
   Panel p;
   p.set_edge(PanelEdge::Bottom);
@@ -669,7 +680,7 @@ TEST(panel_spends_every_free_cell_on_its_labels) {
   View v = s.root();
   p.draw(v, Theme::mono16(), "10:05");
   const std::string row = s.text_row(23);
-  CHECK(row.find("Terminal (buil\xe2\x80\xa6") != std::string::npos);
+  CHECK(row.find("Terminal\xe2\x80\xa6") != std::string::npos);
   CHECK(row.find("10:05") != std::string::npos);
 }
 

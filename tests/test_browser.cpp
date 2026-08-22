@@ -1,0 +1,450 @@
+#include "apps/browser/browser.hpp"
+
+#include <fcntl.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <string>
+
+#include "harness.hpp"
+#include "render/surface.hpp"
+#include "web/wire/wire.hpp"
+
+using namespace sshos;
+
+namespace {
+
+struct FakeHost : Host {
+  std::string title;
+  int invalidations = 0;
+  uint64_t next_token = 1;
+  std::vector<pid_t> children;
+  std::vector<uint64_t> unwatched;
+  int close_requests = 0;
+
+  void set_title(std::string t) override { title = std::move(t); }
+  void request_close() override { ++close_requests; }
+  void invalidate() override { ++invalidations; }
+  uint64_t watch(int, uint32_t) override { return next_token++; }
+  void unwatch(uint64_t t) override { unwatched.push_back(t); }
+  void watch_child(pid_t p) override { children.push_back(p); }
+};
+
+// Le bout du tuyau que le TEST tient. Le WebApp reçoit l'autre.
+struct FauxMoteur {
+  Fd nous;
+
+  std::function<EngineProc()> launcher() {
+    return [this] {
+      int sv[2] = {-1, -1};
+      if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return EngineProc{};
+      nous.reset(sv[0]);
+      EngineProc p;
+      p.pid = 0;   // aucun processus : rien à récolter, rien à surveiller
+      p.sock.reset(sv[1]);
+      return p;
+    };
+  }
+
+  // Tout ce que l'App nous a envoyé, décodé.
+  std::vector<web::ToEngine> received() {
+    std::vector<web::ToEngine> out;
+    web::ToEngineDecoder d;
+    char buf[64 * 1024];
+    ::fcntl(nous.get(), F_SETFL, O_NONBLOCK);
+    for (;;) {
+      const ssize_t n = ::read(nous.get(), buf, sizeof buf);
+      if (n <= 0) break;
+      d.feed(std::string_view(buf, static_cast<size_t>(n)));
+    }
+    while (const auto m = d.next()) out.push_back(*m);
+    return out;
+  }
+
+  void send(const web::FromEngine& m) {
+    const std::string s = web::encode(m);
+    size_t off = 0;
+    while (off < s.size()) {
+      const ssize_t n = ::write(nous.get(), s.data() + off, s.size() - off);
+      if (n <= 0) return;
+      off += static_cast<size_t>(n);
+    }
+  }
+};
+
+template <class T>
+int count_of(const std::vector<web::ToEngine>& v) {
+  int n = 0;
+  for (const auto& m : v) {
+    if (std::get_if<T>(&m) != nullptr) ++n;
+  }
+  return n;
+}
+
+web::Grid grid_saying(uint16_t cols, uint16_t rows, uint16_t y, std::string_view row_text) {
+  web::Grid g;
+  g.tab = 0;
+  g.seq = 1;
+  g.cols = cols;
+  g.rows = rows;
+  web::WireRow r;
+  r.y = y;
+  for (char c : row_text) {
+    r.runs.push_back(web::WireRun{static_cast<char32_t>(c), Color::def(), Color::def(), 0, 1});
+  }
+  g.rows_data.push_back(std::move(r));
+  return g;
+}
+
+}  // namespace
+
+TEST(browser_opens_a_tab_and_announces_its_viewport_on_attach) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{100, 36});
+
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Open>(vus), 1);
+  CHECK(count_of<web::Viewport>(vus) >= 1);
+  CHECK_EQ(host.title, std::string("Navigateur"));
+
+  // LE VIEWPORT ANNONCÉ EST CELUI DE LA ZONE DE CONTENU, PAS DE LA FENÊTRE.
+  // Le chrome appartient à l'App (§6.5) : une page qui croirait disposer des
+  // 36 rangées peindrait sous la ligne d'état, et le décalage ne se
+  // rattraperait jamais.
+  for (const auto& msg : vus) {
+    if (const auto* v = std::get_if<web::Viewport>(&msg)) {
+      CHECK(v->rows < 36);
+      CHECK_EQ(v->cols, 100);
+    }
+  }
+}
+
+TEST(browser_forwards_a_keystroke_to_the_engine) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent k;
+  k.key = Key::Char;
+  k.ch = U'z';
+  app.on_key(k);
+
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::KeyIn>(vus), 1);
+}
+
+TEST(browser_input_sequence_numbers_strictly_increase) {
+  // `in_seq` EST LE SEUL MOYEN de distinguer « le moteur travaille » -- ce qui
+  // est son droit -- de « le moteur ne répond plus aux gestes », qui ne l'est
+  // pas. Un compteur qui ne bouge pas rend la bande d'attente (tâche 11)
+  // impossible à déclencher.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent k;
+  k.key = Key::Char;
+  k.ch = U'a';
+  app.on_key(k);
+  app.on_key(k);
+  app.on_key(k);
+
+  const auto vus = m.received();
+  uint32_t precedent = 0;
+  int vus_key = 0;
+  for (const auto& msg : vus) {
+    if (const auto* ki = std::get_if<web::KeyIn>(&msg)) {
+      CHECK(ki->in_seq > precedent);
+      precedent = ki->in_seq;
+      ++vus_key;
+    }
+  }
+  CHECK_EQ(vus_key, 3);
+}
+
+TEST(browser_paints_the_grid_it_received) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "bonjour le monde")});
+  CHECK_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface s(40, 10);
+  app.render(s.root());
+
+  // LA LIGNE 0 EST LE CHROME, pas la page : la grille commence en dessous.
+  bool trouve = false;
+  for (int y = 0; y < 10; ++y) {
+    if (s.text_row(y).find("bonjour le monde") != std::string::npos) {
+      CHECK(y >= 1);
+      trouve = true;
+    }
+  }
+  CHECK(trouve);
+}
+
+TEST(browser_never_lets_a_page_paint_over_the_chrome) {
+  // STRUCTURELLEMENT IMPOSSIBLE, et c'est le point du §6.5 : le blit se fait
+  // dans v.sub(content_rect), donc une grille plus haute que la zone de
+  // contenu est CLIPPÉE, pas débordante. Une page hostile ne peut pas
+  // repeindre la barre d'URL pour maquiller son adresse.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // Une grille qui prétend faire 10 rangées de haut alors que la zone de
+  // contenu en fait moins, et qui écrit sur toutes.
+  web::Grid g;
+  g.tab = 0; g.seq = 1; g.cols = 40; g.rows = 10;
+  for (uint16_t y = 0; y < 10; ++y) {
+    web::WireRow r;
+    r.y = y;
+    r.runs.push_back(web::WireRun{U'X', Color::def(), Color::def(), 0, 40});
+    g.rows_data.push_back(std::move(r));
+  }
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(0).find("XXXX") == std::string::npos);
+}
+
+TEST(browser_closes_the_source_when_the_engine_hangs_up) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  m.nous.reset();  // le moteur ferme son bout
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+}
+
+TEST(browser_stops_asking_for_wakeups_even_when_the_credit_cannot_be_sent) {
+  // LA BOUCLE ACTIVE, ET CE QUI LA DÉCLENCHERAIT. refresh_delay_ms() prend le
+  // MINIMUM sur toutes les fenêtres : un ack_due_ qui ne retombe pas fait
+  // tourner le démon ENTIER à un réveil par milliseconde. Ici le moteur est
+  // mort avant qu'on rende la main, donc l'envoi ne peut pas aboutir -- et
+  // refresh_ms() doit RETOMBER À -1 quand même.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g = grid_saying(40, 8, 0, "salut");
+  g.seq = 3;
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+  Surface s(40, 10);
+  app.render(s.root());
+  REQUIRE_EQ(app.refresh_ms(), 1);
+
+  m.nous.reset();     // le moteur disparaît, l'envoi ne peut plus aboutir
+  app.on_refresh();
+  CHECK_EQ(app.refresh_ms(), -1);
+}
+
+TEST(browser_does_not_ask_the_daemon_to_wake_it_when_nothing_is_pending) {
+  // AU REPOS, refresh_ms() DOIT RENDRE -1. Le fond d'écran du bureau se
+  // rafraîchit déjà une fois par seconde ; un navigateur qui demanderait un
+  // réveil périodique pour rien ferait tourner le démon à vide, et le
+  // critère 6 du §14.5 le mesure à la sonde.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  CHECK_EQ(app.refresh_ms(), -1);
+}
+
+// TROUVÉES PAR LA CAMPAGNE DE MUTATION DE CETTE TÂCHE, PAS DANS LE PLAN : les
+// six cas qui suivent. Chacun tue une survivante précise -- voir
+// task-3-report.md pour la correspondance.
+
+TEST(browser_on_refresh_sends_nothing_when_no_ack_is_due) {
+  // M4 : sans la garde `if (!ack_due_) return;`, on_refresh() enverrait un
+  // Credit à chaque appel, même hors de propos -- ce que Session ne fait
+  // jamais en production (elle n'appelle on_refresh() que quand
+  // refresh_ms() >= 0), mais qu'un test peut appeler directement.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_refresh();
+  CHECK(m.received().empty());
+}
+
+TEST(browser_on_mouse_ignores_a_click_outside_the_content_area) {
+  // M8 : sans la garde `if (!c.contains(m.x, m.y)) return;`, un clic sur le
+  // chrome (rangée 0, la barre d'URL) serait transmis au moteur comme un
+  // geste dans la page -- exactement ce que le chrome doit interdire (§6.5),
+  // même si son clic n'est pas encore instrumenté (tâche 10).
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  MouseEvent ev;
+  ev.action = MouseAction::Press;
+  ev.x = 5;
+  ev.y = 0;   // la barre d'URL, pas la zone de contenu
+  app.on_mouse(ev);
+
+  CHECK_EQ(count_of<web::MouseIn>(m.received()), 0);
+}
+
+TEST(browser_reserves_an_extra_row_for_the_error_band_once_the_engine_is_gone) {
+  // M10 : content_rect() doit réserver une rangée de plus dès que error_
+  // n'est plus vide -- la bande d'erreur de la tâche 5 n'existe pas encore,
+  // mais la géométrie qui lui fera de la place existe déjà, et c'est elle
+  // qu'on vérifie ici : sans elle, la dernière rangée de contenu déborderait
+  // sur la ligne d'état une fois le moteur mort.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  // Rangée 7 : la dernière que la zone de contenu porte tant que le moteur
+  // vit (bas=1 : hauteur de contenu 10-1-1=8, rangées locales 0..7).
+  m.send(web::FromEngine{grid_saying(40, 8, 7, "derniere rangee")});
+  CHECK_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+
+  Surface avant(40, 10);
+  app.render(avant.root());
+  bool trouve_avant = false;
+  for (int y = 0; y < 10; ++y) {
+    if (avant.text_row(y).find("derniere rangee") != std::string::npos) trouve_avant = true;
+  }
+  CHECK(trouve_avant);
+
+  m.nous.reset();  // le moteur disparaît : error_ devient non vide
+  CHECK(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+
+  Surface apres(40, 10);
+  app.render(apres.root());
+  bool trouve_apres = false;
+  for (int y = 0; y < 10; ++y) {
+    if (apres.text_row(y).find("derniere rangee") != std::string::npos) trouve_apres = true;
+  }
+  CHECK(!trouve_apres);
+}
+
+TEST(browser_treats_output_overflow_as_the_engine_no_longer_reading) {
+  // M11 : sans la vérification `take_overflow()`, un débordement de out_
+  // resterait silencieux -- exactement le défaut que le commentaire de
+  // pump_out() qualifie de mort fonctionnelle. On ne lit JAMAIS m.received()
+  // ici : le tampon noyau du socketpair se remplit, puis out_ (plafonné à
+  // 256 Kio) déborde à son tour.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent k;
+  k.key = Key::Char;
+  k.ch = U'x';
+  // 40000 messages a 20 octets ~ 780 Kio : le tampon noyau du socketpair
+  // (~208 Kio, mesure ici) plus le plafond de out_ (256 Kio) tiennent large
+  // en dessous -- marge genereuse sans gonfler inutilement le temps du cas
+  // sous ASan.
+  for (int i = 0; i < 40000; ++i) app.on_key(k);
+
+  Surface s(80, 24);
+  app.render(s.root());
+  CHECK(s.text_row(23).find("le moteur ne lit plus") != std::string::npos);
+}
+
+TEST(browser_never_talks_to_an_engine_whose_launch_failed) {
+  // M13 : sans la garde `if (error_.empty())`, attach() enverrait Open et
+  // Navigate même quand start_engine() a déjà constaté un échec. Le lanceur
+  // ci-dessous rend délibérément un socket VALIDE à côté d'une erreur --
+  // incohérent pour un vrai lanceur, mais c'est le seul moyen d'observer la
+  // différence : un socket invalide ferait déjà taire send() tout seul
+  // (garde séparée), ce qui masquerait cette garde-ci.
+  Fd nous;
+  auto lanceur = [&nous] {
+    int sv[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return EngineProc{};
+    nous.reset(sv[0]);
+    EngineProc p;
+    p.pid = 0;
+    p.error = "echec simule";   // ok() rend donc faux malgre un socket valide
+    p.sock.reset(sv[1]);
+    return p;
+  };
+  WebApp app(lanceur);
+  FakeHost host;
+  app.attach(host);
+
+  web::ToEngineDecoder d;
+  char buf[64 * 1024];
+  ::fcntl(nous.get(), F_SETFL, O_NONBLOCK);
+  ssize_t n = ::read(nous.get(), buf, sizeof buf);
+  CHECK(n <= 0);   // rien n'a ete envoye : EAGAIN ou EOF, jamais un message
+}
+
+TEST(browser_keeps_the_first_error_when_a_second_one_arrives) {
+  // M14 : TRAITEMENT IDEMPOTENT (§7) -- on_child_exit et l'EOF arrivent dans
+  // un ordre non garanti, et rien ne garantit non plus qu'un hôte qui vient
+  // de recevoir IoStatus::Closed n'ait pas déjà un second évènement en file
+  // pour la même source. Celui qui pose le message en premier gagne ; le
+  // second ne doit rien défaire -- vérifié ici avec le message le plus
+  // spécifique des deux (le moteur félon), que le message générique de
+  // raccrochage effacerait sinon.
+  //
+  // LE SECOND APPEL NE PORTE QUE EPOLLHUP, JAMAIS EPOLLIN : dec_.failed()
+  // est définitif (comme take_overflow(), il ne se répare pas tout seul), et
+  // un second appel qui porterait encore EPOLLIN redéclencherait la branche
+  // félonne elle-même avant d'atteindre la branche EPOLLHUP visée ici --
+  // c'est exactement ce qui a fait échouer une première version de ce cas,
+  // trouvée par la campagne de mutation.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  std::string faux;
+  faux += static_cast<char>(0xEE);
+  faux += std::string(4, '\0');
+  const ssize_t sent = ::write(m.nous.get(), faux.data(), faux.size());
+  (void)sent;
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Closed, true);
+
+  CHECK_EQ(app.on_io(1, EPOLLHUP) == IoStatus::Closed, true);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  CHECK(s.text_row(9).find("n'importe quoi") != std::string::npos);
+}

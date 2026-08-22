@@ -17,4 +17,4 @@
                                                             
                                                             
                                                             
- termos  Terminal  Fichiers  Editeur *Bloc  ^A = aide 10:05 
+ termos  Terminal  Fichiers  Editeur  Navigate~ *Bloc 10:05 

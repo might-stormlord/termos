@@ -13,6 +13,7 @@
 #include "common/net.hpp"
 #include "daemon/daemon.hpp"
 #include "daemon/daemonize.hpp"
+#include "web/renderer/renderer.hpp"
 
 namespace {
 
@@ -62,6 +63,18 @@ int start_daemon_and_connect(const std::string& name) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // LE MOTEUR WEB N'A QUE FAIRE DU SOCKET DU BUREAU, et cette branche est
+  // AVANT le bloc current_socket_name() pour une raison mécanique :
+  // read_boot_id() LÈVE, et l'y soumettre donnerait au moteur un mode d'échec
+  // sans aucun rapport avec son travail -- dans les environnements mêmes que
+  // le §2 de REPRISE.md signale, c'est-à-dire un conteneur restreint.
+  //
+  // ABSENTE DE LA LIGNE `usage:` PLUS BAS, délibérément : ce n'est pas un
+  // mode humain, c'est le nom que le démon se donne à lui-même.
+  if (argc > 1 && std::strcmp(argv[1], "--web-renderer") == 0) {
+    return sshos::web::run_renderer(3);
+  }
+
   // A4 : current_socket_name() appelle read_boot_id(), qui lève depuis le
   // durcissement de la tâche 8 (le repli sur btime de /proc/stat a été
   // retiré, instable). C'est la toute première instruction de main() ;

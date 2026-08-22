@@ -1,8 +1,11 @@
 #include "app/catalog.hpp"
 
+#include "apps/browser/browser.hpp"
+#include "apps/browser/spawn.hpp"
 #include "apps/editor/editor.hpp"
 #include "apps/files/files.hpp"
 #include "apps/terminal.hpp"
+#include "daemon/daemonize.hpp"              // pour daemon_exe_path(), et pour lui seul
 
 namespace sshos {
 namespace {
@@ -10,6 +13,14 @@ namespace {
 std::unique_ptr<App> make_terminal() { return std::make_unique<Terminal>(); }
 std::unique_ptr<App> make_files() { return std::make_unique<Files>(); }
 std::unique_ptr<App> make_editor() { return std::make_unique<Editor>(); }
+
+// PAR CHEMIN, PAS PAR INODE : après une mise à jour, l'inode de ce processus
+// est l'ancienne version. C'est la même raison qui a sorti ce geste de
+// main.cpp pour le client (voir daemon_exe_path).
+std::unique_ptr<App> make_browser() {
+  const std::string exe = daemon_exe_path();
+  return std::make_unique<WebApp>([exe] { return spawn_engine(exe); });
+}
 
 }  // namespace
 
@@ -27,6 +38,7 @@ const std::vector<CatalogEntry>& catalog() {
       {"terminal", "Terminal", &make_terminal},
       {"fichiers", "Fichiers", &make_files},
       {"editeur", "Editeur", &make_editor},
+      {"navigateur", "Navigateur", &make_browser},
   };
   return entries;
 }

@@ -1,0 +1,206 @@
+#include "web/renderer/renderer.hpp"
+
+#include <unistd.h>
+
+#include <cerrno>
+#include <map>
+#include <string>
+#include <string_view>
+
+#include "common/overloaded.hpp"
+#include "render/width.hpp"
+#include "web/wire/wire.hpp"
+
+namespace sshos::web {
+namespace {
+
+// Assemble une rangée en FUSIONNANT les plages identiques. Une plage par
+// cellule serait correcte et coûterait 18 octets par colonne ; ce format
+// existe justement pour ne pas le faire.
+class RowBuilder {
+ public:
+  explicit RowBuilder(uint16_t y) { row_.y = y; }
+
+  // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de la tâche 3,
+  // M16_row_builder_never_merges_runs) : remplacer la condition ci-dessous
+  // par `false` -- une plage par cellule au lieu d'une fusion -- ne change
+  // NI le texte décodé (row_text développe les plages une par une) NI la
+  // largeur totale (qui somme déjà `run.count`, fusionné ou non). Seule la
+  // taille sur le fil change, et rien de ce jalon ne la mesure : c'est une
+  // optimisation d'encodage, pas un comportement observable depuis
+  // RendererCore::feed(). Inobservable par construction, donc laissée
+  // survivante plutôt que couverte par un cas qui ne prouverait rien.
+  void push(char32_t ch, Color fg, Color bg, uint16_t attrs) {
+    if (!row_.runs.empty()) {
+      WireRun& last = row_.runs.back();
+      if (last.ch == ch && last.fg == fg && last.bg == bg && last.attrs == attrs &&
+          last.count < 0xFFFF) {
+        ++last.count;
+        return;
+      }
+    }
+    row_.runs.push_back(WireRun{ch, fg, bg, attrs, 1});
+  }
+
+  WireRow take() { return std::move(row_); }
+
+ private:
+  WireRow row_;
+};
+
+// Écrit `row_text` (ASCII) à partir de la colonne 0, puis complète la rangée
+// avec des espaces jusqu'à `cols`. LA RANGÉE EST TOUJOURS PLEINE : une
+// grille complète est ce que le §6.3 transporte, et une rangée courte
+// laisserait à l'App le soin de deviner ce qu'il y a derrière.
+WireRow full_row(uint16_t y, uint16_t cols, std::string_view row_text, Color fg, Color bg,
+              uint16_t attrs) {
+  RowBuilder b(y);
+  uint16_t x = 0;
+  for (char c : row_text) {
+    if (x >= cols) break;
+    b.push(static_cast<char32_t>(static_cast<unsigned char>(c)), fg, bg, attrs);
+    ++x;
+  }
+  for (; x < cols; ++x) b.push(U' ', Color::def(), bg, 0);
+  return b.take();
+}
+
+std::string to_decimal(unsigned v) {
+  if (v == 0) return "0";
+  std::string out;
+  while (v > 0) {
+    out.insert(out.begin(), static_cast<char>('0' + (v % 10)));
+    v /= 10;
+  }
+  return out;
+}
+
+// APPELÉE UNIQUEMENT QUAND `st.cols` ET `st.rows` SONT NON NULS : c'est
+// `RendererCore::feed()` qui tranche « pas de viewport connu, rien à
+// peindre » -- une seconde garde ici serait un code qu'aucun appel ne peut
+// plus jamais exercer, puisque compose() n'a pas d'autre appelant que cette
+// boucle-là.
+Grid compose(TabId tab, TabState& st) {
+  Grid g;
+  g.tab = tab;
+  g.cols = st.cols;
+  g.rows = st.rows;
+  g.seq = ++st.seq;
+
+  // Une bande inversée en tête : elle prouve à l'œil nu que ce qu'on voit
+  // est peint par LE MOTEUR, pas par l'App.
+  g.rows_data.push_back(
+      full_row(0, st.cols, " moteur termos --web-renderer ", Color::def(), Color::def(),
+            attr::Reverse));
+  if (st.rows > 1) {
+    g.rows_data.push_back(full_row(1, st.cols, st.url, Color::def(), Color::def(), 0));
+  }
+  if (st.rows > 3) {
+    g.rows_data.push_back(full_row(3, st.cols, "frappes : " + st.echo, Color::def(),
+                                Color::def(), 0));
+  }
+  if (st.rows > 5) {
+    const std::string taille = to_decimal(st.cols) + " x " + to_decimal(st.rows);
+    g.rows_data.push_back(full_row(5, st.cols, "viewport : " + taille, Color::def(),
+                                Color::def(), attr::Dim));
+  }
+  return g;
+}
+
+bool write_all(int fd, std::string_view s) {
+  size_t off = 0;
+  while (off < s.size()) {
+    const ssize_t n = ::write(fd, s.data() + off, s.size() - off);
+    if (n > 0) { off += static_cast<size_t>(n); continue; }
+    if (n < 0 && errno == EINTR) continue;
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+std::string RendererCore::feed(std::string_view bytes) {
+  dec_.feed(bytes);
+
+  while (const auto msg = dec_.next()) {
+    // std::visit EXHAUSTIF, DANS LES DEUX PROCESSUS. Ajouter un message sans
+    // le traiter ici ne compile pas. Ne JAMAIS y mettre de `default` ni de
+    // surcharge `auto&&` : c'est la porte d'entrée du moteur, et le silence à
+    // une porte d'entrée est ce qui a coûté vingt-quatre défauts à ce projet.
+    std::visit(overloaded{
+                   [&](const Open& m) { tabs_[m.tab]; },
+                   [&](const Close& m) { tabs_.erase(m.tab); },
+                   [&](const Navigate& m) {
+                     TabState& st = tabs_[m.tab];
+                     st.url = m.url;
+                     st.dirty = true;
+                   },
+                   [&](const Viewport& m) {
+                     TabState& st = tabs_[m.tab];
+                     st.cols = m.cols;
+                     st.rows = m.rows;
+                     st.dirty = true;
+                   },
+                   [&](const KeyIn& m) {
+                     TabState& st = tabs_[m.tab];
+                     st.in_seq = m.in_seq;
+                     if (m.ch >= 0x20 && m.ch < 0x7F && st.echo.size() < 64) {
+                       st.echo += static_cast<char>(m.ch);
+                     }
+                     st.dirty = true;
+                   },
+                   [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
+                   // Le crédit arrive à la tâche 4. Le recevoir sans rien en
+                   // faire est correct AUJOURD'HUI -- le bouchon ne compose
+                   // que sur évènement -- et ce sera le changement d'une ligne
+                   // demain. C'est le motif du §14.1 : on écrit l'aiguillage
+                   // d'abord, l'implémentation ensuite, et ce changement d'une
+                   // ligne EST la preuve de l'appelant.
+                   [&](const Credit&) {},
+                   [&](const Stop&) {},
+               },
+               *msg);
+  }
+
+  if (dec_.failed()) return {};
+
+  std::string sortie;
+  for (auto& [tab, st] : tabs_) {
+    if (!st.dirty) continue;
+    // PAS DE VIEWPORT CONNU ENCORE : rien à peindre, et le drapeau `dirty`
+    // n'est PAS consommé -- une garde dans compose() seule ne suffirait pas,
+    // puisque cette boucle enverrait quand même une Grid vide (0 rangée,
+    // mais structurellement valide) accompagnée de son Status dès qu'une
+    // touche ou une navigation arrive avant tout Viewport. `dirty` reste
+    // vrai pour que le premier Viewport qui suit peigne bien tout ce qui
+    // s'est accumulé entre-temps (URL, écho...), au lieu de le perdre.
+    if (st.cols == 0 || st.rows == 0) continue;
+    st.dirty = false;
+    sortie += encode(FromEngine{compose(tab, st)});
+    sortie += encode(FromEngine{Status{tab, st.in_seq, "Navigateur", st.url}});
+  }
+  return sortie;
+}
+
+// LA BOUCLE, ET ELLE NE DÉCIDE DE RIEN. C'est le seul code de ce fichier
+// qu'aucun test unitaire ne peut atteindre : il ne doit donc contenir aucune
+// règle, aucun seuil, aucun compteur. Tout cela vit dans RendererCore.
+int run_renderer(int sock_fd) {
+  RendererCore core;
+  char buf[64 * 1024];
+
+  for (;;) {
+    const ssize_t n = ::read(sock_fd, buf, sizeof buf);
+    if (n == 0) return 0;  // le démon a fermé : sortie propre
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return 1;
+    }
+    const std::string sortie = core.feed(std::string_view(buf, static_cast<size_t>(n)));
+    if (core.failed()) return 2;  // le démon nous parle un protocole inconnu
+    if (!sortie.empty() && !write_all(sock_fd, sortie)) return 1;
+  }
+}
+
+}  // namespace sshos::web

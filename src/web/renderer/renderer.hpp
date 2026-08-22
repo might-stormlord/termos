@@ -1,0 +1,61 @@
+#pragma once
+
+#include <map>
+#include <string>
+#include <string_view>
+
+#include "web/wire/wire.hpp"
+
+namespace sshos::web {
+
+// LE POINT D'ENTRÉE DU PROCESSUS MOTEUR.
+//
+// C'est une FONCTION de sshos_core, pas du code dans main.cpp, et la raison
+// n'est pas cosmétique : CMakeLists retire main.cpp de la bibliothèque, donc
+// rien de ce qui s'y trouve n'est atteignable par la suite de tests. DEUX
+// défauts de redémarrage se sont déjà cachés exactement là (le budget
+// d'attente d'une seconde, puis le compteur de redémarrages). Tout ce qui
+// décide quelque chose doit vivre ailleurs. main.cpp n'a donc qu'une ligne :
+// l'appel.
+//
+// `sock_fd` est le descripteur 3, posé par spawn_engine(). Rend le code de
+// sortie du processus : 0 quand le démon a fermé proprement, non nul sinon.
+int run_renderer(int sock_fd);
+
+// L'ÉTAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
+// chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
+// viewport, l'URL et les frappes traversent le tuyau dans les deux sens.
+struct TabState {
+  uint16_t cols = 0;
+  uint16_t rows = 0;
+  uint32_t seq = 0;
+  uint32_t in_seq = 0;
+  std::string url;
+  std::string echo;
+  bool dirty = false;
+};
+
+// LE MOTEUR, ET IL EST PUR : ni descripteur, ni horloge, ni processus.
+//
+// C'est la même décision que pour vt::Screen, et pour la même raison : une
+// machine à états sans entrées/sorties se pilote octet par octet depuis un
+// test, se fuzze sans forker, et se rejoue depuis une seule graine. La boucle
+// d'entrées/sorties, elle, tient en vingt lignes et ne décide de RIEN -- ce
+// qui est exactement ce qu'on veut du seul endroit qu'aucun test unitaire ne
+// peut atteindre.
+class RendererCore {
+ public:
+  // Avale les octets venus du démon, rend ceux à lui renvoyer.
+  [[nodiscard]] std::string feed(std::string_view bytes);
+
+  // Le démon nous parle un protocole que nous ne connaissons pas. Définitif.
+  [[nodiscard]] bool failed() const { return dec_.failed(); }
+
+  const std::map<TabId, TabState>& tabs_for_tests() const { return tabs_; }
+
+ private:
+  ToEngineDecoder dec_;
+  std::map<TabId, TabState> tabs_;
+};
+
+}  // namespace sshos::web

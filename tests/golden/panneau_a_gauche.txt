@@ -2,8 +2,8 @@ termos
  Terminal         Bloc                            [_][o][x] 
  Fichiers       |taille: 42x12                             |
  Editeur        |clics: 1                                  |
-*Bloc           |resize: 1                                 |
-                |                                          |
+ Navigateur     |resize: 1                                 |
+*Bloc           |                                          |
                 |                                          |
                 |                                          |
                 |                                          |
