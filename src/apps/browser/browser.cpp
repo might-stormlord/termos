@@ -88,9 +88,14 @@ void WebApp::pump_out() {
   if (!error_.empty() || !engine_.sock.valid()) return;
   // UN DÉBORDEMENT ICI N'EST PAS DE LA CONTRE-PRESSION. Ce sens ne porte que
   // du contrôle : s'il s'accumule, c'est que le moteur ne lit plus. On le
-  // traite comme une mort, ce qu'il est fonctionnellement.
+  // traite comme une mort, ce qu'il est fonctionnellement -- et depuis la
+  // ronde de correction 2, ce chemin le fait vraiment : drop_source()
+  // retire le jeton comme les trois autres chemins de mort, plutôt que de
+  // le laisser enregistré dans un epoll DE NIVEAU face à un moteur qui n'a
+  // jamais raccroché.
   if (out_.take_overflow() != OutQueue::Overflow::None) {
     error_ = "le moteur ne lit plus";
+    drop_source();
     return;
   }
   out_.flush(engine_.sock.get());
@@ -205,12 +210,21 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
   }
 
   if ((events & (EPOLLHUP | EPOLLERR)) != 0) {
-    // Traitement IDEMPOTENT : on_child_exit et l'EOF arrivent dans un ordre
-    // NON GARANTI (§7). Celui qui passe en premier pose le message ; le
-    // second ne doit rien défaire. drop_source() lui-même est idempotent
-    // (voir son commentaire), donc peu importe lequel des deux chemins
-    // (celui-ci ou on_child_exit()) l'appelle en premier.
-    if (error_.empty()) error_ = "le moteur s'est arrete";
+    // PAS DE GARDE `if (error_.empty())` ICI, ET C'EST PROUVÉ, PAS SUPPOSÉ
+    // (ronde de correction 2) : les CINQ sites qui écrivent error_ dans ce
+    // fichier laissent tous token_ à 0 avant de rendre la main -- soit il
+    // n'a jamais été affecté (start_engine(), avant le premier watch()),
+    // soit drop_source() vient de le neutraliser (ici, la branche félonne,
+    // le débordement de pump_out(), on_child_exit()). Or CETTE branche
+    // n'est atteinte QUE si `token == token_`, donc SEULEMENT quand token_
+    // est encore non nul -- ce qui, par ce même invariant, veut dire
+    // qu'AUCUN des cinq sites n'a encore tourné, donc qu'error_ est encore
+    // vide à coup sûr. Une garde qui ne peut jamais voir sa condition
+    // fausse ne protège plus rien : la retirer ne change aucun
+    // comportement observable, et un `if` qu'aucun test ne peut plus
+    // distinguer de son absence est le défaut même que ce projet traque
+    // (§9 bis).
+    error_ = "le moteur s'est arrete";
     drop_source();
     host_->invalidate();
     return IoStatus::Closed;

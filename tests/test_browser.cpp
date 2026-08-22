@@ -384,6 +384,40 @@ TEST(browser_treats_output_overflow_as_the_engine_no_longer_reading) {
   CHECK(s.text_row(23).find("le moteur ne lit plus") != std::string::npos);
 }
 
+// RONDE DE CORRECTION 2 : le débordement de out_ est déclaré « une mort,
+// fonctionnellement » par le commentaire de pump_out(), mais ne retirait
+// pas la surveillance -- seul des trois autres chemins de mort (félon,
+// EPOLLHUP/ERR, fin de l'enfant) le faisait. Un jeton laissé enregistré
+// dans un epoll DE NIVEAU, face à un moteur qui n'a jamais raccroché,
+// aurait continué de signaler EPOLLIN/EPOLLOUT indéfiniment.
+TEST(browser_unwatches_the_engine_when_output_overflows) {
+  // PAS `unwatched.size() == 1` : rearm() retire et repose deja un jeton,
+  // LEGITIMEMENT, des que want_write bascule pendant l'inondation (c'est
+  // le fonctionnement normal, sans rapport avec la mort du moteur) -- ce
+  // n'est donc PAS un compte fiable ici. Ce qui l'est : le DERNIER jeton
+  // emis par watch() est forcement celui que pump_out() surveillait au
+  // moment du debordement (rearm() n'en emet plus aucun une fois
+  // l'erreur posee, puisque le debordement fait rendre la main avant),
+  // et il doit apparaitre en dernier dans `unwatched`, puis se
+  // comporter comme neutre.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent k;
+  k.key = Key::Char;
+  k.ch = U'x';
+  for (int i = 0; i < 40000; ++i) app.on_key(k);
+
+  const uint64_t dernier = host.next_token - 1;
+  REQUIRE(!host.unwatched.empty());
+  CHECK_EQ(host.unwatched.back(), dernier);
+  CHECK(app.on_io(dernier, EPOLLIN) == IoStatus::Ok);
+}
+
 TEST(browser_never_talks_to_an_engine_whose_launch_failed) {
   // M13 : sans la garde `if (error_.empty())`, attach() enverrait Open et
   // Navigate même quand start_engine() a déjà constaté un échec. Le lanceur
