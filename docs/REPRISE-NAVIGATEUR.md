@@ -116,7 +116,17 @@ src/app/catalog.cpp   (modifié, 14 insertions)  {"navigateur", "Navigateur", &m
                                                 `git diff --numstat bc17760 -- src/app/catalog.cpp`.
 src/main.cpp          (modifié)                 La branche --web-renderer, avant
                                                 current_socket_name(), absente de `usage:`.
-src/common/           overloaded.hpp            L'idiome overloaded, réutilisé (pas recopié)
+src/common/           drain.hpp                 LA BOUCLE DE LECTURE, une seule fois pour les
+                                                DEUX frontières (démon<->client et
+                                                navigateur<->moteur). Ajoutée au tour de
+                                                correction final : les deux copies écrites à
+                                                la main avaient le MÊME trou -- aucune ne
+                                                testait `failed()` entre deux `read()` --, et
+                                                ce trou est un GEL DÉFINITIF du bureau.
+                                                Patron sur le décodeur : les deux frontières
+                                                n'en partagent pas le type, seulement le
+                                                contrat (`feed`, `failed`).
+                      overloaded.hpp            L'idiome overloaded, réutilisé (pas recopié)
                                                 pour le std::visit exhaustif du moteur.
                       errmsg.hpp, oom.hpp/.cpp   strerror_fr() partagé avec Pty::spawn ;
                                                 sacrifice_to_oom() (oom_score_adj = +500).
@@ -221,11 +231,11 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | Mesure | Valeur (22 août 2026) | Commande |
 |---|---|---|
 | ⚠️ Tâches livrées — **CORRIGÉ AU TOUR DE CORRECTION 1 (M1) : 12 était faux** | **14** (0 à 12, plus 9 bis) | `ls .superpowers/sdd/.../task-*-brief.md \| wc -l` |
-| Cas de test, total dépôt | **1 561** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
-| Cas ajoutés par ce jalon | **227** (111 `web_` + 116 `browser_`, dont 1 ajouté par la tâche 12 elle-même) | idem, contre le même compte à `eb4674d` (1 334) |
-| Suite, Release | **1 561 cas, 0 échec**, ~37,5 s | `./build-release/termos_tests` |
-| Suite, Debug (ASan+UBSan) | **1 561 cas, 0 échec**, ~81,5 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
-| Avertissements de compilation | **0** (`-Wall -Wextra -Wpedantic -Werror`) | logs de `cmake --build` |
+| Cas de test, total dépôt | **1 578** (1 561 avant le tour de correction final) | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **244** (116 `web_` + 122 `browser_` + 6 `drain_`), contre le même compte à `eb4674d` (1 334) | idem |
+| Suite, Release | **1 578 cas, 0 échec**, ~37,3 s | `./build-release/termos_tests` |
+| Suite, Debug (ASan+UBSan) | **1 578 cas, 0 échec**, ~85,8 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| ⚠️ Avertissements de compilation — **NON RE-DÉRIVABLE JUSQU'AU TOUR DE CORRECTION FINAL (M3 de la tranche 5)** : sur un arbre à jour, `cmake --build` ne recompile rien et n'émet donc zéro avertissement de façon VACUE. La commande ci-contre reconstruit TOUT dans un répertoire neuf, hors de l'arbre. | **0** (`-Wall -Wextra -Wpedantic -Werror`), sur une reconstruction complète | `cmake -S . -B /var/tmp/rebuild -DCMAKE_BUILD_TYPE=Release && cmake --build /var/tmp/rebuild -j"$(nproc)" 2>&1 \| grep -cE 'warning:\|error:'` |
 | `couches.py --strict` | **0 arête interdite** (1 exemption nommée : `web/renderer -> daemon` pour `Journal`) | `python3 tools/couches.py --strict` |
 | ⚠️ `couches.py --essai` — **CRITÈRE INVERSÉ À LA REVUE FINALE (I1 de la tranche 5)** : `essai()` rendait **1 dans les deux branches**, épreuve réussie ET épreuve cassée (démontré en cassant `refus()`). « NON NUL », le critère documenté ici, lisait donc une auto-épreuve cassée comme une auto-épreuve réussie — le seul contrôle qui certifie le vérificateur, et sa moitié lisible par une machine ne discriminait rien. | **0, arête nommée** (auto-épreuve réussie) ; non nul = le script est cassé | `python3 tools/couches.py --essai` |
 | ⚠️ `balayage.py`, référence avant J1 (`eb4674d`) — **LA COMMANDE IMPRIMÉE ICI NE RENDAIT PAS CE CHIFFRE (revue finale, C1 de la tranche 5)** : `/var/tmp/essai_bal` est un répertoire jetable qui ne survit pas, et sur une racine vide l'outil affichait « 0 candidats, dont 0 a trancher » en rendant **rc=0**. L'étape qui peuple la racine ne vivait que dans la docstring de l'outil. Depuis, une racine sans fichier source **sort 2 et le dit** — et les deux lignes sont imprimées ensemble. | 18 candidats, 14 à trancher | `rm -rf /var/tmp/essai_bal && mkdir -p /var/tmp/essai_bal`<br>`git archive eb4674d src tests \| tar x -C /var/tmp/essai_bal`<br>`python3 tools/balayage.py --racine /var/tmp/essai_bal \| tail -1` |
@@ -253,6 +263,19 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | **`cols == 0` diverge dans `PlainTextPage::layout()`.** `cols_` est écrit avec l'argument BRUT, mais `wrap_line()` reçoit une valeur bornée (`safe_cols = cols == 0 ? 1 : cols`) — les deux divergent exactement à zéro. Marqué dans le code même : « jamais mesuré par un test ». | Une largeur de viewport nulle n'est pas un cas que le reste du moteur exclut lui-même ; garde-fou posé par prudence, jamais exercé. |
 | **Différé au-delà de ce jalon, avec sa raison** : le bac à sable **seccomp-BPF** (§7 — pas encore de crypto maison à protéger ; conséquence : si `openat` est interdit après armement, pas de cache disque en v1) et **`tools/atteignabilite.py`** (§15.2 — attend un second satellite de `src/web/`, `balayage.py`+`couches.py` suffisent tant qu'il n'y en a qu'un ; ⚠️ le lier au vrai `termos`, JAMAIS à `termos_tests`, qui garde tout vivant). | Écrit une fois pour ne pas être redécouvert comme un oubli. |
 | Les onglets multiples (« `kMaxRenderers = 8` » cité en commentaire, `renderer.hpp:170`) : le protocole porte `TabId` depuis la tâche 1, l'`App` n'en gère qu'un (`kTab = 0` codé en dur). Piège déjà noté pour qui câble le J7 sans y repenser : `Loader` est PARTAGÉ par tous les onglets d'un même moteur, pas un par onglet — une requête de l'onglet B attend que celles de l'onglet A soient servies, même sans lien entre elles. | J7. |
+
+## 8. Le tour de correction final (22 août 2026)
+
+Cinq relecteurs indépendants, une tranche chacun, sur `9a6b5b3..751c082` : **5 Critical,
+12 Important**, tous corrigés au même tour. Le constat qui vaut d'être retenu au-delà de ce
+jalon : **trois fois, un défaut réel s'est révélé accompagné de la sonde censée le couvrir,
+aveugle par construction**. Quand un critère d'acceptation passe, se demander ce que sa sonde
+ne peut PAS voir.
+
+Le détail — par constat, ce qui a changé, la commande, sa sortie, et pour chaque sonde
+réparée la démonstration ROUGE-puis-VERTE — est dans
+`.superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/final/fix-report.md`, à côté des
+cinq rapports de tranche.
 
 ---
 
