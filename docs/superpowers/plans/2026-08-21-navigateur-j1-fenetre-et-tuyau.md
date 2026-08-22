@@ -4149,17 +4149,37 @@ Expected: **PASS**, 10 cas.
 `TERMOS_BOOT_ID` :
 
 ```bash
-python3 -u - <<'PY'
+python3 -u - <<'SONDE'
 import sys; sys.path.insert(0, "tools")
 import sonde
-d = sonde.spawn()
-sonde.trouve(d, "Navigateur")          # ouvre le navigateur par le menu
-avant = sonde.jiffies(d.pid)
-sonde.attendre(3.0)
-apres = sonde.jiffies(d.pid)
-print("jiffies sur 3 s au repos :", apres - avant)
-PY
+
+pid, fd = sonde.spawn()                 # rend (pid du CLIENT, fd du pty)
+sonde.suivre(fd, 1.5)
+sonde.ouvrir(fd, "nav")                 # Ctrl+A, Espace, « nav », Entree
+ok, ecran = sonde.grid_has(fd, "Navigateur", 3.0)
+print("fenetre ouverte :", ok)
+
+# LE PID DU DEMON, PAS CELUI DU CLIENT. spawn() rend le pid du client ;
+# mesurer celui-la donnerait le temps CPU du mauvais processus -- c'est
+# exactement le piege « ne jamais identifier un processus au juge » du §9
+# de REPRISE.md. daemon_pid() le retrouve par TERMOS_BOOT_ID.
+dpid = sonde.daemon_pid()
+avant = sonde.jiffies(dpid)
+sonde.suivre(fd, 3.0)                   # trois secondes de silence
+apres = sonde.jiffies(dpid)
+print("jiffies du demon sur 3 s au repos :", apres - avant)
+
+sonde.close(pid, fd)
+SONDE
 ```
+
+> ⚠️ **L'API de `tools/sonde.py`, telle qu'elle est VRAIMENT.** La première rédaction de ce
+> plan en avait inventé la moitié : `spawn()` rend un **couple `(pid, fd)`**, pas un objet ;
+> `trouve()` cherche dans une **liste de lignes**, pas dans une poignée de démon ; et
+> `attendre()` **n'existe pas** — c'est `suivre(fd, secondes)`. Les fonctions réelles sont
+> `spawn`, `daemon_pid`, `kill_daemon`, `read_for`, `jiffies`, `close`, `screen`,
+> `title_row`, `repaint`, `open_terminal`, `grid_has`, `suivre`, `clic`, `glisser`,
+> `trouve`, `montre`, `ouvrir`. **Les lire avant d'en appeler une.**
 
 Attendu : **de l'ordre de 12 jiffies / 3 s**, c'est-à-dire la mesure du widget de fond
 d'écran **seule** (mesure du 13 août 2026, identique à zéro, un ou deux terminaux ouverts).
