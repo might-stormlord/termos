@@ -1855,7 +1855,7 @@ Ce que les sept jalons ont appris, et qui vaut pour la suite :
 
 ## 11. Le chantier navigateur — où en est-on
 
-🔵 **Jalon 1 (« la fenêtre et le tuyau ») LIVRÉ le 22 août 2026.** Douze tâches, 1 561 cas de
+🔵 **Jalon 1 (« la fenêtre et le tuyau ») LIVRÉ le 22 août 2026.** Quatorze tâches, 1 561 cas de
 test, 0 échec en Release et sous ASan/UBSan. Le Navigateur existe dans le menu, tourne dans
 son propre processus, affiche un fichier texte local replié à sa largeur, défile, se
 redimensionne, et sa mort ne coûte ni le bureau, ni un zombie, ni une boucle active.

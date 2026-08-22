@@ -54,9 +54,20 @@ PgDn en déplace `rows` (une page entière). Il n'existe, au J1, AUCUNE
 commande qui défile d'exactement une ligne. Ce script mesure donc le plus
 PETIT défilement réellement disponible -- un cran de molette, trois
 rangées -- et le dit, plutôt que de prétendre à une mesure qui n'existe pas.
+
+⚠️ TOUR DE CORRECTION 1 (revue, I1) : LA RAFALE CAPTURÉE PEINT TOUT LE
+TERMINAL, PAS SEULEMENT LE CONTENU -- cadre de fenêtre, barre d'URL, ligne
+d'état, panneau, compteurs système. Le §11 définit sa référence de
+1,63 o/cellule sur une page de texte 100×36, CHROME EXCLU : diviser la
+rafale entière par 3 600 cellules de contenu comparait deux grandeurs
+différentes (mesuré 2,125 o/cellule, 1,30× -- FAUX). `bytes_par_rangee()`
+impute chaque octet à la rangée que le dernier `CUP` a fixée (même méthode
+que la revue), et seules les rangées `CONTENT_ROW_MIN..CONTENT_ROW_MAX`
+comptent pour le numérateur "contenu seul" qui se compare au §11.
 """
 import fcntl
 import os
+import re
 import select
 import struct
 import sys
@@ -81,6 +92,58 @@ CONTENT_W = 100
 CONTENT_H = 36
 COLS_TERME = CONTENT_W + 2       # 102
 ROWS_TERME = CONTENT_H + 4       # 40
+
+# Les rangées de CONTENU en coordonnées CUP (1-indexées, comme les
+# séquences `\033[<row>;<col>H` elles-mêmes -- voir cup(), src/render/
+# diff.cpp:8, TOUJOURS row puis col, TOUJOURS les deux présents). Rangée 1 =
+# barre de titre du cadre, rangée 2 = barre d'URL, rangées 3..38 = les 36
+# rangées de CONTENT_H, rangée 39 = ligne d'état, rangée 40 = bord bas.
+CONTENT_ROW_MIN = 3
+CONTENT_ROW_MAX = CONTENT_ROW_MIN + CONTENT_H - 1   # 38
+
+# TOUR DE CORRECTION 1 (revue, I1) : la CSI ne matche QUE `\033[...<lettre>`
+# à l'origine ; les séquences DEC privées envoyées à l'attache d'un client
+# neuf (`\033[?1002h`, `\033[?25l`...) portent un `?` avant les chiffres, que
+# l'ancienne version de ce motif n'aurait pas reconnu -- élargi ici.
+_CSI_RE = re.compile(rb'\x1b\[([0-9;?]*)([@-~])')
+
+
+def bytes_par_rangee(rafale):
+    """Attribue CHAQUE octet de la rafale à la rangée (CUP, 1-indexée) que
+    le DERNIER `CUP` absolu (final `H` ou `f`) a fixée -- MÊME MÉTHODE que
+    celle de la revue pour I1 : un CUP positionne le curseur, donc tout ce
+    qui suit -- SGR compris, jusqu'au CUP suivant -- est le coût RÉEL de
+    peindre CETTE rangée-là. Le CUP lui-même est compté dans la rangée
+    qu'il vise, pas celle qu'il quitte : c'est lui qui rend l'écriture qui
+    suit possible à cet endroit précis.
+
+    Une séquence DEC privée envoyée AVANT le tout premier CUP (l'attache
+    d'un client neuf) tombe donc, par construction, dans la rangée par
+    défaut (1) -- jamais dans le CONTENU (3..38) : ce n'est déjà plus une
+    approximation à corriger séparément, c'est une conséquence directe de
+    la méthode.
+
+    Rend {rangée: octets}, TOUJOURS en 1-indexé -- comparer directement à
+    CONTENT_ROW_MIN/MAX, jamais à une rangée 0-indexée."""
+    par_rangee = {}
+    row = 1
+    pos = 0
+    for m in _CSI_RE.finditer(rafale):
+        start, end = m.span()
+        if start > pos:
+            par_rangee[row] = par_rangee.get(row, 0) + (start - pos)
+        params, final = m.group(1), m.group(2)
+        if final in (b"H", b"f"):
+            morceaux = params.split(b";")
+            try:
+                row = int(morceaux[0]) if morceaux and morceaux[0] else 1
+            except ValueError:
+                pass   # parametre non numerique (improbable) : rangee inchangee
+        par_rangee[row] = par_rangee.get(row, 0) + (end - start)
+        pos = end
+    if pos < len(rafale):
+        par_rangee[row] = par_rangee.get(row, 0) + (len(rafale) - pos)
+    return par_rangee
 
 
 def resize_pty(fd, rows, cols):
@@ -228,19 +291,25 @@ def main():
     client_a, fd_a = sonde.spawn(BOOT)
     resize_pty(fd_a, ROWS_TERME, COLS_TERME)
     daemon = None
-    try:
+
+    # TOUR DE CORRECTION 1 (revue, I4) : voir verif_navigateur.py pour le
+    # diagnostic complet -- un `return 1` depuis L'INTERIEUR du `try`
+    # sautait la revarification finale du pid, textuellement APRES le
+    # try/finally. Corrige de la meme facon : le corps vit dans une
+    # fonction imbriquee, un `return` depuis la ne quitte que `corps()`.
+    def corps():
         suivre_local(fd_a, 1.2)
         daemon = sonde.daemon_pid(BOOT)
         if daemon is None:
             print("!! aucun demon de sonde trouve -- abandon")
-            return 1
+            return
 
         print("\n== Ouverture du Navigateur (clavier -- cet outil ne verifie pas le clic)")
         sonde.ouvrir(fd_a, "navig")   # utilise le FLUX de sonde.py, inspecte par personne ici
         vu, _ = grid_has_local(fd_a, "Navigateur", seconds=3.0)
         if not vu:
             print("!! la fenetre Navigateur n'est jamais apparue -- abandon")
-            return 1
+            return
 
         # PLEIN ÉCRAN AVANT DE NAVIGUER, PAS APRÈS : sinon la première mise
         # en page se ferait à la largeur ÉTROITE de la fenêtre en cascade
@@ -265,7 +334,7 @@ def main():
             print("!! LA GEOMETRIE ATTENDUE N'EST PAS CONFIRMEE -- la mesure qui suit ne")
             print("   porterait pas sur 100x36 cellules de contenu. Abandon plutot que de")
             print("   rapporter un o/cellule calcule sur une hypothese fausse.")
-            return 1
+            return
 
         print("== Navigation vers le texte synthetique (Ctrl+L, URL, Entree)")
         os.write(fd_a, b"\x0c")   # Ctrl+L : ouvre la saisie EN PLACE
@@ -276,7 +345,7 @@ def main():
         vu, _ = grid_has_local(fd_a, "navigateur", seconds=5.0)  # un mot du texte
         if not vu:
             print("!! le texte synthetique n'est jamais apparu -- abandon")
-            return 1
+            return
 
         print("\n== Fermeture du client A, reconnexion d'un client B (meme demon)")
         fermer_client(client_a, fd_a)
@@ -293,8 +362,16 @@ def main():
         # complet, donc la rejouer seule suffit à y retrouver le contenu.
         grille_b = "\n".join(sonde.screen(rafale.decode("utf-8", "replace"),
                                           cols=COLS_TERME, rows=ROWS_TERME))
-        print("   contenu attendu present dans la grille rejouee ? %s" %
-              ("moteur" in grille_b))
+        # TOUR DE CORRECTION 1 (revue, M10) : ceci etait un simple `print`,
+        # jamais une garde -- une page blanche (moteur mort avant d'avoir
+        # rien peint, chargement qui echoue silencieusement...) aurait
+        # rapporte un o/cellule et un rc=0 sans que rien ne le signale.
+        contenu_present = "moteur" in grille_b
+        print("   contenu attendu present dans la grille rejouee ? %s" % contenu_present)
+        if not contenu_present:
+            print("!! LA GRILLE REJOUEE NE CONTIENT PAS LE TEXTE ATTENDU -- abandon plutot")
+            print("   que de rapporter un o/cellule calcule sur une page vide ou fausse.")
+            return
 
         print("\n== Un seul client desormais (B). On vide, puis un cran de molette")
         # Position dans la zone de contenu (client_rect commence à (1,1) en
@@ -304,6 +381,13 @@ def main():
         os.write(fd_b, ("\033[<65;%d;%dM" % (51, 21)).encode())  # roue, bas
         rafale_scroll = read_raw_until_quiet(fd_b, quiet=0.4, maximum=3.0)
         n_scroll = len(rafale_scroll)
+        # TOUR DE CORRECTION 1 (revue, M10) : une rafale a zero octet (la
+        # roue n'aurait rien fait, ou le message SGR n'aurait pas ete
+        # traite) passait avant en silence -- un o/cellule de zero ET un
+        # rc=0, comme si le defilement avait ete mesure avec succes.
+        if n_scroll == 0:
+            print("!! LE CRAN DE MOLETTE N'A PRODUIT AUCUN OCTET -- abandon.")
+            return
 
         print("== Barre d'URL : un clic, PUIS deux frappes -- seule la SECONDE")
         print("   est mesuree (la premiere remplace la selection entiere)")
@@ -320,29 +404,60 @@ def main():
         os.write(fd_b, b"b")  # UNE frappe ordinaire -- mesuree
         rafale_frappe = read_raw_until_quiet(fd_b, quiet=0.4, maximum=3.0)
         n_frappe = len(rafale_frappe)
+        if n_frappe == 0:
+            print("!! LA FRAPPE N'A PRODUIT AUCUN OCTET -- abandon.")
+            return
 
-        def rapporte(nom, n, cel):
-            o_cel = n / cel if cel else float("nan")
-            print("   %-32s %6d o/trame   %8d cellules   %6.3f o/cellule" %
-                  (nom, n, cel, o_cel))
+        # TOUR DE CORRECTION 1 (revue, I1) : LE CHIFFRE DE TETE DIVISAIT UN
+        # NUMERATEUR "TERMINAL ENTIER" PAR UN DENOMINATEUR "CONTENU SEUL"
+        # (7649 o / 3600 cellules = 2,125, cite comme 1,30x la reference).
+        # Ce n'etaient pas deux mesures d'une meme grandeur : la rafale
+        # entiere peint aussi le cadre de fenetre, la barre d'URL, la ligne
+        # d'etat, le panneau et les compteurs systeme -- pas seulement les
+        # 3600 cellules de contenu. Corrige en imputant CHAQUE octet a sa
+        # rangee (bytes_par_rangee(), meme methode que la revue) et en ne
+        # sommant QUE les rangees de contenu (CONTENT_ROW_MIN..MAX) pour le
+        # numerateur "contenu seul" -- le chiffre qui se compare au §11.
+        def contenu_seul(rafale_brute):
+            par_rangee = bytes_par_rangee(rafale_brute)
+            return sum(o for r, o in par_rangee.items()
+                      if CONTENT_ROW_MIN <= r <= CONTENT_ROW_MAX)
+
+        n_repaint_contenu = contenu_seul(rafale)
+        n_scroll_contenu = contenu_seul(rafale_scroll)
+        n_frappe_contenu = contenu_seul(rafale_frappe)
+
+        def rapporte(nom, n_contenu, n_terme, cel, cel_terme):
+            o_cel = n_contenu / cel if cel else float("nan")
+            o_cel_terme = n_terme / cel_terme if cel_terme else float("nan")
+            print("   %-32s %6d o (contenu, %5d cel, %6.3f o/cel)   "
+                  "%6d o (trame entiere, %6.3f o/cel)" %
+                  (nom, n_contenu, cel, o_cel, n_terme, o_cel_terme))
 
         print("\n=== RESULTATS (mesures sur le vrai chemin, pas simules) ===")
-        rapporte("repeint complet (contenu seul)", n_repaint, cellules)
-        rapporte("repeint complet (terminal entier)", n_repaint, cellules_terme)
-        rapporte("defilement d'un cran de molette (3 rangees)", n_scroll, cellules)
-        rapporte("une frappe dans la barre d'URL", n_frappe, cellules)
+        print("   octets imputes a une rangee HORS CONTENU (%d..%d exclues) NE COMPTENT PAS"
+              % (CONTENT_ROW_MIN, CONTENT_ROW_MAX))
+        rapporte("repeint complet", n_repaint_contenu, n_repaint, cellules, cellules_terme)
+        rapporte("defilement d'un cran de molette (3 rangees)",
+                 n_scroll_contenu, n_scroll, cellules, cellules_terme)
+        rapporte("une frappe dans la barre d'URL",
+                 n_frappe_contenu, n_frappe, cellules, cellules_terme)
 
         ref = 1.63
-        o_cel_repaint = n_repaint / cellules if cellules else float("nan")
-        facteur = o_cel_repaint / ref if ref else float("nan")
-        print("\n   Reference §11 (simulee) : %.2f o/cellule -- facteur mesure/reference : %.2fx"
-              % (ref, facteur))
+        o_cel_contenu = n_repaint_contenu / cellules if cellules else float("nan")
+        facteur = o_cel_contenu / ref if ref else float("nan")
+        print("\n   Reference §11 (simulee, CONTENU SEUL, 100x36) : %.2f o/cellule" % ref)
+        print("   Mesure ici, CONTENU SEUL (rangees %d..%d imputees)  : %.3f o/cellule -- %.2fx"
+              % (CONTENT_ROW_MIN, CONTENT_ROW_MAX, o_cel_contenu, facteur))
         if facteur > 2.0:
             print("   !!! ECART DE PLUS D'UN FACTEUR DEUX : DEFAUT, PAS UNE VARIATION.")
         else:
             print("   -- dans la marge attendue (facteur <= 2x).")
 
         fermer_client(client_b, fd_b)
+
+    try:
+        corps()
     finally:
         sonde.kill_daemon(BOOT)
 

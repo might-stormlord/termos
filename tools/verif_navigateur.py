@@ -60,23 +60,64 @@ def main():
     print("== Bureau reel de la machine, AVANT la sonde : pid %s" % avant)
 
     client_pid, fd = sonde.spawn()
-    try:
+
+    # TOUR DE CORRECTION 1 (revue, I4) : chaque abandon anticipe etait un
+    # `return 1` DEPUIS L'INTERIEUR du `try` -- le `finally` s'executait
+    # bien (fermeture du client), mais `main()` rendait la main AVANT le
+    # code qui relit `pid_du_bureau_installe()` et compare, puisque ce code
+    # vivait TEXTUELLEMENT APRES le bloc try/finally, jamais dans un chemin
+    # que ces retours anticipes traversaient. La regle dure de l'en-tete --
+    # « Verifie A LA FIN que ce meme pid vit encore » -- etait donc
+    # abandonnee precisement quand quelque chose avait mal tourne, le seul
+    # cas ou elle aurait pu servir. Corrige en deplacant le corps dans une
+    # fonction imbriquee : un `return` depuis LA ne quitte que `corps()`,
+    # jamais `main()`, qui atteint TOUJOURS la revarification finale.
+    def corps():
         sonde.suivre(fd, 1.0)
         d = sonde.daemon_pid()
         if not check("le demon de la sonde existe", d is not None):
-            return 1
+            return
 
         print("\n== 1. Clic DROIT sur le bureau vide -- ouvre le menu au curseur")
-        # Un bureau fraîchement démarré n'a aucune fenêtre : n'importe quel
-        # point du fond est vide. (10, 5) n'est ni le panneau (bord), ni le
-        # texte d'aide central (écran par défaut 80x24).
-        sonde.clic(fd, 10, 5, bouton=2)
+        # ⚠️ TOUR DE CORRECTION 1 (revue, C2) : « un bureau fraichement
+        # demarre n'a aucune fenetre » etait FAUX -- Session::seed_once()
+        # (session.cpp:846-858) ouvre TOUJOURS un Terminal par defaut,
+        # kDefaultRect = {2, 1, 44, 14} (wm/manager.cpp), donc les rangees
+        # 1-14 et les colonnes 2-45 sont OCCUPEES par une vraie fenetre.
+        # (10, 5) tombait dedans : Session::on_mouse() (session.cpp:1137)
+        # ne route le clic droit vers menu_.open_at() QUE si
+        # `wm_.hit(m.x, m.y) == nullptr` -- ce clic-la etait donc livre au
+        # Terminal, AUCUN menu ne s'ouvrait, et sonde.trouve() retrouvait
+        # « Navigateur » sur l'entree du PANNEAU en derniere rangee, une
+        # coincidence de grille plutot qu'une preuve. (70, 5) est HORS de
+        # ce rectangle (colonne 70 > 45) : le panneau des compteurs systeme
+        # dessine LA (session.cpp:1518-1523, « le fond d'ecran porte le
+        # moniteur ») n'est PAS une fenetre du gestionnaire -- wm_.hit()
+        # y rend nullptr, donc un clic droit dessus ouvre bien le menu.
+        sonde.clic(fd, 70, 5, bouton=2)
         lignes = sonde.suivre(fd, 0.8)
         sonde.montre(lignes, "menu ouvert au clic droit")
+
+        # EXIGER QUE LE MENU SOIT REELLEMENT APPARU, pas juste que le mot
+        # « Navigateur » se trouve QUELQUE PART dans la grille : Menu::draw()
+        # (shell/menu.cpp) peint TOUJOURS une invite "> " suivie, sur la
+        # rangee immediatement en dessous, d'une ligne de separation faite
+        # de tirets pleins (`kChrome`, meme fichier) -- une signature que
+        # rien d'autre sur ce bureau ne produit par coincidence.
+        menu_ouvert = any(
+            "> " in lignes[i] and "----" in lignes[i + 1]
+            for i in range(len(lignes) - 1))
+        if not check("un cadre de menu (invite « > » + separateur) est bien apparu",
+                     menu_ouvert):
+            return
+
         x_menu, y_menu = sonde.trouve(lignes, "Navigateur")
-        if not check("l'entree « Navigateur » est visible dans le menu",
-                     x_menu >= 0 and y_menu >= 0):
-            return 1
+        # ET l'entree trouvee n'est pas celle du panneau (toujours sur la
+        # DERNIERE rangee de la grille) : le menu, lui, s'ouvre au curseur,
+        # donc jamais colle au bord tout en bas de l'ecran a cette position.
+        if not check("l'entree « Navigateur » est visible dans le menu (pas le panneau)",
+                     x_menu >= 0 and y_menu >= 0 and y_menu != len(lignes) - 1):
+            return
 
         print("\n== 2. Clic GAUCHE sur l'entree -- AUCUNE touche n'est envoyee, jamais")
         sonde.clic(fd, x_menu, y_menu, bouton=0)
@@ -87,8 +128,7 @@ def main():
         check("une fenetre titree « Navigateur » est apparue", tx >= 0 and ty >= 0)
 
         print("\n== 3. file:///etc/os-release s'affiche, replie a la largeur")
-        vu_url, texte = sonde.grid_has(fd, "file:///etc/os-release", seconds=4.0)
-        lignes_url = texte.split("\n") if isinstance(texte, str) else []
+        vu_url, _ = sonde.grid_has(fd, "file:///etc/os-release", seconds=4.0)
         check("la barre d'URL porte file:///etc/os-release", vu_url)
 
         vu_contenu, texte2 = sonde.grid_has(fd, "PRETTY_NAME", seconds=4.0)
@@ -97,15 +137,37 @@ def main():
         check("le contenu du fichier (PRETTY_NAME=...) est bien peint",
              vu_contenu)
 
-        # REPLIÉE À LA LARGEUR : la ligne PRETTY_NAME de /etc/os-release fait
-        # 30 caractères (« PRETTY_NAME="Ubuntu 26.04 LTS" »), largement sous
-        # la largeur de contenu même d'une fenêtre en cascade par défaut --
-        # donc elle doit apparaître EN UNE SEULE fois sur son URL, jamais
-        # coupée en deux lignes par un repli prématuré.
-        ligne_entiere = any("PRETTY_NAME=\"Ubuntu" in r for r in lignes_contenu)
-        check("la ligne PRETTY_NAME apparait ENTIERE sur une rangee (repli correct)",
-             ligne_entiere)
+        # ⚠️ TOUR DE CORRECTION 1 (revue, M6) : LA VERSION D'AVANT VERIFIAIT
+        # QU'UNE LIGNE COURTE N'ETAIT PAS COUPEE -- « PRETTY_NAME="Ubuntu
+        # 26.04 LTS" » (30 caracteres) tient dans N'IMPORTE QUELLE largeur
+        # de fenetre raisonnable, replie ou pas. Ca ne prouve JAMAIS qu'un
+        # repli a eu lieu, seulement qu'aucun n'etait necessaire -- et
+        # « Ubuntu » en dur echouait a tort sur toute autre distribution.
+        # Le critere 2 dit « replie A LA LARGEUR » : il faut donc observer
+        # une ligne assez LONGUE pour l'exiger. `BUG_REPORT_URL` est un
+        # champ standard d'os-release (freedesktop.org), present sur
+        # quasi toute distribution, et sa valeur (une URL complete) depasse
+        # presque toujours la largeur de contenu d'une fenetre en cascade
+        # par defaut (~40 colonnes) -- CE fait-la, contrairement au nom de
+        # la distribution, ne depend pas de laquelle tourne ici.
+        idx_bug = next((i for i, r in enumerate(lignes_contenu) if "BUG_REPORT_URL=" in r), -1)
+        replie_reellement = False
+        if idx_bug >= 0:
+            apres_champ = lignes_contenu[idx_bug].split("BUG_REPORT_URL=", 1)[1]
+            # DEUX guillemets, pas un : le premier est celui qui OUVRE la
+            # valeur (juste apres le `=`, toujours present) -- compter
+            # « un guillemet quelconque » comptait donc TOUJOURS vrai des
+            # l'ouverture, avant meme que le repli ait eu la moindre chance
+            # de couper quoi que ce soit (bug trouve en executant CE
+            # correctif). La valeur tient ENTIERE sur cette rangee si son
+            # guillemet FERMANT y est AUSSI visible (2 guillemets) ; si le
+            # repli l'a coupee, un seul (l'ouvrant) y est encore.
+            replie_reellement = apres_champ.rstrip().count('"') < 2
+        check("BUG_REPORT_URL (une ligne longue) est bien COUPEE par le repli, "
+             "preuve qu'un repli a vraiment lieu", idx_bug >= 0 and replie_reellement)
 
+    try:
+        corps()
     finally:
         sonde.close(client_pid, fd)
 

@@ -16,7 +16,7 @@ carte, les pièges qui ont coûté quelque chose, et le bilan mesuré.
 **État au 22 août 2026 : le jalon 1 est livré.** Le Navigateur existe dans le menu, tourne
 dans son propre processus, affiche un fichier texte local replié à la largeur de sa fenêtre,
 défile, se redimensionne, et sa mort (crash ou blocage) ne coûte ni le bureau, ni un zombie,
-ni une boucle active. Douze tâches, 1 561 cas de test, 0 échec en Release et sous ASan/UBSan.
+ni une boucle active. Quatorze tâches (0 à 12, plus 9 bis -- voir `ls .superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/task-*-brief.md`), 1 561 cas de test, 0 échec en Release et sous ASan/UBSan.
 
 ---
 
@@ -108,7 +108,7 @@ src/common/           overloaded.hpp            L'idiome overloaded, réutilisé
                                                 sacrifice_to_oom() (oom_score_adj = +500).
 ```
 
-Onze fichiers `.cpp` neufs sous `src/web/` et `src/apps/browser/`, zéro constructeur global
+Dix fichiers `.cpp` neufs sous `src/web/` et `src/apps/browser/` (`git ls-tree -r --name-only HEAD -- src/web src/apps/browser | grep -c '\.cpp$'` -- corrigé au tour de correction 1, M2 : disait « onze »), zéro constructeur global
 (`nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep web` est vide), zéro
 modification de `CMakeLists.txt`.
 
@@ -148,6 +148,36 @@ modification de `CMakeLists.txt`.
    lieu d'être, et rapporte un échec qui n'appartient pas au code. Un bureau neuf par
    critère — voir §5. Trouvé en versionnant `verif_criteres_j1.py`, pas avant.
 
+⚠️ **Les quatre pièges suivants n'ont pas été trouvés en écrivant ce jalon : ils ont été
+trouvés en le RELISANT** (revue, tour de correction 1). Le détail complet et la commande de
+chaque vérification vivent dans la section « Tour de correction 1 » du rapport de la tâche 12
+— ce qui suit n'en est que le résumé qui coûte le moins à relire.
+
+9. **Un prédicat tranché sur `lignes[:1]` ne peut jamais échouer.** `verif_criteres_j1.py`
+   vérifiait la molette du critère 4 sur la SEULE rangée 0 (la barre de titre du Terminal),
+   où le texte cherché ne peut structurellement jamais apparaître — le critère était vert
+   même molette débranchée. Coût : la moitié « molette » du critère 4 n'a jamais rien prouvé
+   depuis `f02e56b`.
+10. **Un bureau fraîchement démarré N'A PAS un fond entièrement vide.** `Session::seed_once()`
+    y ouvre TOUJOURS un Terminal (`kDefaultRect`) ; cliquer dans son rectangle livre le clic
+    à LUI, pas au bureau, et `Session::on_mouse()` n'ouvre le menu contextuel que si
+    `wm_.hit() == nullptr`. `verif_navigateur.py` cliquait dedans : aucun menu ne s'ouvrait
+    jamais, et la vérification retombait par coïncidence sur l'entrée du panneau. Coût :
+    le critère 1 était démontré par un geste différent de celui annoncé depuis sa toute
+    première version.
+11. **Diviser une rafale de terminal entier par un compte de cellules de CONTENU SEUL n'est
+    pas une mesure, c'est un mélange.** `mesure_bande_passante.py` rapportait 2,125 o/cellule
+    (1,30× la référence du §11) en divisant les 7 649 octets de TOUT le terminal (cadre,
+    barre d'URL, panneau, compteurs) par les 3 600 cellules du seul contenu. Imputer chaque
+    octet à sa rangée (dernier `CUP` fixé) donne le vrai chiffre : **1 636 o/cellule, 1,00×**
+    — le jalon est meilleur que ce que son propre bilan annonçait.
+12. **Un `return` anticipé DEPUIS L'INTÉRIEUR d'un `try` saute tout ce qui vit textuellement
+    APRÈS le `try/finally`, même si le `finally` lui-même s'exécute.** Les trois sondes de
+    cette tâche revérifiaient le pid du bureau réel APRÈS leur bloc try/finally -- donc sur
+    AUCUN chemin d'abandon anticipé, précisément le cas où cette vérification aurait servi.
+    Corrigé en déplaçant le corps de chaque sonde dans une fonction imbriquée : un `return`
+    depuis là ne quitte plus que cette fonction, jamais `main()`.
+
 ## 5. Les sondes de bout en bout
 
 Quatre outils versionnés, tous à REJOUER plutôt qu'à croire. Aucun ne touche le bureau réel :
@@ -162,8 +192,8 @@ session de travail de l'utilisateur.
 |---|---|
 | `tools/verif_navigateur.py` | Critères 1 et 2 : le Navigateur s'ouvre **au clic** dans le menu, et `file:///etc/os-release` s'affiche vraiment, replié à la largeur de la fenêtre. |
 | `tools/verif_criteres_j1.py` | Critères 3, 4 et 5 : redimensionner replie autrement, `PgDn`/molette défilent dans le moteur, fermer la fenêtre fait disparaître `--web-renderer` sans zombie. |
-| `tools/verif_contrepression.py` | Le lien saturé : un client qui ne lit jamais ne fait ni grossir la file sans borne, ni tomber le démon. |
-| `tools/mesure_bande_passante.py` | Les octets par cellule d'un repeint complet, d'un défilement d'une ligne, d'une frappe dans la barre d'URL. |
+| `tools/verif_contrepression.py` | ⚠️ **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I5)** : un client qui ne lit jamais ne fait pas tomber le démon (`Dirty` observable et absent). Ce qu'elle ne prouve **pas** : que la file `client->out` reste bornée — sa PROFONDEUR n'est mesurée nulle part, et ce scénario précis (le client cesse de lire, donc `push()` cesse d'être appelé) ne peut de toute façon jamais approcher le plafond de 1 Mio. Voir la section « Tour de correction 1 » du rapport, constat I5, pour la dérivation complète. |
+| `tools/mesure_bande_passante.py` | Les octets par cellule d'un repeint complet, du plus PETIT défilement réellement disponible (un cran de molette, 3 rangées — il n'existe aucune commande d'une seule ligne au J1), d'une frappe dans la barre d'URL. |
 
 ⚠️ **Un bureau NEUF par critère dans `verif_criteres_j1.py`** — la raison est au piège 8 du §4,
 et elle a fabriqué un faux échec avant d'être comprise.
@@ -176,7 +206,7 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 
 | Mesure | Valeur (22 août 2026) | Commande |
 |---|---|---|
-| Tâches livrées | 12 | — |
+| ⚠️ Tâches livrées — **CORRIGÉ AU TOUR DE CORRECTION 1 (M1) : 12 était faux** | **14** (0 à 12, plus 9 bis) | `ls .superpowers/sdd/.../task-*-brief.md \| wc -l` |
 | Cas de test, total dépôt | **1 561** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
 | Cas ajoutés par ce jalon | **227** (111 `web_` + 116 `browser_`, dont 1 ajouté par la tâche 12 elle-même) | idem, contre le même compte à `eb4674d` (1 334) |
 | Suite, Release | **1 561 cas, 0 échec**, ~37,5 s | `./build-release/termos_tests` |
@@ -186,20 +216,21 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | `couches.py --essai` | **NON NUL, arête nommée** (auto-épreuve réussie) | `python3 tools/couches.py --essai` |
 | `balayage.py`, référence avant J1 (`eb4674d`) | 18 candidats, 14 à trancher | `--racine /var/tmp/essai_bal` |
 | `balayage.py`, après J1 | 19 candidats, 16 à trancher — **+2, tous deux `Page::text_in_range`/`source_at`, déclarés orphelins à la tâche 7** | `python3 tools/balayage.py` |
-| Bande passante, repeint complet 100×36 | **7 649 o/trame — 2,125 o/cellule** (contenu seul, 3 600 cellules) ; 1,875 o/cellule sur le cadre entier (4 080) | `tools/mesure_bande_passante.py` |
-| … facteur contre la référence §11 (1,63 o/cellule, simulée) | **1,30×** — sous le seuil de deux qui signerait un défaut | idem |
-| Défilement d'un cran de molette (3 rangées, pas 1 — §14.5 clarifié) | 5 162 o/trame | idem |
-| Une frappe dans la barre d'URL | 34 o/trame | idem |
-| Mutations, campagnes de tâche (déjà closes, `docs/REPRISE-NAVIGATEUR.md` §5 les recompte, pas les cite) | **14 équivalences déclarées** dans `src/web`+`src/apps/browser` (grep, deux formulations : « ÉQUIVALENCE DE MUTATION » ×10, « MUTATION ÉQUIVALENTE, DÉCLARÉE » ×4) ; **1 trou de test ASSUMÉ** (`M8_read_error_ignored`, distinct d'une équivalence) ; **13+ mentions de survivantes devenues des cas** dans 5 fichiers de test | `grep -rn "quivalen" src/web src/apps/browser` |
-| Campagne confirmatoire de la tâche 12, `interrupt.cpp` | **7 mutations, 7 mortes, 0 survivante** | `tools/mutation.py` (copie jetable, §7 du rapport) |
+| ⚠️ Bande passante, repeint complet 100×36 — **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I1) : la ligne d'avant divisait une trame de TERMINAL ENTIER par un compte de cellules de CONTENU SEUL** (7 649 o / 3 600 cel = 2,125 -- deux grandeurs différentes, jamais comparables) | **5 890 o (contenu seul, imputé par rangée) / 3 600 cellules = 1,636 o/cellule** ; 7 649 o / 4 080 cellules = 1,875 o/cellule sur le terminal entier | `tools/mesure_bande_passante.py` |
+| … facteur contre la référence §11 (1,63 o/cellule, simulée, CONTENU SEUL) | **1,00×** (corrigé ; disait 1,30×) — le jalon est meilleur que ce que l'ancien bilan annonçait | idem |
+| Défilement d'un cran de molette (3 rangées, pas 1 — §14.5 clarifié) | 5 146 o (contenu seul) / 5 162 o (terminal entier) | idem |
+| Une frappe dans la barre d'URL | 34 o (terminal entier ; 0 o imputé au contenu, la barre d'URL n'EST PAS le contenu) | idem |
+| Mutations, campagnes de tâche (déjà closes, recomptées ici, pas citées) | ⚠️ **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I3) : la commande imprimée avant ne rendait pas le chiffre annoncé** (`grep` sans `-i`, insensible NI à la casse NI à l'accent, ratait « ÉQUIVALENCE » et « MUTATION ÉQUIVALENTE, DÉCLARÉE » presque partout — 3 résultats au lieu de 19). Recompté avec la commande qui suit : **19 occurrences brutes**, dont 3 de prose (pas des déclarations : `url.cpp:24,832,1071`) et 1 trou de test explicitement ASSUMÉ, PAS une équivalence (`loader.cpp:186`, `M8_read_error_ignored`) → **15 équivalences déclarées** dans `src/web`+`src/apps/browser` ; **13+ mentions de survivantes devenues des cas** dans 5 fichiers de test | `grep -rniE "quivalen" src/web src/apps/browser` |
+| Campagne confirmatoire de la tâche 12, `interrupt.cpp` | **7 mutations, 7 mortes, 0 survivante** | `tools/mutation.py` (copie jetable, §6 du rapport -- corrigé au tour de correction 1, M3 : disait §7) |
 | Campagne confirmatoire de la tâche 12, `spawn.cpp` | **5 mutations : 4 mortes au premier tour, 1 survivante réelle** (`devnull` non refermé au-delà de 2, fd fantôme hérité par le moteur) **→ un cas neuf** (`browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr`), **rejouée : 5/5 mortes** | idem |
+| ⚠️ Mutations invalides (-Werror), gabarit du brief §7 — **ABSENTE JUSQU'AU TOUR DE CORRECTION 1 (M5), non déclarée comme non mesurée** | **0 sur les deux campagnes de la tâche 12** (interrupt.cpp et spawn.cpp, mesuré : aucune des 12 mutations essayées n'a cassé la compilation). Le compte AGRÉGÉ sur les 14 tâches n'est PAS centralisé quelque part de rejouable — chaque campagne de tâche a vécu et péri dans sa propre copie de `/var/tmp`, conformément à la règle « jamais /tmp, jamais gardée d'une tâche à l'autre ». Dire « 0 » pour tout le jalon serait citer, pas mesurer : non mesurable rétroactivement, dit ici plutôt que passé sous silence. | logs des deux campagnes de la tâche 12, cités ci-dessus |
 
 ## 7. Ce qui reste ouvert à la fin du J1
 
 | Point | Pourquoi il n'est pas fait |
 |---|---|
 | **L'ASCII fallback est testé mais INATTEIGNABLE.** `Host`/`App` n'exposent aucun signal « client UTF-8 » ; `Session::border()` ne sort jamais de la session ; `apps/files/files.cpp:264` code EXACTEMENT le même `Border::Unicode` en dur. | Câbler ça étend le contrat `App` partagé par `Terminal`, `Files` ET `Editor` — une décision de jalon, pas un correctif de barre d'URL. |
-| **`balayage.py` indexe par nom NU.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil. **Cinq orphelines ont été livrées ainsi ce jalon** : `Page::layout`, `Loader::start`/`poll`/`cancel`. Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`) ; un troisième est connu et non réparé : un attribut seul sur la ligne AU-DESSUS d'une déclaration. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
+| ⚠️ **`balayage.py` indexe par nom NU — CORRIGÉ AU TOUR DE CORRECTION 1, l'énoncé d'avant inversait le sens du fait.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil : `Page::layout`, `Loader::start`/`poll`/`cancel` ont chacune un appelant de PRODUCTION, vérifié à la tâche 9 bis et écrit noir sur blanc dans leur propre en-tête (`page.hpp:33`, `loader.hpp:88` : « APPELANT DE PRODUCTION (tâche 9 bis) ») — mais `balayage.py` ne le confirmera JAMAIS, parce qu'un homonyme (`Panel`/`Menu`/`Help`/`Modal`/`Band::layout`, `FileJob::cancel`) rend le nom nu `src>0` ailleurs dans le dépôt. Ce ne sont PAS des méthodes mortes : c'est l'angle mort de l'outil qui est réel, pas l'inverse. `page.hpp:39-41` le dit lui-même : « ne pas lire son absence de la liste des candidats comme une preuve qu'elle a un appelant ». Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`) ; un troisième est connu et non réparé : un attribut seul sur la ligne AU-DESSUS d'une déclaration. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
 | **`Page::text_in_range()` / `source_at()` sans appelant de production.** Aucune sélection n'existe au J1. Gardées parce qu'elles forcent la mise en page à conserver les décalages source, ce qui ne se reconstitue pas après coup ; leurs tests prouvent la correspondance, pas son usage. Premier appelant : J4. **Ne pas les retirer en croyant nettoyer.** | Sélection = §17.2, tranchée « oui », exigée dès J4. |
 | **`Journal` vit sous `daemon/`.** `web/renderer/renderer.cpp` en ouvre un pour raconter sa propre mort (un journal tenu par le survivant ne peut pas la raconter). `couches.py` porte l'arête comme exemption NOMMÉE, pas silencieuse. | Le déplacer vers `common/` touche les fichiers du démon ; ce jalon a assez de pièces mobiles. |
 | **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — justifié par la règle de couches (aucune `App` n'inclut `client/`), mais la duplication elle-même n'avait jamais été notée avant ce dossier. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |

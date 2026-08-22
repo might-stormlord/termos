@@ -98,7 +98,7 @@ def _ouvrir():
 
     return client_pid, fd, d
 
-def critere3(fd, d):
+def critere3(fd, _d):
     # ---- Critere 3 : redimensionner replie autrement ----
     print("\n=== CRITERE 3 : redimensionner replie le texte autrement ===")
     vu, avant_txt = sonde.grid_has(fd, "PRETTY_NAME", seconds=3.0)
@@ -131,11 +131,10 @@ def critere3(fd, d):
          ligne_suivante_avant.rstrip() != ligne_suivante_apres.rstrip())
 
 
-def critere4(fd, d):
+def critere4(fd, _d):
     # ---- Critere 4 : PgDn et molette defilent, DANS LE MOTEUR ----
     print("\n=== CRITERE 4 : PgDn et molette defilent, dans le moteur ===")
-    lignes0 = sonde.grid_has(fd, "PRETTY_NAME", seconds=3.0)[1].split("\n")
-    ligne_top_avant = next((l for l in lignes0 if "PRETTY_NAME" in l), None)
+    sonde.grid_has(fd, "PRETTY_NAME", seconds=3.0)
     os.write(fd, b"\x1b[6~")  # PgDn
     time.sleep(0.4)
     lignes1 = sonde.suivre(fd, 0.8)
@@ -155,8 +154,14 @@ def critere4(fd, d):
     time.sleep(0.4)
     lignes_roue = sonde.suivre(fd, 0.8)
     sonde.montre(lignes_roue, "apres un cran de molette")
+    # ⚠️ TOUR DE CORRECTION 1 (revue) : ce predicat portait sur
+    # `lignes_roue[:1]` -- la SEULE rangee 0, celle de la barre de titre du
+    # Terminal, ou PRETTY_NAME ne peut structurellement JAMAIS apparaitre.
+    # Le check passait donc TOUJOURS, meme molette debranchee. Corrige en
+    # portant sur la grille ENTIERE, meme forme que la verification PgDn
+    # seize lignes plus haut.
     check("la molette a fait defiler aussi (PRETTY_NAME n'est plus tout en haut)",
-         not any("PRETTY_NAME" in l for l in lignes_roue[:1]))
+         not any("PRETTY_NAME" in l for l in lignes_roue))
 
 
 def critere5(fd, d):
@@ -194,8 +199,28 @@ def critere5(fd, d):
         time.sleep(0.5)
         lignes_final = sonde.suivre(fd, 1.0)
         sonde.montre(lignes_final, "apres clic sur [x]")
-        check("la fenetre Navigateur a disparu", "Navigateur" not in "\n".join(lignes_final)[:2000]
-              or not any("Navigateur" in l and "[_]" in l for l in lignes_final))
+        # TOUR DE CORRECTION 1 (revue, M8) : le premier membre de ce OU
+        # tranchait la grille jointe a [:2000] -- une constante magique
+        # sans effet a 80x24 (la grille jointe fait 1943 caracteres), mais
+        # qui tronquerait EN SILENCE a toute geometrie plus grande, rendant
+        # ce membre vrai par troncature plutot que par disparition reelle.
+        # Le second membre seul est deja le bon test, precis : une ligne de
+        # TITRE (« [_] » cote a cote avec « Navigateur ») ne doit plus
+        # exister nulle part.
+        check("la fenetre Navigateur a disparu",
+              not any("Navigateur" in l and "[_]" in l for l in lignes_final))
+
+        # TOUR DE CORRECTION 1 (revue, M9) : SANS CETTE GARDE, un `moteur`
+        # a None (le check precedent a deja echoue) ferait `ps -p None`,
+        # dont la sortie vide vaut `disparu = True` -- « le processus a
+        # disparu » deviendrait vrai pour un processus qui n'a JAMAIS
+        # existe. Sans effet sur le code de sortie ici (le check ligne 171
+        # a deja bascule ok_all), mais le LOG affirmerait le contraire de
+        # la realite.
+        if moteur is None:
+            check("le processus --web-renderer a disparu", False, "aucun pid a verifier")
+            check("jamais zombie", False, "aucun pid a verifier")
+            return
 
         limite = time.time() + 3.0
         disparu = False
@@ -220,7 +245,7 @@ def critere5(fd, d):
 # exactement ce qui est arrive en versionnant ce fichier : les trois
 # sondes jetables de la tache 12 mesuraient chacune sur un bureau neuf, et
 # les fondre en une seule boucle a fabrique un faux echec.
-for nom, f in (("3", critere3), ("4", critere4), ("5", critere5)):
+for _nom, f in (("3", critere3), ("4", critere4), ("5", critere5)):
     client_pid, fd, d = _ouvrir()
     try:
         f(fd, d)

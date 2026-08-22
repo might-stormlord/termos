@@ -36,6 +36,24 @@ CE QUE CETTE SONDE PEUT PROUVER, ET CE QU'ELLE NE PEUT PAS :
     l'invariant qui compte vraiment côté utilisateur : la connexion survit,
     et le contenu redevient correct dès que la lecture reprend.
 
+⚠️ TOUR DE CORRECTION 1 (revue, I5) — CE QUE CE SCÉNARIO PRÉCIS NE PEUT PAS
+APPROCHER : `daemon.cpp:743-748` ne pousse une trame dans `client->out` que
+si `client->differ->frame(...)` rend un ANSI non vide, c'est-à-dire si
+QUELQUE CHOSE a changé depuis la dernière composition. Une fois le client
+saturé (il ne lit plus RIEN, y compris son propre socket vers le démon),
+plus aucun `Resize` ni cran de molette n'atteint le démon -- le seul
+`dirty_` restant est le réveil de fond à 1 Hz (horloge, compteurs système),
+qui pousse quelques dizaines d'octets par seconde, pas de quoi approcher le
+plafond de 1 Mio en 10 s. « Le client survit » est donc vrai dans ce
+scénario QUOI QU'IL ARRIVE côté `client->out` -- y compris si `drop_client`
+lui-même était cassé pour un VRAI débordement. Cette sonde établit un
+invariant plus étroit, mais réel : la chaîne PTY -> client -> socket ->
+démon encaisse une saturation complète en ENTRÉE ET EN SORTIE sans jamais
+perdre la session, et le contenu redevient correct dès que la lecture
+reprend. Elle NE TESTE PAS le plafond de `client->out` lui-même -- ni Clean
+ni Dirty n'ont de chemin réel pour survenir ici, et le dire vaut mieux que
+de laisser le verdict imprimé suggérer le contraire.
+
 ⚠️ AVANT TOUTE CHOSE : le pid du bureau RÉEL de la machine, par le LANCEUR
 installé. Vérifié À LA FIN que ce même pid vit encore.
 """
@@ -131,17 +149,23 @@ def main():
           (chemin_texte, os.path.getsize(chemin_texte)))
 
     client_pid, fd = sonde.spawn()
-    try:
+
+    # TOUR DE CORRECTION 1 (revue, I4) : voir verif_navigateur.py pour le
+    # diagnostic complet -- un `return 1` depuis L'INTERIEUR du `try`
+    # sautait la revarification finale du pid, textuellement APRES le
+    # try/finally. Corrige de la meme facon : le corps vit dans une
+    # fonction imbriquee, un `return` depuis la ne quitte que `corps()`.
+    def corps():
         sonde.suivre(fd, 1.0)
         d = sonde.daemon_pid()
         if not check("le demon de la sonde existe", d is not None):
-            return 1
+            return
 
         print("\n== Ouverture du Navigateur, navigation vers le texte de stress")
         sonde.ouvrir(fd, "navig")
         vu, _ = sonde.grid_has(fd, "Navigateur", seconds=3.0)
         if not check("la fenetre Navigateur est apparue", vu):
-            return 1
+            return
         os.write(fd, b"\x0c")
         sonde.suivre(fd, 0.4)
         os.write(fd, ("file://" + chemin_texte).encode())
@@ -149,7 +173,7 @@ def main():
         os.write(fd, b"\r")
         vu, _ = sonde.grid_has(fd, "navigateur", seconds=5.0)
         if not check("le texte de stress s'affiche avant le debut du test", vu):
-            return 1
+            return
 
         duree = 10.0
         print("\n== %.0f s de pression : redimensionnements rapides ET defilement, "
@@ -215,7 +239,15 @@ def main():
 
         print("\n== On reprend la lecture : combien d'octets s'etaient accumules ?")
         rattrapage, _ = sonde.read_for(fd, 5.0)
-        print("   %d octets draines au rattrapage" % len(rattrapage.encode("utf-8", "replace")))
+        n_drain = len(rattrapage.encode("utf-8", "replace"))
+        print("   %d octets draines au rattrapage" % n_drain)
+        # TOUR DE CORRECTION 1 (revue, I5) : ce chiffre, honnetement, dit a
+        # quel point ce scenario est LOIN du plafond qu'il pretendait garder
+        # -- pas une preuve supplementaire, une mesure de la distance.
+        plafond = 1024 * 1024
+        print("   soit %.1f %% du plafond client->out (%d o, daemon.cpp:35) sur %.0f s de "
+              "pression --" % (100.0 * n_drain / plafond, plafond, duree))
+        print("   ce scenario NE PEUT PAS l'approcher : voir le docstring en tete de fichier.")
 
         print("\n== Le bureau redevient-il coherent une fois la lecture reprise ?")
         # Retour à une taille standard pour que sonde.grid_has() (rejoue en
@@ -239,6 +271,8 @@ def main():
         vivant_final = encore_vivant(client_pid)
         check("le processus client est toujours vivant a la fin", vivant_final)
 
+    try:
+        corps()
     finally:
         sonde.close(client_pid, fd)
 
@@ -247,8 +281,14 @@ def main():
     check("le bureau reel de la machine est INTACT (meme pid qu'avant)",
          avant is not None and avant == apres)
 
-    print("\n=== %s ===" % ("CONTRE-PRESSION VERIFIEE (Dirty absent -- Clean non instrumentable "
-                            "de l'exterieur, voir le docstring)" if ok_all else "ECHEC"))
+    # TOUR DE CORRECTION 1 (revue, I5) : le verdict ne dit plus "CONTRE-
+    # PRESSION VERIFIEE" -- cette sonde ne fait JAMAIS approcher le plafond
+    # de client->out (voir le docstring), donc ce n'est PAS ce qu'elle a
+    # etabli. Ce qu'elle etablit, plus etroit mais reel : la session
+    # survit intacte a une saturation complete (entree ET sortie).
+    print("\n=== %s ===" % ("SATURATION ENTREE/SORTIE SURVECUE, SESSION INTACTE -- le plafond "
+                            "de client->out lui-meme n'est PAS approche ici (voir docstring)"
+                            if ok_all else "ECHEC"))
     return 0 if ok_all else 1
 
 
