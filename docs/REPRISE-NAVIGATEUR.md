@@ -129,7 +129,7 @@ modification de `CMakeLists.txt`.
    et `[[nodiscard]] bool ok() const` lui devenait invisible. **Troisième fois que cet outil
    est pris en défaut** (les deux premières sont au §9 bis de `REPRISE.md`) ; corrigé à la
    tâche 6, éprouvé contre une réponse connue.
-5. **`balayage.py` indexe par nom NU, pas qualifié par classe** — voir §5 ci-dessous, ouvert.
+5. **`balayage.py` indexe par nom NU, pas qualifié par classe** — voir §7 ci-dessous, ouvert.
 6. **`sonde.screen()` ignore les séquences d'effacement** (`\033[K`, `\033[2J`) : ce n'est pas
    un émulateur VT complet, juste un rejeu cellule par cellule des positions et écritures.
    Rencontré pour de vrai en tâche 12 : juste après un redimensionnement de fenêtre, une simple
@@ -143,8 +143,32 @@ modification de `CMakeLists.txt`.
    demande aucune, `App::can_close()` par défaut). Rencontré pour de vrai en écrivant la
    vérification du critère 5 (tâche 12) : chercher le bouton sur la ligne de titre qui porte
    le nom de LA fenêtre visée, jamais la première correspondance brute.
+8. **Consolider trois sondes en une seule peut FABRIQUER un faux échec.** Le critère 3 laisse
+   la fenêtre élargie derrière lui ; le critère 4 y mesure alors un défilement qui n'a plus
+   lieu d'être, et rapporte un échec qui n'appartient pas au code. Un bureau neuf par
+   critère — voir §5. Trouvé en versionnant `verif_criteres_j1.py`, pas avant.
 
-## 5. Bilan du jalon — mesuré, pas cité
+## 5. Les sondes de bout en bout
+
+Quatre outils versionnés, tous à REJOUER plutôt qu'à croire. Aucun ne touche le bureau réel :
+`sonde.spawn()` isole son démon d'essai par `TERMOS_BOOT_ID`.
+
+⚠️ **Avant ET après chaque sonde, relever le pid du bureau réel par le LANCEUR installé**
+(`~/.local/bin/termos --status`), jamais par le binaire nu (`~/.local/libexec/termos --status`
+répond « aucun démon » alors que le bureau tourne). Quatre sondes de ce projet ont déjà tué la
+session de travail de l'utilisateur.
+
+| Outil | Ce qu'il prouve |
+|---|---|
+| `tools/verif_navigateur.py` | Critères 1 et 2 : le Navigateur s'ouvre **au clic** dans le menu, et `file:///etc/os-release` s'affiche vraiment, replié à la largeur de la fenêtre. |
+| `tools/verif_criteres_j1.py` | Critères 3, 4 et 5 : redimensionner replie autrement, `PgDn`/molette défilent dans le moteur, fermer la fenêtre fait disparaître `--web-renderer` sans zombie. |
+| `tools/verif_contrepression.py` | Le lien saturé : un client qui ne lit jamais ne fait ni grossir la file sans borne, ni tomber le démon. |
+| `tools/mesure_bande_passante.py` | Les octets par cellule d'un repeint complet, d'un défilement d'une ligne, d'une frappe dans la barre d'URL. |
+
+⚠️ **Un bureau NEUF par critère dans `verif_criteres_j1.py`** — la raison est au piège 8 du §4,
+et elle a fabriqué un faux échec avant d'être comprise.
+
+## 6. Bilan du jalon — mesuré, pas cité
 
 ⚠️ Aucun compte de tests n'est écrit nulle part dans le code, les scripts ou la CI : le
 critère est « zéro échec ». Ce dossier a déjà menti trois fois sur des totaux — les commandes
@@ -161,7 +185,7 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | `couches.py --strict` | **0 arête interdite** (1 exemption nommée : `web/renderer -> daemon` pour `Journal`) | `python3 tools/couches.py --strict` |
 | `couches.py --essai` | **NON NUL, arête nommée** (auto-épreuve réussie) | `python3 tools/couches.py --essai` |
 | `balayage.py`, référence avant J1 (`eb4674d`) | 18 candidats, 14 à trancher | `--racine /var/tmp/essai_bal` |
-| `balayage.py`, après J1 | 19 candidats, 16 à trancher — **+2, tous deux `Page::text_in_range`/`source_at`, déclarés orphelins §7** | `python3 tools/balayage.py` |
+| `balayage.py`, après J1 | 19 candidats, 16 à trancher — **+2, tous deux `Page::text_in_range`/`source_at`, déclarés orphelins à la tâche 7** | `python3 tools/balayage.py` |
 | Bande passante, repeint complet 100×36 | **7 649 o/trame — 2,125 o/cellule** (contenu seul, 3 600 cellules) ; 1,875 o/cellule sur le cadre entier (4 080) | `tools/mesure_bande_passante.py` |
 | … facteur contre la référence §11 (1,63 o/cellule, simulée) | **1,30×** — sous le seuil de deux qui signerait un défaut | idem |
 | Défilement d'un cran de molette (3 rangées, pas 1 — §14.5 clarifié) | 5 162 o/trame | idem |
@@ -170,7 +194,7 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | Campagne confirmatoire de la tâche 12, `interrupt.cpp` | **7 mutations, 7 mortes, 0 survivante** | `tools/mutation.py` (copie jetable, §7 du rapport) |
 | Campagne confirmatoire de la tâche 12, `spawn.cpp` | **5 mutations : 4 mortes au premier tour, 1 survivante réelle** (`devnull` non refermé au-delà de 2, fd fantôme hérité par le moteur) **→ un cas neuf** (`browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr`), **rejouée : 5/5 mortes** | idem |
 
-## 6. Ce qui reste ouvert à la fin du J1
+## 7. Ce qui reste ouvert à la fin du J1
 
 | Point | Pourquoi il n'est pas fait |
 |---|---|
@@ -189,4 +213,4 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 
 *Ce document est tenu par la tâche 12 du plan `2026-08-21-navigateur-j1-fenetre-et-tuyau`.
 Le prochain jalon qui touche `src/web/` ou `src/apps/browser/` doit relire au minimum ce
-fichier et le §5 (bilan) avant d'écrire la moindre ligne — et le recompter, jamais le citer.*
+fichier et le §6 (bilan) avant d'écrire la moindre ligne — et le recompter, jamais le citer.*
