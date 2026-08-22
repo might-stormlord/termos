@@ -290,26 +290,37 @@ def main():
 
     client_a, fd_a = sonde.spawn(BOOT)
     resize_pty(fd_a, ROWS_TERME, COLS_TERME)
-    daemon = None
 
     # TOUR DE CORRECTION 1 (revue, I4) : voir verif_navigateur.py pour le
     # diagnostic complet -- un `return 1` depuis L'INTERIEUR du `try`
     # sautait la revarification finale du pid, textuellement APRES le
     # try/finally. Corrige de la meme facon : le corps vit dans une
     # fonction imbriquee, un `return` depuis la ne quitte que `corps()`.
+    #
+    # TOUR DE CORRECTION 2 (re-revue, ND-1) : CE `corps()` N'A PAS DE
+    # `ok_all` COMME LES DEUX AUTRES SONDES -- le correctif ci-dessus a
+    # donc transforme chaque `return` d'abandon en un SUCCES, puisque
+    # `main()` ne regardait QUE le pid pour decider de son code de sortie.
+    # Un simple drapeau supplementaire se serait rappele a l'oubli
+    # exactement comme celui-ci : la garde qui ne peut pas etre oubliee
+    # est structurelle. `corps()` REND DESORMAIS SES MESURES, jamais un
+    # simple `True`/`False` -- tout `return` nu (chaque abandon ci-dessous)
+    # est donc un `None` PAR CONSTRUCTION, sans qu'aucune ligne neuve n'ait
+    # a s'en souvenir. Le succes exige d'ATTEINDRE la toute derniere ligne
+    # de `corps()` ET d'y rendre le dictionnaire des trois mesures.
     def corps():
         suivre_local(fd_a, 1.2)
         daemon = sonde.daemon_pid(BOOT)
         if daemon is None:
             print("!! aucun demon de sonde trouve -- abandon")
-            return
+            return None
 
         print("\n== Ouverture du Navigateur (clavier -- cet outil ne verifie pas le clic)")
         sonde.ouvrir(fd_a, "navig")   # utilise le FLUX de sonde.py, inspecte par personne ici
         vu, _ = grid_has_local(fd_a, "Navigateur", seconds=3.0)
         if not vu:
             print("!! la fenetre Navigateur n'est jamais apparue -- abandon")
-            return
+            return None
 
         # PLEIN ÉCRAN AVANT DE NAVIGUER, PAS APRÈS : sinon la première mise
         # en page se ferait à la largeur ÉTROITE de la fenêtre en cascade
@@ -334,7 +345,7 @@ def main():
             print("!! LA GEOMETRIE ATTENDUE N'EST PAS CONFIRMEE -- la mesure qui suit ne")
             print("   porterait pas sur 100x36 cellules de contenu. Abandon plutot que de")
             print("   rapporter un o/cellule calcule sur une hypothese fausse.")
-            return
+            return None
 
         print("== Navigation vers le texte synthetique (Ctrl+L, URL, Entree)")
         os.write(fd_a, b"\x0c")   # Ctrl+L : ouvre la saisie EN PLACE
@@ -345,7 +356,7 @@ def main():
         vu, _ = grid_has_local(fd_a, "navigateur", seconds=5.0)  # un mot du texte
         if not vu:
             print("!! le texte synthetique n'est jamais apparu -- abandon")
-            return
+            return None
 
         print("\n== Fermeture du client A, reconnexion d'un client B (meme demon)")
         fermer_client(client_a, fd_a)
@@ -371,7 +382,7 @@ def main():
         if not contenu_present:
             print("!! LA GRILLE REJOUEE NE CONTIENT PAS LE TEXTE ATTENDU -- abandon plutot")
             print("   que de rapporter un o/cellule calcule sur une page vide ou fausse.")
-            return
+            return None
 
         print("\n== Un seul client desormais (B). On vide, puis un cran de molette")
         # Position dans la zone de contenu (client_rect commence à (1,1) en
@@ -387,7 +398,7 @@ def main():
         # rc=0, comme si le defilement avait ete mesure avec succes.
         if n_scroll == 0:
             print("!! LE CRAN DE MOLETTE N'A PRODUIT AUCUN OCTET -- abandon.")
-            return
+            return None
 
         print("== Barre d'URL : un clic, PUIS deux frappes -- seule la SECONDE")
         print("   est mesuree (la premiere remplace la selection entiere)")
@@ -406,7 +417,7 @@ def main():
         n_frappe = len(rafale_frappe)
         if n_frappe == 0:
             print("!! LA FRAPPE N'A PRODUIT AUCUN OCTET -- abandon.")
-            return
+            return None
 
         # TOUR DE CORRECTION 1 (revue, I1) : LE CHIFFRE DE TETE DIVISAIT UN
         # NUMERATEUR "TERMINAL ENTIER" PAR UN DENOMINATEUR "CONTENU SEUL"
@@ -456,16 +467,35 @@ def main():
 
         fermer_client(client_b, fd_b)
 
+        # SEUL CHEMIN QUI REND AUTRE CHOSE QUE None : atteindre CETTE ligne
+        # exige d'avoir traverse tous les abandons ci-dessus sans en
+        # declencher aucun -- les trois mesures existent forcement ici.
+        return {"o_cel_repaint": o_cel_contenu, "o_cel_scroll": n_scroll_contenu / cellules,
+               "o_cel_frappe": n_frappe_contenu / cellules, "facteur": facteur}
+
+    resultat = None
     try:
-        corps()
+        resultat = corps()
     finally:
         sonde.kill_daemon(BOOT)
 
     apres = pid_du_bureau_installe()
     print("\n== Bureau reel de la machine, APRES la sonde : pid %s" % apres)
-    ok = avant is not None and avant == apres
-    print("   %s" % ("OK -- meme pid" if ok else "ECHEC -- LE BUREAU A CHANGE"))
-    return 0 if ok else 1
+    pid_ok = avant is not None and avant == apres
+    print("   %s" % ("OK -- meme pid" if pid_ok else "ECHEC -- LE BUREAU A CHANGE"))
+
+    # TOUR DE CORRECTION 2 (re-revue, ND-1) : `pid_ok` SEUL DECIDAIT DU CODE
+    # DE SORTIE -- un abandon en cours de sonde (rien mesure) rendait donc
+    # `rc=0` des lors que le bureau reel n'avait pas bouge, ce qui est
+    # PRESQUE TOUJOURS vrai meme quand la sonde n'a rien prouve. La sonde
+    # a mesure quelque chose SSI `resultat` n'est pas `None` -- impossible
+    # a l'oublier, puisque c'est la seule facon dont `corps()` rend autre
+    # chose que `None`.
+    mesures_ok = resultat is not None
+    if not mesures_ok:
+        print("!! AUCUNE MESURE PRODUITE (abandon en cours de sonde) -- ECHEC, meme si le "
+              "bureau reel est intact.")
+    return 0 if (pid_ok and mesures_ok) else 1
 
 
 if __name__ == "__main__":

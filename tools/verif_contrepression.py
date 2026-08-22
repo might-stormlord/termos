@@ -37,7 +37,7 @@ CE QUE CETTE SONDE PEUT PROUVER, ET CE QU'ELLE NE PEUT PAS :
     et le contenu redevient correct dès que la lecture reprend.
 
 ⚠️ TOUR DE CORRECTION 1 (revue, I5) — CE QUE CE SCÉNARIO PRÉCIS NE PEUT PAS
-APPROCHER : `daemon.cpp:743-748` ne pousse une trame dans `client->out` que
+APPROCHER : `daemon.cpp:748-749` ne pousse une trame dans `client->out` que
 si `client->differ->frame(...)` rend un ANSI non vide, c'est-à-dire si
 QUELQUE CHOSE a changé depuis la dernière composition. Une fois le client
 saturé (il ne lit plus RIEN, y compris son propre socket vers le démon),
