@@ -4005,7 +4005,7 @@ et la boucle d'émission devient :
     // jamais existe. Les deux cas de silence sont resserres de « aucune
     // sortie » a « aucune Grid ».
     const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
-    if (!st.last_status.has_value() || !meme_status(*st.last_status, maintenant)) {
+    if (!st.last_status.has_value() || !same_status(*st.last_status, maintenant)) {
       sortie += encode(FromEngine{maintenant});
       st.last_status = maintenant;
     }
