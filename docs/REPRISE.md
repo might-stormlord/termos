@@ -1855,8 +1855,16 @@ Ce que les sept jalons ont appris, et qui vaut pour la suite :
 
 ## 11. Le chantier navigateur — où en est-on
 
-**Spécifié le 21 août 2026, pas commencé.** Zéro ligne de `src/web/`, zéro ligne de
-`src/apps/browser/`.
+🔵 **Jalon 1 (« la fenêtre et le tuyau ») LIVRÉ le 22 août 2026.** Douze tâches, 1 561 cas de
+test, 0 échec en Release et sous ASan/UBSan. Le Navigateur existe dans le menu, tourne dans
+son propre processus, affiche un fichier texte local replié à sa largeur, défile, se
+redimensionne, et sa mort ne coûte ni le bureau, ni un zombie, ni une boucle active.
+
+⚠️ **Le dossier de ce chantier a désormais son propre fichier : `docs/REPRISE-NAVIGATEUR.md`.**
+Il porte les quatre décisions verrouillées, les deux décisions du §17 et ce qui les a
+tranchées, la carte des modules, les pièges qui ont coûté quelque chose, le bilan mesuré, et
+les points laissés ouverts délibérément. **À lire avant d'ouvrir un fichier de `src/web/` ou
+`src/apps/browser/`** — ce qui suit ici reste la trace de l'AVANT-jalon, gardée pour mémoire.
 
 **Le document de référence est `docs/superpowers/specs/2026-08-21-navigateur-design.md`.**
 Il ferme les décisions transverses et **déclare explicitement ce qu'il ne spécifie pas** :

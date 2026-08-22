@@ -366,3 +366,18 @@ TEST(browser_spawn_survives_when_descriptor_three_is_the_lowest_free_one) {
   const std::string vu = ce_que_lenfant_voit("printf force3 >&3");
   CHECK_EQ(vu, std::string("force3"));
 }
+
+TEST(browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr) {
+  // TROUVE PAR LA CAMPAGNE DE MUTATION DE LA TACHE 12 (tools/mutation.py) :
+  // retirer `if (devnull > 2) ::close(devnull);` (spawn.cpp) SURVIT a la
+  // suite filtree browser_spawn_ -- aucun cas existant n'observait ce
+  // descripteur precis. Le devnull ouvert pour peupler 0/1/2 prend le
+  // premier numero libre -- ici le 4, puisque 0/1/2 (herites du demon) et 3
+  // (le socket, deja repositionne par le dup2 qui precede) sont deja pris
+  // -- et rien d'autre ne le referme si cette ligne disparait : un moteur
+  // qui ne doit parler QUE par son tuyau (fd 3) heriterait alors d'un
+  // quatrieme descripteur qui ne sert plus a rien.
+  const std::string vu = ce_que_lenfant_voit(
+      "[ -e /proc/self/fd/4 ] && echo LEAK >&3 || echo OK >&3");
+  CHECK_EQ(vu, std::string("OK\n"));
+}

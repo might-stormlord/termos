@@ -1,0 +1,192 @@
+# Reprise du navigateur — jalon 1 « la fenêtre et le tuyau »
+
+Ce dossier nait le 22 août 2026, à la fin du jalon 1, **pas quand il sera illisible** (§13 de
+la spec). `docs/REPRISE.md` fait déjà près de 1 900 lignes et le chantier navigateur sera,
+à terme, aussi gros que le projet actuel — voir son §11 pour le pointeur d'origine. Ce
+fichier est pour un lecteur qui n'a **aucune** connaissance préalable : les décisions, la
+carte, les pièges qui ont coûté quelque chose, et le bilan mesuré.
+
+**Documents amont, à lire dans cet ordre pour aller plus loin :**
+1. `docs/superpowers/specs/2026-08-21-navigateur-design.md` — la spec maîtresse, en entier.
+2. `docs/superpowers/plans/2026-08-21-navigateur-j1-fenetre-et-tuyau.md` — le plan du jalon 1.
+3. `.superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/task-12-report.md` — le rapport
+   de mesure de la tâche 12 (celle qui a écrit ce dossier), avec chaque commande et chaque
+   verdict.
+
+**État au 22 août 2026 : le jalon 1 est livré.** Le Navigateur existe dans le menu, tourne
+dans son propre processus, affiche un fichier texte local replié à la largeur de sa fenêtre,
+défile, se redimensionne, et sa mort (crash ou blocage) ne coûte ni le bureau, ni un zombie,
+ni une boucle active. Douze tâches, 1 561 cas de test, 0 échec en Release et sous ASan/UBSan.
+
+---
+
+## 1. Les quatre décisions verrouillées (§3 de la spec)
+
+Prises par l'utilisateur avant la première ligne de code ; elles ne se rouvrent pas sans
+raison neuve.
+
+- **3.1 — Images en demi-blocs, couleur vraie.** `U+2580 ▀`, avant-plan/arrière-plan RGB
+  indépendants par cellule. Seule technique qui garde l'apparence d'origine ; le cœur de
+  rendu existant (`Cell`, `char_width`) n'en a besoin d'aucune ligne neuve.
+- **3.2 — Zéro ligne de code empruntée.** TLS, X.509, la crypto, `inflate`, PNG/JPEG/WebP, le
+  moteur JS : tout est écrit à la main. Risque assumé (une pile crypto maison peut se
+  compromettre à distance) ; les vecteurs de test, eux, sont de la donnée, pas de
+  l'implémentation.
+- **3.3 — Le moteur tourne dans son propre processus.** `termos --web-renderer`, un
+  `socketpair`, l'`App` (`WebApp`) reste mince. Un défaut de parseur sur une page hostile coûte
+  un onglet, jamais la session ; et c'est ce qui rend le DNS possible (`getaddrinfo` bloque, le
+  démon ne peut pas se le permettre).
+- **3.4 — JavaScript dès la première ligne du DOM.** Le DOM naît scriptable pour ne pas avoir
+  à le réécrire plus tard ; conséquence assumée : le premier jalon ne peut pas être « une page
+  à l'écran », d'où l'ordre inversé du §14.1 (protocole et fenêtre d'abord, HTML/CSS/JS après).
+
+## 2. Les deux décisions du §17, et ce qui les a tranchées
+
+Ouvertes pendant la conception, fermées le 21 août 2026 — **avec la raison qui a tranché**,
+pas seulement le choix.
+
+- **17.1 — `font-size` pilote une hauteur RELATIVE** (multiples de la ligne de la racine),
+  jamais des pixels absolus. **Ce qui a tranché** : la formule absolue, mesurée, donnait
+  **2 rangées** pour un paragraphe web ordinaire (16 px × 1,5 = 24 px = 1,5 cellule, arrondi
+  au-dessus) et mettait un `<h1>` à la **même hauteur** que le corps — ce n'était pas un
+  arbitrage, c'était un défaut qui divisait le viewport utile par deux tout en effaçant la
+  distinction qu'il devait servir.
+- **17.2 — Le bureau possède la sélection ; le démon fabrique lui-même l'OSC 52.** **Ce qui a
+  tranché** n'est pas un argument de conception : *chez cet utilisateur, copier depuis le
+  terminal ne fonctionne pas* (coller, oui — cause non diagnostiquée). Le repli « `Maj`+glisser
+  suffit » sur lequel reposait le « non » de `REPRISE.md` §3 n'existe donc pas ici : « non »
+  voulait dire « un navigateur dont on ne peut rien copier ». Le transport reste un invariant
+  strict : le démon **valide** la chaîne et fait lui-même l'encodage base64 — aucun octet venu
+  d'une application n'est relayé tel quel. Conséquence à honorer **dès le J4** : la
+  correspondance cellule → nœud doit exister dès la première ligne de peinture, elle ne se
+  reconstitue pas après coup.
+
+## 3. La carte des modules
+
+```
+src/web/wire/        wire.hpp, wire.cpp        Le second protocole (App <-> moteur), PAS
+                                                sshos::Msg. ToEngine (Open/Navigate/Viewport/
+                                                KeyIn/MouseIn/Credit/Stop), FromEngine
+                                                (Grid/Status). Grille complète, jamais un diff.
+src/web/url/          url.hpp, url.cpp          Le parseur d'URL WHATWG (~1 322 lignes, 891
+                                                vecteurs officiels dans tests/vectors/).
+src/web/loader/       loader.hpp, loader.cpp    Loader asynchrone DANS SA FORME (start/poll/
+                                                cancel), synchrone dans son corps au J1.
+                                                Schémas file: et data: ; tout autre schéma rend
+                                                une erreur nommée (l'aiguillage précède
+                                                l'implémentation, §14.1).
+src/web/engine/       interrupt.hpp/.cpp        La couture d'interruption : passée par
+                                                référence dans toute boucle longue, consultée
+                                                une fois sur 256 (kPollInterval) pour rester
+                                                gratuite dans le corps chaud.
+                      page.hpp/.cpp             Page (abstraite) + PlainTextPage : le repli qui
+                                                garde la correspondance rangée -> décalage
+                                                source (text_in_range/source_at, orphelines
+                                                déclarées jusqu'au J4).
+src/web/renderer/     renderer.hpp/.cpp         RendererCore (PUR : ni descripteur, ni
+                                                horloge) + run_renderer (la boucle, qui ne
+                                                décide de rien). Défilement PgUp/PgDn/molette,
+                                                crédit d'une trame, journal du moteur.
+src/apps/browser/     browser.hpp/.cpp          WebApp, l'App mince : chrome (barre d'URL,
+                                                ligne d'état, bandes), EngineRestartBudget,
+                                                détection « moteur semble bloqué ».
+                      urlbar.hpp/.cpp           UrlBar, souris d'abord : back/forward/reload-
+                                                stop/texte, édition en place, sélection totale
+                                                au premier caractère.
+                      band.hpp/.cpp             ErrorBand ([Recharger]) et la bande d'attente
+                                                ([Attendre] [Arrêter], tâche 11).
+                      spawn.hpp/.cpp            spawn_engine() : fork/exec, bac à sable
+                                                (RLIMIT_AS/NPROC/FSIZE/CORE, no_new_privs,
+                                                setsid, sacrifice_to_oom, tuyau de rapport
+                                                d'échec d'exec).
+src/app/catalog.cpp   (modifié, 1 ligne)        {"navigateur", "Navigateur", &make_browser}.
+src/main.cpp          (modifié)                 La branche --web-renderer, avant
+                                                current_socket_name(), absente de `usage:`.
+src/common/           overloaded.hpp            L'idiome overloaded, réutilisé (pas recopié)
+                                                pour le std::visit exhaustif du moteur.
+                      errmsg.hpp, oom.hpp/.cpp   strerror_fr() partagé avec Pty::spawn ;
+                                                sacrifice_to_oom() (oom_score_adj = +500).
+```
+
+Onze fichiers `.cpp` neufs sous `src/web/` et `src/apps/browser/`, zéro constructeur global
+(`nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep web` est vide), zéro
+modification de `CMakeLists.txt`.
+
+## 4. Les pièges de ce jalon — ce qu'ils ont coûté
+
+1. **Le glob de `tests/` n'est PAS récursif.** `file(GLOB … tests/test_*.cpp)` ignorerait en
+   silence un `tests/web/test_x.cpp` : tous les fichiers de ce jalon sont à plat
+   (`tests/test_web_*.cpp`, `tests/test_browser*.cpp`). Rappelé à chaque tâche : coût réel nul
+   ici, mais c'est la discipline qui l'a tenu à zéro.
+2. **Aucun constructeur global non trivial dans `src/web/`.** `src/**/*.cpp` est lié dans le
+   démon par un glob récursif ; un constructeur global s'y exécuterait au démarrage du bureau.
+   Tables en `inline constexpr` ou statiques locales de fonction partout où le motif tentait.
+3. **`src/main.cpp` est hors de `sshos_core`.** Rien de ce qui s'y trouve n'est testable ; la
+   branche `--web-renderer` en une ligne (§14.4) a été gardée délibérément minimale pour ne
+   rien y cacher.
+4. **`[[nodiscard]]` a aveuglé `balayage.py`** (règle neuve de ce jalon, §4 des contraintes
+   globales) : le motif `DECL` de l'outil exige qu'une déclaration commence par une lettre,
+   et `[[nodiscard]] bool ok() const` lui devenait invisible. **Troisième fois que cet outil
+   est pris en défaut** (les deux premières sont au §9 bis de `REPRISE.md`) ; corrigé à la
+   tâche 6, éprouvé contre une réponse connue.
+5. **`balayage.py` indexe par nom NU, pas qualifié par classe** — voir §5 ci-dessous, ouvert.
+6. **`sonde.screen()` ignore les séquences d'effacement** (`\033[K`, `\033[2J`) : ce n'est pas
+   un émulateur VT complet, juste un rejeu cellule par cellule des positions et écritures.
+   Rencontré pour de vrai en tâche 12 : juste après un redimensionnement de fenêtre, une simple
+   `suivre()` peut laisser des fragments de l'ANCIEN rendu (plus large) dans la grille
+   **rejouée** — pas à l'écran réel, seulement dans le témoin de la sonde. Parade : forcer un
+   repeint complet (`grid_has()`, qui envoie `\x01r`) avant de lire, jamais juste après un
+   geste qui change la géométrie.
+7. **Deux fenêtres portent la même décoration `[×]`.** Le bureau ouvre un Terminal par défaut
+   au démarrage ; une sonde qui cherche la PREMIÈRE occurrence de `[×]` dans la grille ferme
+   le Terminal (qui demande confirmation, un shell y tourne) au lieu du Navigateur (qui n'en
+   demande aucune, `App::can_close()` par défaut). Rencontré pour de vrai en écrivant la
+   vérification du critère 5 (tâche 12) : chercher le bouton sur la ligne de titre qui porte
+   le nom de LA fenêtre visée, jamais la première correspondance brute.
+
+## 5. Bilan du jalon — mesuré, pas cité
+
+⚠️ Aucun compte de tests n'est écrit nulle part dans le code, les scripts ou la CI : le
+critère est « zéro échec ». Ce dossier a déjà menti trois fois sur des totaux — les commandes
+ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
+
+| Mesure | Valeur (22 août 2026) | Commande |
+|---|---|---|
+| Tâches livrées | 12 | — |
+| Cas de test, total dépôt | **1 561** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **227** (111 `web_` + 116 `browser_`, dont 1 ajouté par la tâche 12 elle-même) | idem, contre le même compte à `eb4674d` (1 334) |
+| Suite, Release | **1 561 cas, 0 échec**, ~37,5 s | `./build-release/termos_tests` |
+| Suite, Debug (ASan+UBSan) | **1 561 cas, 0 échec**, ~81,5 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| Avertissements de compilation | **0** (`-Wall -Wextra -Wpedantic -Werror`) | logs de `cmake --build` |
+| `couches.py --strict` | **0 arête interdite** (1 exemption nommée : `web/renderer -> daemon` pour `Journal`) | `python3 tools/couches.py --strict` |
+| `couches.py --essai` | **NON NUL, arête nommée** (auto-épreuve réussie) | `python3 tools/couches.py --essai` |
+| `balayage.py`, référence avant J1 (`eb4674d`) | 18 candidats, 14 à trancher | `--racine /var/tmp/essai_bal` |
+| `balayage.py`, après J1 | 19 candidats, 16 à trancher — **+2, tous deux `Page::text_in_range`/`source_at`, déclarés orphelins §7** | `python3 tools/balayage.py` |
+| Bande passante, repeint complet 100×36 | **7 649 o/trame — 2,125 o/cellule** (contenu seul, 3 600 cellules) ; 1,875 o/cellule sur le cadre entier (4 080) | `tools/mesure_bande_passante.py` |
+| … facteur contre la référence §11 (1,63 o/cellule, simulée) | **1,30×** — sous le seuil de deux qui signerait un défaut | idem |
+| Défilement d'un cran de molette (3 rangées, pas 1 — §14.5 clarifié) | 5 162 o/trame | idem |
+| Une frappe dans la barre d'URL | 34 o/trame | idem |
+| Mutations, campagnes de tâche (déjà closes, `docs/REPRISE-NAVIGATEUR.md` §5 les recompte, pas les cite) | **14 équivalences déclarées** dans `src/web`+`src/apps/browser` (grep, deux formulations : « ÉQUIVALENCE DE MUTATION » ×10, « MUTATION ÉQUIVALENTE, DÉCLARÉE » ×4) ; **1 trou de test ASSUMÉ** (`M8_read_error_ignored`, distinct d'une équivalence) ; **13+ mentions de survivantes devenues des cas** dans 5 fichiers de test | `grep -rn "quivalen" src/web src/apps/browser` |
+| Campagne confirmatoire de la tâche 12, `interrupt.cpp` | **7 mutations, 7 mortes, 0 survivante** | `tools/mutation.py` (copie jetable, §7 du rapport) |
+| Campagne confirmatoire de la tâche 12, `spawn.cpp` | **5 mutations : 4 mortes au premier tour, 1 survivante réelle** (`devnull` non refermé au-delà de 2, fd fantôme hérité par le moteur) **→ un cas neuf** (`browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr`), **rejouée : 5/5 mortes** | idem |
+
+## 6. Ce qui reste ouvert à la fin du J1
+
+| Point | Pourquoi il n'est pas fait |
+|---|---|
+| **L'ASCII fallback est testé mais INATTEIGNABLE.** `Host`/`App` n'exposent aucun signal « client UTF-8 » ; `Session::border()` ne sort jamais de la session ; `apps/files/files.cpp:264` code EXACTEMENT le même `Border::Unicode` en dur. | Câbler ça étend le contrat `App` partagé par `Terminal`, `Files` ET `Editor` — une décision de jalon, pas un correctif de barre d'URL. |
+| **`balayage.py` indexe par nom NU.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil. **Cinq orphelines ont été livrées ainsi ce jalon** : `Page::layout`, `Loader::start`/`poll`/`cancel`. Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`) ; un troisième est connu et non réparé : un attribut seul sur la ligne AU-DESSUS d'une déclaration. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
+| **`Page::text_in_range()` / `source_at()` sans appelant de production.** Aucune sélection n'existe au J1. Gardées parce qu'elles forcent la mise en page à conserver les décalages source, ce qui ne se reconstitue pas après coup ; leurs tests prouvent la correspondance, pas son usage. Premier appelant : J4. **Ne pas les retirer en croyant nettoyer.** | Sélection = §17.2, tranchée « oui », exigée dès J4. |
+| **`Journal` vit sous `daemon/`.** `web/renderer/renderer.cpp` en ouvre un pour raconter sa propre mort (un journal tenu par le survivant ne peut pas la raconter). `couches.py` porte l'arête comme exemption NOMMÉE, pas silencieuse. | Le déplacer vers `common/` touche les fichiers du démon ; ce jalon a assez de pièces mobiles. |
+| **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — justifié par la règle de couches (aucune `App` n'inclut `client/`), mais la duplication elle-même n'avait jamais été notée avant ce dossier. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |
+| **`kWireVersion` est défini et jamais vérifié.** Pertinent le jour où engine/démon peuvent diverger (`spawn_engine()` exec le binaire SUR DISQUE, le démon garde son image CHARGÉE — un scénario de mise à jour pourrait les désynchroniser). | Aucun mécanisme de mise à jour du moteur seul n'existe encore ; le vérifier sans ce scénario serait du code mort. |
+| **Trois littéraux de chaîne corrompus par un renommage de contrôleur** : `tests/test_browser.cpp:385` et `tests/test_web_renderer.cpp:325,337`. Le mot français « deux » (utilisé comme URL arbitraire, à côté de « un ») est devenu `"two_labels"` des deux côtés — les tests restent corrects (toute URL invalide fait l'affaire), seul le commentaire environnant devient absurde à la lecture (« un » ET « deux » ne sont pas des URL valides, mais on lit « two_labels »). | Cosmétique, sans effet sur le comportement testé ; corrigé le jour où ce fichier est retouché pour autre chose. |
+| **`cols == 0` diverge dans `PlainTextPage::layout()`.** `cols_` est écrit avec l'argument BRUT, mais `wrap_line()` reçoit une valeur bornée (`safe_cols = cols == 0 ? 1 : cols`) — les deux divergent exactement à zéro. Marqué dans le code même : « jamais mesuré par un test ». | Une largeur de viewport nulle n'est pas un cas que le reste du moteur exclut lui-même ; garde-fou posé par prudence, jamais exercé. |
+| **Différé au-delà de ce jalon, avec sa raison** : le bac à sable **seccomp-BPF** (§7 — pas encore de crypto maison à protéger ; conséquence : si `openat` est interdit après armement, pas de cache disque en v1) et **`tools/atteignabilite.py`** (§15.2 — attend un second satellite de `src/web/`, `balayage.py`+`couches.py` suffisent tant qu'il n'y en a qu'un ; ⚠️ le lier au vrai `termos`, JAMAIS à `termos_tests`, qui garde tout vivant). | Écrit une fois pour ne pas être redécouvert comme un oubli. |
+| Les onglets multiples (« `kMaxRenderers = 8` » cité en commentaire, `renderer.hpp:170`) : le protocole porte `TabId` depuis la tâche 1, l'`App` n'en gère qu'un (`kTab = 0` codé en dur). Piège déjà noté pour qui câble le J7 sans y repenser : `Loader` est PARTAGÉ par tous les onglets d'un même moteur, pas un par onglet — une requête de l'onglet B attend que celles de l'onglet A soient servies, même sans lien entre elles. | J7. |
+
+---
+
+*Ce document est tenu par la tâche 12 du plan `2026-08-21-navigateur-j1-fenetre-et-tuyau`.
+Le prochain jalon qui touche `src/web/` ou `src/apps/browser/` doit relire au minimum ce
+fichier et le §5 (bilan) avant d'écrire la moindre ligne — et le recompter, jamais le citer.*
