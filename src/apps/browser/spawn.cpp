@@ -54,6 +54,14 @@ void borner(int quoi, rlim_t valeur) {
 
 }  // namespace
 
+std::string engine_exe_path() {
+  // UN LITTÉRAL, ET C'EST LA DÉCISION : voir spawn.hpp pour les quatre
+  // paragraphes qui expliquent pourquoi ce n'est PAS daemon_exe_path().
+  // execve("/proc/self/exe") exécute l'inode de ce processus, même si le
+  // fichier qui portait son nom a été remplacé entre-temps.
+  return "/proc/self/exe";
+}
+
 EngineProc spawn_engine(const std::string& exe, std::vector<std::string> args) {
   EngineProc out;
 

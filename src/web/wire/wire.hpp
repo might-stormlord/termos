@@ -22,8 +22,6 @@ namespace sshos::web {
 // LE SEUL PROCESSUS DU SYSTÈME qui vient de digérer du HTML, du TLS et du
 // JPEG venus d'Internet. C'est la frontière la plus sensible du projet.
 
-inline constexpr uint32_t kWireVersion = 1;
-
 using TabId = uint32_t;
 
 // PLAFONDS RECALCULÉS, PAS COPIÉS. Pire cas : 500 x 500 cellules à 20 octets

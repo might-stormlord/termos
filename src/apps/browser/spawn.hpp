@@ -65,4 +65,36 @@ struct EngineProc {
 [[nodiscard]] EngineProc spawn_engine(const std::string& exe,
                                       std::vector<std::string> args = {"--web-renderer"});
 
+// LE BINAIRE À LANCER COMME MOTEUR : L'INODE DE CE PROCESSUS, JAMAIS LE
+// CHEMIN INSTALLÉ.
+//
+// C'EST L'INVERSE EXACT DE `daemon_exe_path()` (daemon/daemonize.hpp), ET
+// C'EST VOULU (revue finale du jalon 1, I1 de la tranche 3). Là-bas, le
+// client veut relancer le démon NEUF après une mise à jour : le chemin est
+// la bonne réponse. Ici, le moteur n'est pas un successeur, c'est un
+// JUMEAU -- il parle au démon un protocole binaire privé (`web/wire/`) qui,
+// contrairement à `common/proto.*`, n'a NI Hello, NI Welcome, NI
+// Incompatible : aucune négociation de version, donc aucune tolérance à
+// l'écart d'âge.
+//
+// Or ce démon est fait pour SURVIVRE aux mises à jour : `update:apply`
+// remplace le binaire installé pendant qu'il tourne, et le redémarrage est
+// un geste séparé de l'utilisateur, qui peut attendre des jours sur un
+// bureau détaché. Par le CHEMIN, une fenêtre Navigateur ouverte après la
+// mise à jour lançait donc la version B comme moteur d'un démon version A.
+// Au mieux : `dec_.failed()` -> SIGKILL -> « le moteur a envoye n'importe
+// quoi », un diagnostic qui n'a rien à voir avec la vérité (« votre bureau
+// est plus vieux que votre binaire »), et le budget de relance qui
+// s'épuise. Au pire, si la numérotation des tags a survécu mais qu'un champ
+// a changé : une trame mal interprétée EN SILENCE.
+//
+// Par l'INODE, les deux processus sont toujours la même image, et la
+// question de version ne se pose plus du tout -- c'est pourquoi
+// `kWireVersion`, définie et jamais lue, a été retirée plutôt que câblée.
+//
+// EFFET DE BORD VOULU : `src/app/catalog.cpp` n'a plus besoin d'inclure
+// `daemon/daemonize.hpp`, donc la seule entorse de couches délibérée du
+// jalon disparaît avec.
+[[nodiscard]] std::string engine_exe_path();
+
 }  // namespace sshos

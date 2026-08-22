@@ -1850,6 +1850,54 @@ TEST(browser_shows_the_waiting_band_when_gestures_stop_being_echoed) {
   CHECK(s.text_row(8).find("Arreter") != std::string::npos);
 }
 
+TEST(browser_a_restarted_engine_is_never_suspected_of_the_dead_ones_unanswered_gesture) {
+  // LE DÉFAUT (revue finale du jalon 1, I2 de la tranche 3) : start_engine()
+  // remettait à zéro tout ce qui décrit le moteur PRÉCÉDENT -- served_,
+  // last_progress_ -- mais PAS in_seq_ ni echoed_in_seq_. Le moteur neuf
+  // repart pourtant d'un TabState vierge dont in_seq vaut 0, donc
+  // `in_seq_ != echoed_in_seq_` restait vrai EN PERMANENCE, et dix secondes
+  // plus tard la bande d'attente s'allumait sur un moteur parfaitement sain
+  // -- en proposant [ Arreter ], c'est-à-dire un bouton qui tue un moteur
+  // qui va bien.
+  FakeClock horloge;
+  FauxMoteur m;
+  WebApp app(m.launcher(), std::ref(horloge));
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  KeyEvent k{Key::Char, U'x', 0};
+  app.on_key(k);   // in_seq_ = 1 pour le PREMIER moteur, jamais echoe
+
+  // LE PREMIER MOTEUR MEURT, ET L'UTILISATEUR CLIQUE [Recharger].
+  m.nous.reset();
+  REQUIRE(app.on_io(1, EPOLLIN | EPOLLHUP) == IoStatus::Closed);
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect r = app.band_for_tests().button_rect_for_tests(0);
+  REQUIRE(r.w > 0);
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, r.x, r.y, 0});
+  (void)m.received();
+
+  // LE MOTEUR NEUF FAIT SON TRAVAIL : il peint, et il échoe l'in_seq qu'il
+  // connaît -- zéro, puisqu'aucun geste ne lui a encore été envoyé.
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "moteur neuf, page peinte")});
+  m.send(web::FromEngine{status_echoing(0)});
+  REQUIRE(app.on_io(2, EPOLLIN) == IoStatus::Ok);
+
+  // DOUZE SECONDES SANS LE MOINDRE GESTE : rien ne doit s'allumer.
+  horloge.advance(std::chrono::seconds(12));
+  app.render(s.root());
+  CHECK(s.text_row(8).find("ne repond plus") == std::string::npos);
+  CHECK(s.text_row(8).find("Arreter") == std::string::npos);
+  bool page_visible = false;
+  for (int y = 0; y < 10; ++y) {
+    if (s.text_row(y).find("moteur neuf") != std::string::npos) page_visible = true;
+  }
+  CHECK(page_visible);   // le moteur neuf peint bel et bien : il va TRES bien
+}
+
 TEST(browser_reserves_an_extra_row_for_the_wait_band_when_the_engine_seems_blocked) {
   // MEME GEOMETRIE QUE LA BANDE MORTE (tache 5) : la zone de contenu perd
   // une rangee des que la bande d'attente apparait, jamais deux.

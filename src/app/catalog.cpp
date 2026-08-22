@@ -5,7 +5,6 @@
 #include "apps/editor/editor.hpp"
 #include "apps/files/files.hpp"
 #include "apps/terminal.hpp"
-#include "daemon/daemonize.hpp"              // pour daemon_exe_path(), et pour lui seul
 
 namespace sshos {
 namespace {
@@ -14,11 +13,14 @@ std::unique_ptr<App> make_terminal() { return std::make_unique<Terminal>(); }
 std::unique_ptr<App> make_files() { return std::make_unique<Files>(); }
 std::unique_ptr<App> make_editor() { return std::make_unique<Editor>(); }
 
-// PAR CHEMIN, PAS PAR INODE : après une mise à jour, l'inode de ce processus
-// est l'ancienne version. C'est la même raison qui a sorti ce geste de
-// main.cpp pour le client (voir daemon_exe_path).
+// PAR INODE, PAS PAR CHEMIN, ET C'EST L'INVERSE DE LA RÈGLE DU CLIENT --
+// délibérément (revue finale du jalon 1, I1 de la tranche 3). Le client
+// veut relancer le démon NEUF après une mise à jour ; le moteur, lui, n'est
+// pas un successeur mais un JUMEAU du démon qui le lance, et leur protocole
+// privé n'a aucune négociation de version. Toute la démonstration est dans
+// apps/browser/spawn.hpp, au-dessus d'engine_exe_path().
 std::unique_ptr<App> make_browser() {
-  const std::string exe = daemon_exe_path();
+  const std::string exe = engine_exe_path();
   return std::make_unique<WebApp>([exe] { return spawn_engine(exe); });
 }
 

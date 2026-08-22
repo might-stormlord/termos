@@ -72,6 +72,24 @@ void WebApp::start_engine() {
   // qui ne serait alors jamais créditée, et le navigateur se figerait après
   // une trame. Même raison que served_ et last_progress_ juste au-dessus.
   acked_seq_ = 0;
+  // ET LES DEUX COMPTEURS DE SÉQUENCE DE GESTE (revue finale du jalon 1,
+  // I2 de la tranche 3). Ils ne l'étaient pas, et le moteur NEUF repart
+  // pourtant d'un TabState vierge dont `in_seq` vaut 0 : dès qu'un seul
+  // geste avait été envoyé au moteur précédent, on obtenait
+  //   in_seq_        = 1  (hérité du moteur mort)
+  //   echoed_in_seq_ = 0  (le premier Status du moteur neuf)
+  //   last_progress_ = maintenant
+  // c'est-à-dire `in_seq_ != echoed_in_seq_` VRAI EN PERMANENCE -- et dix
+  // secondes plus tard la bande « le moteur ne repond plus aux gestes »
+  // s'allumait sur un moteur qui avait chargé, mis en page et peint sa
+  // page sans une erreur, en proposant [ Arreter ], c'est-à-dire un bouton
+  // qui TUE UN MOTEUR SAIN. Reproduit bout en bout : appuyer sur
+  // [Recharger], sortir la souris de la fenêtre, relâcher dehors -- le
+  // relâchement ne retombe alors pas dans content_rect(), donc il
+  // n'incrémente pas in_seq_ et ne resynchronise plus les compteurs par
+  // accident.
+  in_seq_ = 0;
+  echoed_in_seq_ = 0;
   engine_ = launcher_();
   if (!engine_.ok()) {
     error_ = engine_.error.empty() ? "le moteur n'a pas demarre" : engine_.error;

@@ -36,9 +36,16 @@ INTERDIT = {
 
 # AUCUNE APPLICATION DE CE PROJET N'INCLUT daemon/ -- vérifié le 21 août 2026 :
 # apps/ inclut apps, vt, render, common, app, pty et input, et rien d'autre.
-# Le catalogue est la seule entorse délibérée à la règle de dépendance, et il
-# le dit lui-même ; c'est donc LUI qui résout daemon_exe_path() pour le
-# navigateur, pas l'application.
+#
+# ⚠️ CE COMMENTAIRE A DIT LE CONTRAIRE JUSQU'À LA REVUE FINALE DU JALON 1 :
+# il annonçait que `src/app/catalog.cpp` résolvait `daemon_exe_path()` pour
+# le navigateur, « la seule entorse délibérée à la règle de dépendance ».
+# Cette entorse N'EXISTE PLUS : le moteur se lance par l'INODE du démon
+# (`engine_exe_path()`, apps/browser/spawn.hpp), pas par le chemin installé,
+# et catalog.cpp n'inclut donc plus rien de `daemon/`. Le correctif de fond
+# -- un démon qui, après une mise à jour, lançait une AUTRE version comme
+# moteur, sur un protocole sans poignée de main de version -- a fait
+# disparaître l'exception au passage.
 INTERDIT.add(("apps/browser", "daemon"))
 
 # EXCEPTIONS NOMMÉES, avec leur raison. Une exception qu'on ne peut pas lire

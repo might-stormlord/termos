@@ -8,6 +8,11 @@
 
 #include <string>
 
+#include <sys/stat.h>
+
+#include <cstdlib>
+
+#include "daemon/daemonize.hpp"
 #include "daemon/journal.hpp"
 #include "harness.hpp"
 
@@ -27,6 +32,33 @@ struct WaitGuard {
     while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }
   }
+};
+
+// POSE UNE VARIABLE D'ENVIRONNEMENT ET LA RESTAURE, MÊME SI UN `REQUIRE`
+// TOMBE ENTRE-TEMPS. `tests/main.cpp` fait tourner TOUS les cas dans un
+// unique processus ouvrier : une fuite ici serait vue par tous les cas
+// suivants, et la casse apparaîtrait loin du coupable.
+struct EnvGuard {
+  std::string nom;
+  std::string avant;
+  bool existait = false;
+
+  EnvGuard(const char* n, const char* valeur) : nom(n) {
+    if (const char* v = ::getenv(n)) {
+      existait = true;
+      avant = v;
+    }
+    ::setenv(n, valeur, 1);
+  }
+  ~EnvGuard() {
+    if (existait) {
+      ::setenv(nom.c_str(), avant.c_str(), 1);
+    } else {
+      ::unsetenv(nom.c_str());
+    }
+  }
+  EnvGuard(const EnvGuard&) = delete;
+  EnvGuard& operator=(const EnvGuard&) = delete;
 };
 
 // Lit tout ce que l'enfant écrit sur le descripteur 3, jusqu'à l'EOF.
@@ -380,4 +412,37 @@ TEST(browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr) {
   const std::string vu = ce_que_lenfant_voit(
       "[ -e /proc/self/fd/4 ] && echo LEAK >&3 || echo OK >&3");
   CHECK_EQ(vu, std::string("OK\n"));
+}
+
+TEST(browser_spawn_engine_path_is_the_running_image_never_the_installed_one) {
+  // LE DÉFAUT (revue finale du jalon 1, I1 de la tranche 3) : le catalogue
+  // résolvait le moteur par `daemon_exe_path()`, c'est-à-dire par le CHEMIN
+  // installé. C'est la bonne règle pour le CLIENT (relancer le démon NEUF
+  // après une mise à jour) et l'inverse de la bonne règle pour le MOTEUR --
+  // qui n'est pas un successeur mais un jumeau, sur un protocole privé SANS
+  // aucune négociation de version. Un bureau ouvert depuis trois jours,
+  // `update:apply`, redémarrage reporté, puis une fenêtre Navigateur : le
+  // démon version A lançait la version B comme moteur.
+  //
+  // TERMOS_EXE EST CE QUE LE LANCEUR INSTALLÉ POSE (tools/install.sh) :
+  // pointé ailleurs, il ne doit RIEN changer pour le moteur.
+  const EnvGuard faux("TERMOS_EXE", "/bin/true");
+
+  struct stat moteur {};
+  struct stat moi {};
+  struct stat installe {};
+  REQUIRE_EQ(::stat(engine_exe_path().c_str(), &moteur), 0);
+  REQUIRE_EQ(::stat("/proc/self/exe", &moi), 0);
+  REQUIRE_EQ(::stat("/bin/true", &installe), 0);
+
+  // LE MÊME INODE QUE CE PROCESSUS-CI.
+  CHECK_EQ(moteur.st_ino, moi.st_ino);
+  CHECK_EQ(moteur.st_dev, moi.st_dev);
+  // ET SURTOUT PAS CELUI QUE LE CHEMIN INSTALLÉ DÉSIGNE.
+  CHECK(moteur.st_ino != installe.st_ino);
+
+  // LA CONTRE-PREUVE, POUR QUE LA DIVERGENCE SOIT UN CONTRAT ET PAS UN
+  // ACCIDENT : `daemon_exe_path()`, lui, SUIT bien TERMOS_EXE. Les deux
+  // règles sont opposées, et c'est ça qu'on épingle.
+  CHECK_EQ(daemon_exe_path(), std::string("/bin/true"));
 }
