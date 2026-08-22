@@ -38,17 +38,18 @@ void ErrorBand::layout(Rect row, std::string_view message,
     const int x = right - w + 1;
     if (w <= 0 || x < row.x) continue;
     buttons_[idx].rect = Rect{x, row.y, w, 1};
-    // ÉQUIVALENCE DE MUTATION DÉCLARÉE ICI (campagne de la tâche 5,
-    // M2_band_gap_becomes_zero) : remplacer ce `- 2` par `- 1` -- un seul
-    // blanc de séparation au lieu de deux -- survit à la suite filtrée.
-    // Aucun cas n'observe la LARGEUR de cet interstice, seulement que
-    // chaque cellule peinte d'un bouton reste cliquable (property testée
-    // par browser_band_every_drawn_button_is_clickable_at_the_place_it_
-    // was_drawn) et qu'aucun bouton ne dépasse du cadre (browser_band_
-    // never_draws_a_button_outside_its_row) : les deux tiennent quel que
-    // soit le nombre de colonnes laissées entre deux boutons, tant qu'il
-    // en reste au moins une pour ne jamais les faire se toucher. Largeur
-    // cosmétique, pas contrat.
+    // ⚠️ CE `- 2` EST UN CONTRAT, PLUS UNE ÉQUIVALENCE DÉCLARÉE (revue
+    // finale du jalon 1, M1 de la tranche 4). Il l'a été, sous le nom
+    // M2_band_gap_becomes_zero (campagne de la tâche 5), avec une
+    // justification FAUSSE : elle affirmait que les deux formes laissent
+    // « au moins une colonne pour ne jamais les faire se toucher ». Mesuré
+    // à la sonde : sous `- 1`, l'interstice tombe à ZÉRO et la bande peint
+    // « [ Attendre ][ Arreter ] » collés -- exactement ce que le nom de la
+    // mutation annonçait, et exactement ce que le commentaire disait
+    // impossible. La survie était réelle ; c'est l'argument qui ne l'était
+    // pas, parce qu'aucun cas n'observait la largeur de l'interstice.
+    // browser_band_always_leaves_a_column_between_two_buttons l'observe
+    // désormais, et cette mutation meurt.
     right = x - 2;   // une colonne d'espace avant le bouton suivant
   }
 }

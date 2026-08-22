@@ -44,6 +44,32 @@ TEST(browser_band_never_draws_a_button_outside_its_row) {
   }
 }
 
+TEST(browser_band_always_leaves_a_column_between_two_buttons) {
+  // LE TROU QU'UNE ÉQUIVALENCE DÉCLARÉE COUVRAIT (revue finale du jalon 1,
+  // M1 de la tranche 4). `M2_band_gap_becomes_zero` -- remplacer le `- 2`
+  // de layout() par `- 1` -- survivait bien à toute la suite, mais sa
+  // JUSTIFICATION était fausse : elle affirmait que les deux formes
+  // laissent « au moins une colonne pour ne jamais les faire se toucher ».
+  // Mesuré : sous le mutant, l'interstice tombe à ZÉRO et la bande peint
+  // « [ Attendre ][ Arreter ] » collés. Aucun cas ne l'observait ; celui-ci
+  // le fait, et l'équivalence disparaît avec.
+  ErrorBand b;
+  b.layout(Rect{0, 5, 40, 1}, "le moteur s'est arrete", two_labels());
+
+  const Rect gauche = b.button_rect_for_tests(0);
+  const Rect droite = b.button_rect_for_tests(1);
+  REQUIRE(gauche.w > 0);
+  REQUIRE(droite.w > 0);
+  const int interstice = droite.x - (gauche.x + gauche.w);
+  CHECK_EQ(interstice, 1);
+
+  // ET CE N'EST PAS QU'UNE GÉOMÉTRIE : la colonne entre les deux boutons
+  // n'appartient à AUCUN d'eux, donc un clic dessus ne déclenche rien.
+  Surface s(40, 10);
+  b.draw(s.root());
+  CHECK_EQ(b.hit(gauche.x + gauche.w, gauche.y), -1);
+}
+
 TEST(browser_band_hit_misses_everywhere_no_button_was_drawn) {
   ErrorBand b;
   b.layout(Rect{0, 5, 40, 1}, "message", two_labels());

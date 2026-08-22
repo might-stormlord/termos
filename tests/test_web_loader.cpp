@@ -209,12 +209,22 @@ TEST(web_loader_names_the_reason_a_data_url_has_no_comma) {
   const std::optional<Response> r = loader.poll(in);
   REQUIRE(r.has_value());
   CHECK(!r->ok);
-  CHECK(!r->error.empty());
+  // NOMMÉE, PAS SEULEMENT NON VIDE (revue finale du jalon 1, I1 de la
+  // tranche 4) : ce cas n'assérait que `!error.empty()`, et remplacer tout
+  // le message par « x » laissait la suite ENTIÈRE au vert -- alors que son
+  // nom promet que la raison est NOMMÉE, et que son voisin
+  // `..._a_scheme_is_not_supported` épingle bien, lui, son texte. Les trois
+  // messages `data:` étaient mutuellement indiscernables pour la suite.
+  CHECK(r->error.find("virgule") != std::string::npos);
+  CHECK(r->error.find("data:") != std::string::npos);
   CHECK(r->body.empty());
 }
 
 TEST(web_loader_names_the_reason_a_base64_data_url_is_invalid) {
   Loader loader;
+  // NOMMÉE, PAS SEULEMENT NON VIDE : même correctif que le cas précédent
+  // (revue finale, I2 de la tranche 4) -- remplacer le message par « x »
+  // laissait la suite entière au vert.
   // Un caractère hors alphabet base64.
   {
     (void)loader.start(Request{data_url("text/plain;base64,!!!!")});
@@ -222,7 +232,8 @@ TEST(web_loader_names_the_reason_a_base64_data_url_is_invalid) {
     const std::optional<Response> r = loader.poll(in);
     REQUIRE(r.has_value());
     CHECK(!r->ok);
-    CHECK(!r->error.empty());
+    CHECK(r->error.find("base64") != std::string::npos);
+    CHECK(r->error.find("invalide") != std::string::npos);
   }
   // Trop de bourrage « = » : au plus deux sont légitimes (un bloc de 4
   // caractères encode au moins un octet utile).
@@ -232,7 +243,8 @@ TEST(web_loader_names_the_reason_a_base64_data_url_is_invalid) {
     const std::optional<Response> r = loader.poll(in);
     REQUIRE(r.has_value());
     CHECK(!r->ok);
-    CHECK(!r->error.empty());
+    CHECK(r->error.find("base64") != std::string::npos);
+    CHECK(r->error.find("invalide") != std::string::npos);
   }
 }
 
@@ -265,7 +277,12 @@ TEST(web_loader_rejects_a_data_url_over_the_ceiling) {
     const std::optional<Response> r = loader.poll(in);
     REQUIRE(r.has_value());
     CHECK(!r->ok);
-    CHECK(!r->error.empty());
+    // LE TROISIÈME MESSAGE `data:`, épinglé lui aussi : la revue l'a noté
+    // à côté de I1/I2 sans le compter, et les trois n'ont aucune raison
+    // d'être discernables l'un de l'autre pour un lecteur mais pas pour la
+    // suite. La BORNE elle-même est nommée, pas seulement le refus.
+    CHECK(r->error.find("data:") != std::string::npos);
+    CHECK(r->error.find(std::to_string(Loader::kMaxDataUrlBytes)) != std::string::npos);
   }
 }
 

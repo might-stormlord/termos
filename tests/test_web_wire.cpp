@@ -5,6 +5,7 @@
 
 #include "harness.hpp"
 #include "common/proto.hpp"
+#include "common/overloaded.hpp"
 #include "common/wirebuf.hpp"
 
 using namespace sshos;
@@ -40,6 +41,67 @@ std::string enveloppe(uint8_t tag, std::string_view corps) {
   return out;
 }
 
+// TOUS LES CHAMPS D'UN MESSAGE, EN TEXTE. C'est le correctif du C1 de la
+// tranche 4 de la revue finale : le cas d'aller-retour ci-dessous n'assérait
+// que `got->index()` -- l'ÉTIQUETTE du variant -- et six champs pouvaient
+// disparaître du fil sans qu'un seul des 1 561 cas ne rougisse (`KeyIn::ch`,
+// `KeyIn::mods`, `MouseIn::button`, `MouseIn::x`, `MouseIn::y`,
+// `MouseIn::mods`). Les coordonnées de la souris, dans un navigateur
+// « souris d'abord », étaient transportées par du code qu'aucun test ne
+// protégeait.
+//
+// ⚠️ LA DÉCOMPOSITION STRUCTURÉE EST LE GARDE, PAS LE TEXTE. `const auto&
+// [a, b, c] = x` NE COMPILE PLUS le jour où un champ est ajouté ou retiré :
+// une comparaison champ à champ écrite à la main, elle, se tairait. Le
+// `std::visit` exhaustif ferme l'autre moitié -- une alternative ajoutée au
+// variant ne compile pas non plus.
+std::string describe(const ToEngine& m) {
+  return std::visit(
+      overloaded{
+          [](const Open& x) {
+            const auto& [tab] = x;
+            return "Open tab=" + std::to_string(tab);
+          },
+          [](const Close& x) {
+            const auto& [tab] = x;
+            return "Close tab=" + std::to_string(tab);
+          },
+          [](const Navigate& x) {
+            const auto& [tab, url] = x;
+            return "Navigate tab=" + std::to_string(tab) + " url=" + url;
+          },
+          [](const Viewport& x) {
+            const auto& [tab, cols, rows] = x;
+            return "Viewport tab=" + std::to_string(tab) +
+                   " cols=" + std::to_string(cols) + " rows=" + std::to_string(rows);
+          },
+          [](const KeyIn& x) {
+            const auto& [tab, in_seq, key, ch, mods] = x;
+            return "KeyIn tab=" + std::to_string(tab) +
+                   " in_seq=" + std::to_string(in_seq) + " key=" + std::to_string(key) +
+                   " ch=" + std::to_string(static_cast<uint32_t>(ch)) +
+                   " mods=" + std::to_string(mods);
+          },
+          [](const MouseIn& x) {
+            const auto& [tab, in_seq, action, button, mx, my, mods] = x;
+            return "MouseIn tab=" + std::to_string(tab) +
+                   " in_seq=" + std::to_string(in_seq) +
+                   " action=" + std::to_string(action) +
+                   " button=" + std::to_string(button) + " x=" + std::to_string(mx) +
+                   " y=" + std::to_string(my) + " mods=" + std::to_string(mods);
+          },
+          [](const Credit& x) {
+            const auto& [tab, seq] = x;
+            return "Credit tab=" + std::to_string(tab) + " seq=" + std::to_string(seq);
+          },
+          [](const Stop& x) {
+            const auto& [tab] = x;
+            return "Stop tab=" + std::to_string(tab);
+          },
+      },
+      m);
+}
+
 }  // namespace
 
 TEST(web_wire_roundtrips_every_message_to_the_engine) {
@@ -65,7 +127,12 @@ TEST(web_wire_roundtrips_every_message_to_the_engine) {
 
   size_t lus = 0;
   while (const auto got = d.next()) {
-    REQUIRE(got->index() == tous[lus].index());
+    REQUIRE(lus < tous.size());
+    // ⚠️ TOUS LES CHAMPS, PAS L'ÉTIQUETTE. `got->index() == tous[lus].index()`
+    // -- la seule assertion qu'il y avait ici -- laissait six champs
+    // disparaître du fil, la suite ENTIÈRE au vert (revue finale, C1 de la
+    // tranche 4). Voir describe() en tête de fichier.
+    CHECK_EQ(describe(*got), describe(tous[lus]));
     ++lus;
   }
   CHECK_EQ(lus, tous.size());
