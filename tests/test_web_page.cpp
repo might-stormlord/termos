@@ -253,12 +253,17 @@ TEST(web_page_layout_stops_when_interrupted) {
     CHECK_EQ(page.height(), uint32_t(50));
   }
 
-  // ARRÊT DÉJÀ ARMÉ avant le premier appel : layout() doit s'arrêter APRÈS
-  // la première rangée produite, jamais avant (interruptible dès la
-  // première ligne) ni après avoir tout traité (ce serait ignorer
-  // Interrupt). C'est le changement d'une ligne -- l'appel à stopped() --
-  // que ce cas met en évidence : la couture de la tâche 6 a désormais un
-  // appelant réel.
+  // ARRÊT DÉJÀ ARMÉ avant le premier appel : layout() doit s'arrêter tout de
+  // suite, jamais après avoir tout traité (ce serait ignorer Interrupt).
+  // Une rangée est tout de même produite -- la garantie « au moins une
+  // rangée par ligne logique » vaut aussi pour une ligne abandonnée -- mais
+  // elle est VIDE, et c'est voulu : depuis le ruling T7-R3 la granularité de
+  // l'interruption est celle du GLYPHE, donc un arrêt déjà armé n'en laisse
+  // replier aucun. (Ce commentaire disait « interruptible dès la première
+  // ligne » au sens de la GRANULARITÉ ; c'était la lecture d'un commentaire
+  // de plan corrompu, corrigé depuis.) C'est le changement d'une ligne --
+  // l'appel à stopped() -- que ce cas met en évidence : la couture de la
+  // tâche 6 a désormais un appelant réel.
   {
     PlainTextPage page(source);
     Interrupt in;
@@ -490,4 +495,127 @@ TEST(web_page_keeps_a_blank_line_as_its_own_row) {
   REQUIRE(pos.has_value());
   CHECK_EQ(pos->offset, size_t(3));
   CHECK_EQ(page.text_in_range(*pos, SourcePos{pos->offset + 1}), std::string("b"));
+}
+
+// --- Tour de correction 1 : ruling T7-R3 et l'invariant de col_offset ---
+
+TEST(web_page_layout_stops_inside_a_single_enormous_line) {
+  // RULING T7-R3. Le poll PAR LIGNE de layout() ne se déclenche jamais sur
+  // un document qui n'a AUCUN retour à la ligne -- un fichier minifié, une
+  // ligne de journal énorme : deux entrées parfaitement ordinaires pour une
+  // page de texte brut. La granularité de l'interruption est donc celle du
+  // GLYPHE, pas celle de la ligne de texte.
+  //
+  // Une seule ligne logique, aucun '\n', et aucune espace non plus : le PIRE
+  // cas, celui où le repli passe par la branche dégénérée et consommerait le
+  // mot entier d'un seul tenant sans jamais rendre la main.
+  const std::string source(20000, 'x');
+
+  // SOURCE TOUJOURS VRAIE, jamais request_stop() : poll() ne consulte la
+  // source qu'un passage sur kPollInterval (256), donc l'arrêt tombe après
+  // ~256 glyphes. C'est la vraie mécanique de la tâche 6 qui est exercée, et
+  // la mesure ne dépend d'AUCUNE horloge.
+  Interrupt in([] { return true; });
+  PlainTextPage page(source);
+  page.layout(10, in);
+
+  // L'arrêt a été VU : sans poll dans la boucle de repli, layout() ne
+  // consulte la source qu'une fois par ligne -- ici une seule fois pour tout
+  // le document, donc jamais assez pour atteindre kPollInterval.
+  CHECK(in.stopped());
+
+  // ET C'EST LE DÉCODAGE LUI-MÊME QUI DOIT CÉDER, pas seulement le repli :
+  // sur un document d'une seule ligne, le décodage parcourt le fichier
+  // ENTIER avant que le repli ne commence. L'arrêt étant déjà armé, la
+  // première consultation tombe au 256e glyphe, donc RIEN n'est mis en page
+  // -- une seule rangée, vide, et pas les ~26 que produirait un décodage
+  // mené à son terme avant que le repli ne s'arrête à son tour.
+  CHECK_EQ(page.height(), uint32_t(1));
+  Grid abandonnee = paint_grid(page, 0, 1);
+  CHECK_EQ(trim_trailing_spaces(row_text(abandonnee, 0)), std::string());
+
+  // ET LA PREUVE QUE CE N'EST PAS UN LAYOUT VIDE PAR ACCIDENT : la même
+  // source, sans arrêt, produit bien ses 2000 rangées. Sans ce témoin, un
+  // repli cassé rendrait le cas vert pour la mauvaise raison.
+  PlainTextPage complete(source);
+  Interrupt libre;
+  complete.layout(10, libre);
+  CHECK_EQ(complete.height(), uint32_t(2000));
+}
+
+TEST(web_page_a_glyph_too_wide_for_the_viewport_maps_to_no_column) {
+  // L'INVARIANT DE `Row::col_offset` : sa taille est la largeur RENDUE de la
+  // rangée, donc <= cols_. La branche dégénérée ne flush() pas avant le
+  // PREMIER glyphe d'une rangée (il n'y a rien à flusher), si bien qu'un
+  // idéogramme seul dans un viewport d'UNE colonne y inscrivait DEUX
+  // colonnes -- et la conséquence se voyait : paint() ne peut pas le
+  // dessiner, mais source_at() le désignait quand même. Une cellule
+  // sélectionnable et invisible, sur la correspondance même que ces deux
+  // méthodes existent pour garantir.
+  PlainTextPage page("\xe4\xb8\xad");  // "中", largeur 2
+  Interrupt in;
+  page.layout(1, in);
+  CHECK_EQ(page.height(), uint32_t(1));
+
+  // paint() renonce (`x + w > cols_`) : la rangée est un blanc.
+  Grid g = paint_grid(page, 0, 1);
+  CHECK_EQ(row_text(g, 0), std::string(" "));
+
+  // DONC source_at() ne doit désigner AUCUNE colonne : col_offset enregistre
+  // exactement les colonnes que paint() remplira, ni plus ni moins.
+  CHECK(!page.source_at(0, 0, 0).has_value());
+  // Et surtout pas la colonne 1, qui n'existe pas dans un viewport d'une
+  // seule colonne.
+  CHECK(!page.source_at(1, 0, 0).has_value());
+}
+
+TEST(web_page_layout_stops_inside_a_single_line_of_many_short_words) {
+  // MÊME RULING T7-R3, AUTRE FORME. Une seule ligne logique, mais faite de
+  // milliers de mots COURTS : le repli n'y prend JAMAIS la branche dégénérée,
+  // puisque chaque mot tient dans la largeur. Le poll de la coupe
+  // caractère-par-caractère ne s'exécute donc pas une seule fois, et celui du
+  // décodage a déjà rendu la main sans rien trouver. C'est le poll de la
+  // boucle de repli elle-même qui est le seul recours, et lui seul.
+  std::string source;
+  for (int i = 0; i < 4000; ++i) source += "ab ";
+  source.pop_back();  // aucun '\n', et pas d'espace finale
+
+  // L'ARRÊT NE DOIT PAS TOMBER PENDANT LE DÉCODAGE, sinon le cas ne
+  // prouverait rien du repli : la source n'est vraie qu'à partir de la
+  // (consultations du décodage + 2)-ième consultation. Le décodage entier
+  // passe donc sans s'arrêter, par construction et sans dépendre d'aucune
+  // horloge.
+  const size_t au_decodage = source.size() / Interrupt::kPollInterval;
+  size_t vues = 0;
+  Interrupt in([&] { return ++vues >= au_decodage + 2; });
+
+  PlainTextPage page(source);
+  page.layout(10, in);
+  CHECK(in.stopped());
+
+  // Le témoin : la même source, sans arrêt, va jusqu'au bout.
+  PlainTextPage complete(source);
+  Interrupt libre;
+  complete.layout(10, libre);
+  REQUIRE(complete.height() > uint32_t(1000));
+  CHECK(page.height() < complete.height() / 2);
+}
+
+TEST(web_page_layout_stops_inside_a_single_gigantic_word) {
+  // MÊME RULING, LA FORME LA PLUS HOSTILE : une seule ligne, un seul MOT,
+  // aucune espace -- un fichier minifié. La boucle de repli ne tourne alors
+  // qu'UNE SEULE fois : elle délègue le mot entier à la coupe
+  // caractère-par-caractère et n'y revient plus. Son propre poll ne peut donc
+  // rien attraper, et le poll DANS la coupe est le seul recours.
+  const std::string source(20000, 'x');
+  const size_t au_decodage = source.size() / Interrupt::kPollInterval;
+  size_t vues = 0;
+  Interrupt in([&] { return ++vues >= au_decodage + 2; });
+
+  PlainTextPage page(source);
+  page.layout(10, in);
+  CHECK(in.stopped());
+  // 2000 rangées si rien ne l'interrompt ; l'arrêt tombe quelques centaines
+  // de glyphes après le début de la coupe.
+  CHECK(page.height() < uint32_t(400));
 }

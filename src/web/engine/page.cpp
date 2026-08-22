@@ -73,7 +73,7 @@ void push_cell(WireRow& row, char32_t ch, Color fg, Color bg, uint16_t attrs) {
 PlainTextPage::PlainTextPage(std::string source) : source_(std::move(source)) {}
 
 void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_t cols,
-                               std::vector<Row>& out) const {
+                               std::vector<Row>& out, Interrupt& in) const {
   // Décode la ligne logique en glyphes UTF-8, substituant tout caractère de
   // contrôle (ESC compris) par le caractère de remplacement AVANT le repli :
   // aucun octet capable de déplacer le curseur du terminal ne doit survivre
@@ -93,6 +93,13 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
     if (is_control(cp)) cp = kReplacement;
     glyphs.push_back(Glyph{cp, char_width(cp), offset});
     p += used;
+
+    // LE DÉCODAGE EST DÉJÀ UNE BOUCLE LONGUE (ruling T7-R3) : sur un
+    // document d'une seule ligne, il parcourt le fichier ENTIER avant que le
+    // repli n'ait commencé. Céder la main ici borne aussi tout ce qui suit :
+    // le repli ne travaille jamais que sur les glyphes déjà décodés.
+    in.poll();
+    if (in.stopped()) break;
   }
 
   const size_t rows_before = out.size();
@@ -108,15 +115,35 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
   };
   auto push_glyph = [&](const Glyph& g) {
     current.text += encode_utf8(g.ch);
+    // LES COLONNES NE SONT ENREGISTRÉES QUE SI LE GLYPHE TIENT ENTIÈREMENT,
+    // exactement la condition que paint() applique de son côté (`x + w >
+    // cols_` -> il renonce à le dessiner). Un seul chemin arrive ici sans
+    // que le glyphe tienne : la branche dégénérée ne flush() pas avant le
+    // PREMIER glyphe d'une rangée, faute d'avoir quoi que ce soit à
+    // flusher -- et cela n'est atteignable qu'à `cols == 1` face à un glyphe
+    // pleine chasse. Sans ce garde, col_offset y prenait DEUX colonnes pour
+    // une rangée d'UNE : source_at() désignait alors une cellule que paint()
+    // laisse blanche -- sélectionnable et invisible -- et l'invariant annoncé
+    // sur Row était faux là où il compte le plus.
+    //
     // Largeur 0 (marque combinante) : n'occupe AUCUNE colonne, donc n'entre
     // dans col_offset à aucun titre -- render/cell.hpp documente que ce
     // modèle de cellule ne représente de toute façon pas les graphèmes
     // composés d'un point de code combinant.
-    for (int c = 0; c < g.width; ++c) current.col_offset.push_back(g.offset);
+    if (width + g.width <= cols) {
+      for (int c = 0; c < g.width; ++c) current.col_offset.push_back(g.offset);
+    }
     width = static_cast<uint16_t>(width + g.width);
   };
 
   while (i < n) {
+    // LA COUTURE, AU GRAIN DU GLYPHE (ruling T7-R3). Le poll par LIGNE de
+    // layout() ne se déclenche jamais sur un document sans aucun retour à la
+    // ligne ; celui-ci se déclenche quoi qu'il arrive. Les deux granularités
+    // sont complémentaires, jamais alternatives.
+    in.poll();
+    if (in.stopped()) break;
+
     if (glyphs[i].ch == U' ') {
       if (width == 0) { ++i; continue; }              // espace de tête supprimé
       if (width + 1 > cols) { flush(); continue; }     // l'espace de coupure disparaît ici
@@ -156,9 +183,18 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
       // rangées produites pour un document d'un seul caractère. Une rangée
       // déjà vide n'a rien à gagner à être « flushée ».
       for (size_t k = i; k < j; ++k) {
+        // LA SEULE BOUCLE INTERNE QUI PEUT DURER, puisque le mot fait à lui
+        // seul tout le document. Les deux autres sont bornées : celle du
+        // mot qui TIENT est bornée par `cols`, et le balayage d'étendue
+        // ci-dessus n'est qu'une passe d'additions sur des glyphes déjà
+        // décodés -- donc déjà bornée par le poll du décodage.
+        in.poll();
+        if (in.stopped()) break;
         if (width > 0 && width + glyphs[k].width > cols) flush();
         push_glyph(glyphs[k]);
       }
+      // Sortie prématurée comprise : le `while` extérieur reteste stopped()
+      // au tour suivant et abandonne la ligne.
       i = j;
     }
   }
@@ -193,11 +229,14 @@ void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
     size_t content_end = line_end;
     if (content_end > i && source_[content_end - 1] == '\r') --content_end;
 
-    wrap_line(std::string_view(source_).substr(i, content_end - i), i, safe_cols, rows_);
+    wrap_line(std::string_view(source_).substr(i, content_end - i), i, safe_cols, rows_, in);
 
     // LA COUTURE DE LA TÂCHE 6, APPELÉE POUR DE VRAI : layout() est le
-    // premier appelant de production d'Interrupt::stopped() -- interruptible
-    // dès la première ligne, jamais seulement après un gros document entier.
+    // premier appelant de production d'Interrupt::stopped(). CE poll-CI est
+    // celui des LIGNES -- il borne un document fait de très nombreuses
+    // lignes courtes. Celui de wrap_line() est celui des GLYPHES et borne le
+    // cas inverse, une ligne unique très longue. Il faut LES DEUX : ni l'un
+    // ni l'autre ne couvre la forme que l'autre attrape.
     in.poll();
     if (in.stopped()) return;
 

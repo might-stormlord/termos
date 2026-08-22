@@ -20,8 +20,15 @@ class Page {
  public:
   virtual ~Page() = default;
 
-  // Recalcule la mise en page pour cette largeur. Interruptible dès la
-  // première ligne -- voir Interrupt.
+  // Recalcule la mise en page pour cette largeur.
+  //
+  // INTERRUPTIBLE DÈS SA PREMIÈRE LIGNE DE CODE, et la granularité est
+  // celle du GLYPHE, pas celle de la ligne de texte : un document d'une
+  // seule ligne très longue -- un fichier minifié, une ligne de journal
+  // énorme -- est un cas parfaitement ordinaire, et il ne doit pas rendre
+  // la mise en page ininterruptible. Interrupt::poll() est conçu pour être
+  // gratuit dans un corps chaud (une consultation sur kPollInterval), donc
+  // la boucle de repli l'appelle elle aussi. Voir Interrupt.
   //
   // ORPHELINE DÉCLARÉE, ET TEMPORAIRE (tâche 7) : aucun appelant de
   // production aujourd'hui, exactement comme paint() et height()
@@ -122,17 +129,24 @@ class PlainTextPage : public Page {
  private:
   // Une rangée déjà repliée, prête à peindre.
   struct Row {
-    std::string text;                // UTF-8 assaini : aucun octet de
-                                      // contrôle ne le traverse (§ ci-dessous).
-    std::vector<size_t> col_offset;  // colonne -> offset SOURCE ; taille =
-                                      // largeur rendue de la rangée (<= cols_).
+    // UTF-8 assaini : aucun octet de contrôle ne le traverse (§ ci-dessous).
+    std::string text;
+
+    // colonne -> offset SOURCE. INVARIANT, et il est vrai PAR CONSTRUCTION :
+    // `col_offset.size() <= cols_`, et c'est EXACTEMENT l'ensemble des
+    // colonnes que paint() remplira avec le contenu de cette rangée -- ni
+    // plus (une cellule qu'on pourrait sélectionner sans la voir), ni moins.
+    // Un glyphe n'y inscrit ses colonnes que s'il tient entièrement dans la
+    // rangée, la même condition que paint() applique : c'est ce qui fait de
+    // source_at() l'exacte réciproque de paint().
+    std::vector<size_t> col_offset;
   };
 
   // Réplie UNE ligne logique (déjà coupée sur \n / \r\n par layout()) en
   // une ou plusieurs Row, ajoutées à `out`. `line_offset` est l'offset
   // SOURCE du premier octet de `line`.
   void wrap_line(std::string_view line, size_t line_offset, uint16_t cols,
-                 std::vector<Row>& out) const;
+                 std::vector<Row>& out, Interrupt& in) const;
 
   std::string source_;
   uint16_t cols_ = 0;
