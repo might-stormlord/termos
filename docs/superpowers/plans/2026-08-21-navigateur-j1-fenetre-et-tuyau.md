@@ -2696,7 +2696,7 @@ TEST(browser_opens_a_tab_and_announces_its_viewport_on_attach) {
 
   // LE VIEWPORT ANNONCE EST CELUI DE LA ZONE DE CONTENU, PAS DE LA FENETRE.
   // Le chrome appartient a l'App (§6.5) : une page qui croirait disposer des
-  // 36 rangees peindrait sous la full_row d'etat, et le decalage ne se
+  // 36 rangees peindrait sous la ligne d'etat, et le decalage ne se
   // rattraperait jamais.
   for (const auto& msg : vus) {
     if (const auto* v = std::get_if<web::Viewport>(&msg)) {
@@ -2879,7 +2879,7 @@ namespace sshos::web {
 // rien de ce qui s'y trouve n'est atteignable par la suite de tests. DEUX
 // defauts de redemarrage se sont deja caches exactement la (le budget
 // d'attente d'une seconde, puis le compteur de redemarrages). Tout ce qui
-// decide quelque chose doit vivre ailleurs. main.cpp n'a donc qu'une full_row :
+// decide quelque chose doit vivre ailleurs. main.cpp n'a donc qu'une ligne :
 // l'appel.
 //
 // `sock_fd` est le descripteur 3, pose par spawn_engine(). Rend le code de
@@ -2894,7 +2894,7 @@ int run_renderer(int sock_fd);
 
 // L'ETAT D'UN ONGLET, version bouchon. Il n'y a encore ni document, ni
 // chargeur, ni mise en page : ce que le J1 doit prouver, c'est que le
-// viewport, l'URL et les frappes traversent le tuyau dans les two_labels sens.
+// viewport, l'URL et les frappes traversent le tuyau dans les deux sens.
 struct TabState {
   uint16_t cols = 0;
   uint16_t rows = 0;
@@ -3079,10 +3079,10 @@ std::string RendererCore::feed(std::string_view bytes) {
                    [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
                    // Le credit arrive a la tache 4. Le recevoir sans rien en
                    // faire est correct AUJOURD'HUI -- le bouchon ne compose
-                   // que sur evenement -- et ce sera le changement d'une full_row
+                   // que sur evenement -- et ce sera le changement d'une ligne
                    // demain. C'est le motif du §14.1 : on ecrit l'aiguillage
                    // d'abord, l'implementation ensuite, et ce changement d'une
-                   // full_row EST la preuve de l'appelant.
+                   // ligne EST la preuve de l'appelant.
                    [&](const Credit&) {},
                    [&](const Stop&) {},
                },
@@ -3103,7 +3103,7 @@ std::string RendererCore::feed(std::string_view bytes) {
 
 // LA BOUCLE, ET ELLE NE DECIDE DE RIEN. C'est le seul code de ce fichier
 // qu'aucun test unitaire ne peut atteindre : il ne doit donc contenir aucune
-// regle, aucun seuil, aucun count_of. Tout cela vit dans RendererCore.
+// regle, aucun seuil, aucun compte. Tout cela vit dans RendererCore.
 int run_renderer(int sock_fd) {
   RendererCore core;
   char buf[64 * 1024];
@@ -3144,7 +3144,7 @@ namespace sshos {
 // grille de cellules, et elle possede le chrome.
 //
 // LE CHROME LUI APPARTIENT, ET C'EST LA DECISION QUI COMPTE (§6.5) : barre
-// d'URL, full_row d'etat, bande d'erreur doivent rester vivantes et CLIQUABLES
+// d'URL, ligne d'etat, bande d'erreur doivent rester vivantes et CLIQUABLES
 // quand le moteur est mort ou bloque. Un bouton « Recharger » dessine par le
 // processus qu'il doit relancer ne sert a rien. Le fil ne transporte que la
 // zone de contenu, et une page ne peut donc STRUCTURELLEMENT pas peindre
@@ -3326,7 +3326,7 @@ void WebApp::rearm(bool want_write) {
 }
 
 Rect WebApp::content_rect(Size s) const {
-  // Rangee 0 : la barre d'URL. Derniere rangee : la full_row d'etat. Une rangee
+  // Rangee 0 : la barre d'URL. Derniere rangee : la ligne d'etat. Une rangee
   // de plus pour la bande quand le moteur est mort (tache 5).
   const int haut = 1;
   const int bas = error_.empty() ? 1 : 2;
@@ -3448,7 +3448,7 @@ void WebApp::drop_source() {
 
 int WebApp::refresh_ms() const {
   // -1 AU REPOS, et c'est un critere de fin du jalon. Le seul reveil que ce
-  // navigateur request_bytes est celui qui lui sert a rendre son credit (tache 4).
+  // navigateur demande est celui qui lui sert a rendre son credit (tache 4).
   return -1;
 }
 
@@ -3534,7 +3534,7 @@ const Grid* first_grid(const std::vector<FromEngine>& v) {
   return nullptr;
 }
 
-// Le row_text d'une rangee de la grille, plages developpees.
+// Le texte d'une rangee de la grille, plages developpees.
 std::string row_text(const Grid& g, uint16_t y) {
   std::string out;
   for (const WireRow& row : g.rows_data) {
@@ -3628,7 +3628,7 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
 TEST(web_renderer_emits_full_rows_so_the_app_never_guesses) {
   // UNE GRILLE COMPLETE, pas une rangee courte. Le §6.3 transporte une grille
   // pleine precisement pour qu'aucun etat ne soit a garder synchronise des
-  // two_labels cotes d'une frontiere faillible.
+  // deux cotes d'une frontiere faillible.
   RendererCore core;
   const std::string sortie = core.feed(request_bytes({
       ToEngine{Open{0}}, ToEngine{Viewport{0, 37, 12}}, ToEngine{Navigate{0, "x"}},
@@ -3887,8 +3887,8 @@ TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
   const std::string c = core.feed(request_bytes({ToEngine{Credit{0, seq1}}}));
   const Grid* g2 = first_grid(decode_back(c));
   REQUIRE(g2 != nullptr);
-  // SUPERSEDEE, JAMAIS PERDUE : c'est « two_labels » qui arrive, pas « un » a
-  // nouveau, et surtout pas les two_labels a la suite.
+  // SUPERSEDEE, JAMAIS PERDUE : c'est « deux » qui arrive, pas « un » a
+  // nouveau, et surtout pas les deux a la suite.
   CHECK(row_text(*g2, 1).find("two_labels") != std::string::npos);
 }
 
@@ -4150,7 +4150,7 @@ void WebApp::render(View v) {
 
 int WebApp::refresh_ms() const {
   // -1 AU REPOS, et c'est un critere de fin du jalon (§14.5, critere 6). Le
-  // seul reveil que ce navigateur request_bytes est celui qui lui sert a rendre le
+  // seul reveil que ce navigateur demande est celui qui lui sert a rendre le
   // credit de la trame qu'il vient de peindre.
   return ack_due_ != 0 ? kCreditWakeMs : -1;
 }
@@ -4165,7 +4165,7 @@ void WebApp::on_refresh() {
   // trait le defaut de boucle active mesure a 201 jiffies / 2 s au jalon 1.
   //
   // Un credit perdu ne coute qu'une trame ; une boucle active coute le
-  // bureau. L'ordre des two_labels lignes est donc la decision, pas un detail.
+  // bureau. L'ordre des deux lignes est donc la decision, pas un detail.
   const uint32_t seq = ack_due_;
   ack_due_ = 0;
   send(web::ToEngine{web::Credit{kTab, seq}});
@@ -4409,7 +4409,7 @@ namespace sshos {
 // ses boutons.
 //
 // ELLE VIT DANS L'App, PAS DANS LE MOTEUR (§6.5), et c'est la decision qui
-// count_of : un bouton « Recharger » dessine par le processus qu'il doit
+// compte : un bouton « Recharger » dessine par le processus qu'il doit
 // relancer ne sert a rien.
 //
 // LA DISCIPLINE, ET ELLE N'EST PAS NEGOCIABLE : layout() calcule UNE FOIS,
@@ -4464,12 +4464,12 @@ Donc dans `src/web/renderer/renderer.cpp`, au tout début de `run_renderer()` :
 // LE MOTEUR OUVRE SON PROPRE JOURNAL, sur <donnees>/web-journal.log.
 //
 // CE QU'IL NE PEUT PAS DIRE EST CE QUI LE REND UTILE : un SIGKILL n'ecrit
-// rien, par construction. Une vie qui commence par une full_row « demarrage » et
+// rien, par construction. Une vie qui commence par une ligne « demarrage » et
 // ne se termine par AUCUNE est donc la signature d'une mort brutale --
 // typiquement le tueur de memoire, ce qui est exactement ce qu'on veut savoir
 // apres avoir mis ce processus a oom_score_adj = +500.
 //
-// arm_crash_note() ecrit une derniere full_row sur SIGSEGV/BUS/FPE/ABRT puis
+// arm_crash_note() ecrit une derniere ligne sur SIGSEGV/BUS/FPE/ABRT puis
 // relance le signal. ⚠️ Il NE TOUCHE PAS a un signal deja pris en charge :
 // sous ASan/UBSan, le gestionnaire de la bibliotheque produit un rapport bien
 // plus riche, et l'ecraser serait une perte seche.
@@ -4581,14 +4581,14 @@ Test: `tests/test_web_interrupt.cpp`
 namespace sshos::web {
 
 // LA COUTURE D'INTERRUPTION. Passee PAR REFERENCE dans toute boucle longue
-// des la premiere full_row : Loader::poll, l'analyse, la mise en page,
+// des la premiere ligne : Loader::poll, l'analyse, la mise en page,
 // l'interprete.
 //
 // Le moteur a LE DROIT de bloquer -- c'est la decision 3.3, et c'est ce qui
 // lui permet de faire du DNS, que le demon ne pourrait pas faire du tout.
 // Mais « Stop », naviguer ailleurs, redimensionner et fermer doivent aboutir.
 //
-// LA SOURCE EST INJECTEE, et rend vrai quand un arret a ete request_bytes. En
+// LA SOURCE EST INJECTEE, et rend vrai quand un arret a ete demande. En
 // production elle draine le socketpair ; dans un test c'est une lambda. Elle
 // n'est consultee qu'un passage sur kPollInterval, ce qui rend stopped()
 // gratuit dans le corps chaud d'une boucle.
@@ -4605,7 +4605,7 @@ class Interrupt {
   void poll();
 
   // ARME L'ARRET. La Source et cette methode ne font PAS le meme travail, et
-  // il faut les two_labels : la Source est la POMPE -- elle lit le socketpair sans
+  // il faut les deux : la Source est la POMPE -- elle lit le socketpair sans
   // bloquer pendant qu'un travail long tourne, ce qui est la seule facon
   // qu'un Stop parvienne au moteur occupe -- et request_stop() est le
   // DRAPEAU que leve le decodage de ce Stop. Une pompe sans drapeau ne peut
@@ -4615,7 +4615,7 @@ class Interrupt {
 
   [[nodiscard]] bool stopped() const { return stopped_; }
 
-  // Pour le moteur, entre two_labels navigations.
+  // Pour le moteur, entre deux navigations.
   void reset();
 
   // Un passage sur combien consulte reellement la source. 256 : assez rare
@@ -4693,7 +4693,7 @@ Test: `tests/test_web_page.cpp`
 ```cpp
 namespace sshos::web {
 
-// Une position dans le row_text SOURCE, jamais dans la grille.
+// Une position dans le texte SOURCE, jamais dans la grille.
 struct SourcePos { size_t offset = 0; };
 
 // Le contrat que toute page rendra : celle-ci, puis le document HTML au J4.
@@ -4701,8 +4701,15 @@ class Page {
  public:
   virtual ~Page() = default;
 
-  // Recalcule la mise en page pour cette largeur. Interruptible des la
-  // premiere full_row -- voir Interrupt.
+  // Recalcule la mise en page pour cette largeur.
+  //
+  // INTERRUPTIBLE DES SA PREMIERE LIGNE DE CODE, et la granularite est
+  // celle du GLYPHE, pas celle de la ligne de texte : un document d'une
+  // seule ligne tres longue -- un fichier minifie, une ligne de journal
+  // enorme -- est un cas parfaitement ordinaire, et il ne doit pas rendre
+  // la mise en page ininterruptible. Interrupt::poll() est concu pour etre
+  // gratuit dans un corps chaud (une consultation sur kPollInterval), donc
+  // la boucle de repli l'appelle elle aussi. Voir Interrupt.
   virtual void layout(uint16_t cols, Interrupt& in) = 0;
 
   // Peint la fenetre [scroll, scroll + rows) dans la grille. NE RELAYOUTE
@@ -5002,7 +5009,7 @@ class UrlBar {
   [[nodiscard]] Hit hit(int x, int y) const;
 
   // La saisie EN PLACE, sur le modele de la case [*] de la barre d'onglets du
-  // terminal : un clic sur le row_text ouvre l'edition, elle prend toute la
+  // terminal : un clic sur le texte ouvre l'edition, elle prend toute la
   // largeur disponible, Entree valide, Echap annule.
   void begin_edit(std::string current);
   [[nodiscard]] bool editing() const;
