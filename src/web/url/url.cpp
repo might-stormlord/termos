@@ -569,6 +569,18 @@ using Ipv6Address = std::array<uint16_t, 8>;
     }
   }
 
+  // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) : retirer cette
+  // garde ne change le comportement observable d'AUCUN cas. Elle transcrit
+  // « if result is the empty string, return failure » du Standard (§3.3),
+  // mais dans CETTE implementation -- sans la table UTS46 qui peut IGNORER
+  // un point de code (le realiser vide) -- `result` ne peut jamais devenir
+  // vide a partir d'une entree non vide : la branche ASCII recopie chaque
+  // octet un pour un, et la branche non-ASCII prefixe toujours "xn--" (au
+  // moins 4 caracteres) des qu'un label contient un point de code non-ASCII.
+  // Gardee malgre tout : elle documente l'invariant du Standard, et
+  // deviendrait, le jour ou l'ignorance de points de code serait implementee
+  // (voir l'en-tete de ce fichier), exactement le point ou elle redeviendrait
+  // observable.
   if (result.empty()) return std::nullopt;
   for (unsigned char b : result) {
     if (is_forbidden_domain_code_point(b)) return std::nullopt;
@@ -611,6 +623,15 @@ using Ipv6Address = std::array<uint16_t, 8>;
     }
     return percent_encode(raw, in_c0_set);
   }
+  // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) : les TROIS
+  // sites d'appel de parse_host(_, is_special=true) -- l'etat "host" (deux
+  // fois) et l'etat "file host" -- excluent DEJA le tampon vide avant
+  // d'appeler cette fonction (soit inconditionnellement, soit par un
+  // « else » separe). Cette garde retranscrit fidelement l'assertion du
+  // Standard (§3.5, « Assert: input is not the empty string »), mais rien
+  // dans ce fichier ne peut jamais l'atteindre avec `raw` vide -- elle est
+  // donc une seconde ligne de defense pour un appelant FUTUR de cette
+  // fonction anonyme, pas un chemin observable aujourd'hui.
   if (raw.empty()) return std::nullopt;
 
   const std::string decoded = percent_decode(raw);
@@ -1043,6 +1064,16 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
         } else if (c == -1 || c == '/' || c == '?' || c == '#' ||
                    (is_special() && c == '\\')) {
           --pos;
+          // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) :
+          // retirer cette ligne ne change rien d'observable -- quand url
+          // est special et buffer est vide, parse_host(_, is_special=true)
+          // refuse LUI-MEME l'entree vide (sa propre garde, un peu plus
+          // haut dans ce fichier, elle aussi declaree equivalente et pour
+          // la raison symetrique : chacune des deux gardes rend l'autre
+          // inobservable ICI). Gardee comme defense en profondeur : c'est
+          // le Standard lui-meme (§3.5, « host-missing validation error »)
+          // qui place ce controle a CET endroit precis, avant meme
+          // l'analyse d'hote.
           if (is_special() && buffer.empty()) return std::nullopt;
           auto host = parse_host(buffer, is_special());
           if (!host) return std::nullopt;
@@ -1076,6 +1107,14 @@ std::optional<Url> parse_url(std::string_view input, const Url* base) {
               port_value = port_value * 10 + (ch - '0');
               if (port_value > 65535) port_value = 999999;
             }
+            // MUTATION EQUIVALENTE, DECLAREE (campagne de la tache 8) :
+            // relacher ce seuil a 65536 ne change rien -- la boucle
+            // ci-dessus SATURE port_value a 999999 des le premier
+            // franchissement de 65535, donc en sortie de boucle il ne peut
+            // valoir QUE l'une de deux choses : une valeur <= 65535 (les
+            // deux seuils la laissent passer identiquement), ou 999999
+            // (qui reste > 65536 aussi bien que > 65535). La valeur 65536
+            // elle-meme n'existe jamais a ce point du programme.
             if (port_value > 65535) return std::nullopt;
             const int def = default_port_for(u.scheme);
             if (def >= 0 && port_value == def) {

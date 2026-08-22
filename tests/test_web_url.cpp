@@ -339,3 +339,42 @@ TEST(web_url_file_urls_keep_their_empty_host) {
   CHECK_EQ(local->host, std::string(""));
   CHECK_EQ(local->serialize(), std::string("file:///etc/os-release"));
 }
+
+// TROUVES PAR LA CAMPAGNE DE MUTATION DE LA TACHE 8 (rapport, section
+// mutation) : les 891 vecteurs WHATWG ne couvrent, pour chaque forme, que
+// LA valeur qui borde exactement la limite -- jamais la valeur adjacente
+// du mauvais cote. Six mutations ont survecu a la suite d'alors ; ces deux
+// cas les tuent toutes :
+//   - IPv4 a exactement 5 parties, la derniere valant 0 (le controle de
+//     magnitude du dernier groupe ne suffit PAS a lui seul a rejeter un
+//     5e groupe -- seul le compte de parties le fait) ;
+//   - un groupe non terminal exactement egal a 256 (le garde-fou de
+//     depassement 32 bits final ne le rattrape pas a cette position) ;
+//   - le dernier groupe d'une IPv4 a 4 parties valant exactement 256 (la
+//     limite superieure de ce groupe est un « >= », jamais un simple « > ») ;
+//   - une IPv6 dont les groupes explicites, APRES une compression « :: »,
+//     atteignent deja 8 (donc au moins 9 groupes effectifs en comptant le
+//     ou les groupes que « :: » sous-entend) : sans compression, un second
+//     garde-fou -- pieceIndex != 8 en fin d'analyse -- rattrape l'exces ;
+//     AVEC compression, ce second garde-fou n'est jamais consulte (il vit
+//     dans la branche « compress est nul », §3.5), donc seul le premier
+//     controle, AVANT meme de lire le 8e groupe explicite, protege ce cas ;
+//   - un octet IPv4-dans-IPv6 valant exactement 256.
+TEST(web_url_rejects_ipv4_and_ipv6_out_of_range_pieces) {
+  CHECK(!parse_url("http://1.2.3.4.0/", nullptr).has_value());
+  CHECK(!parse_url("http://1.256.1.1/", nullptr).has_value());
+  CHECK(!parse_url("http://1.2.3.256/", nullptr).has_value());
+  CHECK(!parse_url("http://[1::2:3:4:5:6:7:8]/", nullptr).has_value());
+  CHECK(!parse_url("http://[::1.2.3.256]/", nullptr).has_value());
+}
+
+// TROUVE PAR LA MEME CAMPAGNE : aucun des 891 vecteurs dont l'hote se
+// Punycode-encode n'emprunte le chiffre base-36 25 ('z') -- ils s'arretent
+// tous avant. « ß » (U+00DF) y force : son encodage RFC 3492 est "zca".
+// Une frontiere d'un cran sur ce chiffre (25 confondu avec 26) survivait
+// donc en silence.
+TEST(web_url_punycode_reaches_the_last_base36_digit) {
+  const auto r = parse_url("http://\xc3\x9f.example/", nullptr);  // ß.example, en UTF-8
+  REQUIRE(r.has_value());
+  CHECK_EQ(r->host, std::string("xn--zca.example"));
+}
