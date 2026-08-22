@@ -51,9 +51,17 @@ std::string request_bytes(std::initializer_list<ToEngine> msgs) {
 TEST(web_renderer_says_nothing_until_it_has_a_viewport) {
   // UNE GRILLE DE ZÉRO PAR ZÉRO N'EST PAS UNE GRILLE. Émettre avant de savoir
   // la taille ferait peindre à l'App une page qui n'a jamais existé.
+  //
+  // RÉTRÉCI DE « AUCUNE SORTIE » À « AUCUNE Grid » (ruling T4-R4) : ce n'est
+  // PAS un affaiblissement, parce que la raison ci-dessus ne parle QUE de
+  // géométrie -- une grille sans taille connue -- et Status n'en porte
+  // aucune. La propriété que ce cas défend (pas de Grid avant un Viewport)
+  // reste entièrement gardée ; voir
+  // web_renderer_announces_a_tab_is_alive_before_any_viewport pour ce
+  // qu'un Open seul émet désormais (un Status, à bon droit).
   RendererCore core;
   const std::string sortie = core.feed(request_bytes({ToEngine{Open{0}}}));
-  CHECK(decode_back(sortie).empty());
+  CHECK(first_grid(decode_back(sortie)) == nullptr);
   CHECK(!core.failed());
 }
 
@@ -69,12 +77,19 @@ TEST(web_renderer_says_nothing_until_it_has_a_viewport) {
 // sort quand même. C'est ce cas-ci qui donne le rouge que l'étape 5 bis
 // annonce.
 TEST(web_renderer_says_nothing_for_a_one_sided_zero_viewport) {
+  // RÉTRÉCI DE « AUCUNE SORTIE » À « AUCUNE Grid » (ruling T4-R4), MÊME
+  // RAISON QUE LE CAS PRÉCÉDENT : la garde que ce cas discrimine (une seule
+  // dimension à zéro, qui échappe au garde-fou accidentel de
+  // FromEngineDecoder) est une garde de GÉOMÉTRIE, propre à Grid. Un Status
+  // sort bel et bien ici désormais (in_seq=0, url vide) -- ce n'est pas ce
+  // que ce cas a jamais vérifié, et sa propriété réelle (pas de grille
+  // structurellement valide mais vide) reste intacte.
   RendererCore core;
   const std::string sortie = core.feed(request_bytes({
       ToEngine{Open{0}},
       ToEngine{Viewport{0, 0, 20}},
   }));
-  CHECK(decode_back(sortie).empty());
+  CHECK(first_grid(decode_back(sortie)) == nullptr);
   CHECK(!core.failed());
 }
 
@@ -490,4 +505,63 @@ TEST(web_renderer_reports_status_when_only_the_url_changes) {
     }
   }
   CHECK(vu2);
+}
+
+// RULING T4-R4 : L'ÉTAT TRACÉ PAR LA REVUE, REPRODUIT DIRECTEMENT CONTRE
+// RendererCore. WebApp::attach() n'envoie JAMAIS de Viewport tout seul --
+// seul on_resize() le fait, et seule la boucle de composition l'appelle
+// (ruling T3-R1). Cette boucle SAUTE les fenêtres minimisées AVANT
+// d'atteindre on_resize(), et WindowManager::set_mode() ne touche pas
+// focused_ : si « ouvrir » puis « minimiser » sont tous deux traités avant
+// le prochain render(), la fenêtre finit minimisée avec AUCUN Viewport
+// jamais envoyé, mais toujours FOCALISÉE -- les frappes continuent
+// d'arriver. Un moteur vivant qui échote fidèlement les gestes serait donc
+// observablement silencieux si Status restait gardé par le viewport comme
+// Grid : exactement la circularité que T4-R2 existait pour retirer,
+// rétrécie de « privé de crédit » à « jamais peint ».
+TEST(web_renderer_reports_status_from_a_focused_but_never_painted_tab) {
+  RendererCore core;
+  (void)core.feed(request_bytes({ToEngine{Open{0}}}));   // AUCUN Viewport, jamais
+  uint32_t precedent = 0;
+  for (int i = 0; i < 5; ++i) {
+    const std::string sortie = core.feed(
+        request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'z', 0}}}));
+    const auto msgs = decode_back(sortie);
+    // JAMAIS DE GRILLE : la garde de géométrie de Grid, elle, reste entière.
+    CHECK(first_grid(msgs) == nullptr);
+    bool vu = false;
+    for (const auto& m : msgs) {
+      if (const Status* st = std::get_if<Status>(&m)) {
+        CHECK(st->in_seq > precedent);
+        precedent = st->in_seq;
+        vu = true;
+      }
+    }
+    CHECK(vu);
+  }
+}
+
+// ÉPINGLE CE QU'UN Open SANS Viewport ÉMET : exactement UN Status (le tout
+// premier, puisqu'il diffère de « aucun précédent »), in_seq et url à leur
+// valeur de naissance -- et rien de plus au feed() suivant si rien n'a
+// changé. C'est une annonce utile (l'App apprend tout de suite que
+// l'onglet est vivant), pas une inondation : le filtre `same_status`
+// borne toujours l'émission au changement, avec ou sans viewport connu.
+TEST(web_renderer_announces_a_tab_is_alive_before_any_viewport) {
+  RendererCore core;
+  const auto msgs = decode_back(core.feed(request_bytes({ToEngine{Open{0}}})));
+  CHECK(first_grid(msgs) == nullptr);
+  int n = 0;
+  for (const auto& m : msgs) {
+    if (const Status* st = std::get_if<Status>(&m)) {
+      CHECK_EQ(st->in_seq, 0u);
+      CHECK_EQ(st->url, std::string());
+      ++n;
+    }
+  }
+  CHECK_EQ(n, 1);
+
+  // RIEN DE NEUF : un feed() sans aucun message ne doit rien réémettre.
+  const auto rien = decode_back(core.feed(std::string_view()));
+  CHECK(rien.empty());
 }

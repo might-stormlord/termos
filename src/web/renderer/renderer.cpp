@@ -201,17 +201,30 @@ std::string RendererCore::feed(std::string_view bytes) {
       st.pending = compose(tab, st);
     }
 
-    // Status HORS DU CRÉDIT DE Grid (ronde de correction 1, T4-R2) : voir
-    // le commentaire de `TabState::last_status`. La garde de viewport
-    // reste la MÊME que pour Grid -- pas de Status avant qu'un Viewport
-    // n'ait donné un sens à `in_seq`/`url` -- sans quoi
-    // web_renderer_says_nothing_until_it_has_a_viewport et
-    // web_renderer_says_nothing_for_a_one_sided_zero_viewport, qui exigent
-    // un `feed()` totalement muet tant qu'aucun viewport n'est connu,
-    // deviendraient fausses. ÉMIS SEULEMENT SUR CHANGEMENT (`same_status`) :
-    // sans ce filtre, un `feed()` sans rien de neuf réémettrait le même
-    // Status à chaque appel, pour toujours.
-    if (st.cols != 0 && st.rows != 0) {
+    // Status HORS DU CRÉDIT DE Grid ET HORS DE LA GARDE DE VIEWPORT (ronde
+    // de correction 2, T4-R4) : voir le commentaire de
+    // `TabState::last_status`. Une PREMIÈRE version de ce bloc reprenait la
+    // garde `cols != 0 && rows != 0` de Grid -- et c'était retomber dans la
+    // même circularité que T4-R2 venait de retirer, rétrécie mais
+    // atteignable : `WebApp::attach()` n'envoie jamais de Viewport lui-même
+    // (seul `on_resize()` le fait, appelé seulement par la boucle de
+    // composition -- ruling T3-R1), et cette boucle SAUTE les fenêtres
+    // minimisées AVANT d'y arriver. Une fenêtre ouverte puis minimisée
+    // avant le premier `render()` reste FOCALISÉE (`set_mode()` ne touche
+    // pas `focused_`) : les frappes continueraient d'arriver, `in_seq`
+    // avancerait, et un moteur parfaitement vivant serait observablement
+    // silencieux tant qu'aucun Viewport ne serait jamais envoyé -- voir
+    // web_renderer_reports_status_from_a_focused_but_never_painted_tab.
+    // La raison qui garde Grid par la géométrie -- « une grille de zéro par
+    // zéro n'est pas une grille, émettre avant de savoir la taille ferait
+    // peindre à l'App une page qui n'a jamais existé » -- ne s'applique tout
+    // simplement PAS à Status : il ne porte aucune géométrie, et ne peut
+    // donc faire peindre personne. ÉMIS SEULEMENT SUR CHANGEMENT
+    // (`same_status`) : sans ce filtre, un `feed()` sans rien de neuf
+    // réémettrait le même Status à chaque appel, pour toujours -- voir
+    // web_renderer_announces_a_tab_is_alive_before_any_viewport, qui épingle
+    // qu'un `Open` seul, sans Viewport, n'émet qu'UN SEUL Status.
+    {
       const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
       if (!st.last_status.has_value() || !same_status(*st.last_status, maintenant)) {
         sortie += encode(FromEngine{maintenant});
