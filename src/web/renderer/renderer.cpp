@@ -153,6 +153,14 @@ std::string RendererCore::feed(std::string_view bytes) {
                    [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
                    [&](const Credit& m) {
                      auto it = tabs_.find(m.tab);
+                     // GARDE VÉRIFIÉE PAR CAMPAGNE DE MUTATION (M1) : la
+                     // retirer « survit » à la suite filtrée en Release --
+                     // sous ASan (build-debug), c'est un vrai
+                     // stack-buffer-overflow (déréférencer tabs_.end()
+                     // lit au-delà de l'objet `RendererCore`, voir
+                     // web_renderer_ignores_a_credit_for_a_tab_it_never_opened).
+                     // La campagne, qui ne compile qu'en Release, ne peut
+                     // pas le voir ; le test, lui, le voit sous ASan.
                      if (it == tabs_.end()) return;
                      // ACQUITTÉE PAR NUMÉRO, jamais « la dernière ». Un
                      // crédit pour une trame qu'on n'a pas envoyée -- passée

@@ -292,6 +292,19 @@ void WebApp::on_refresh() {
   // Un crédit perdu ne coûte qu'une trame ; une boucle active coûte le
   // bureau. L'ordre des deux lignes qui suivent est donc la décision, pas
   // un détail.
+  //
+  // ÉQUIVALENCE DÉCLARÉE ICI (campagne de mutation, M14 -- inverser cet
+  // ordre, vider ack_due_ APRÈS send() plutôt qu'avant) : survit à toute la
+  // suite filtrée, y compris browser_stops_asking_for_wakeups_even_when_
+  // the_credit_cannot_be_sent qui vise exactement ce cas. Vérifié inobservable,
+  // pas supposé : send() ne lance jamais d'exception dans ce fichier, ce
+  // démon est MONO-THREAD (§4 des contraintes), et rien dans send()/
+  // pump_out()/drop_source() ne rappelle refresh_ms() ou on_refresh() --
+  // aucun code ne peut donc observer ack_due_ ENTRE les deux lignes qui
+  // suivent : à la sortie de cette fonction, il vaut 0 dans les deux ordres.
+  // L'ordre choisi reste néanmoins le bon : il protège contre un
+  // rappel FUTUR qui n'existe pas encore (un send() qui deviendrait
+  // réentrant), pas contre quoi que ce soit d'observable aujourd'hui.
   const uint32_t seq = ack_due_;
   ack_due_ = 0;
   send(web::ToEngine{web::Credit{kTab, seq}});

@@ -373,3 +373,24 @@ TEST(web_renderer_ignores_a_credit_for_a_sequence_it_never_sent) {
   const std::string rien = core.feed(request_bytes({ToEngine{Credit{0, g1->seq + 999}}}));
   CHECK(first_grid(decode_back(rien)) == nullptr);
 }
+
+// TROUVÉ PAR LA CAMPAGNE DE MUTATION DE CETTE TÂCHE (M1), PAS DANS LE PLAN :
+// aucun cas ci-dessus n'envoie jamais un Credit pour un onglet que
+// tabs_.find() ne trouve pas -- kTab (0) est toujours ouvert avant. Retirer
+// la garde `if (it == tabs_.end()) return;` de la branche Credit de
+// RendererCore::feed() survit donc à toute la suite filtrée : le
+// déréférencement d'un itérateur tabs_.end() (comportement indéfini) n'est
+// simplement jamais exercé.
+TEST(web_renderer_ignores_a_credit_for_a_tab_it_never_opened) {
+  RendererCore core;
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  // L'onglet 99 n'a jamais été ouvert : tabs_.find(99) rend tabs_.end().
+  const std::string rien = core.feed(request_bytes({ToEngine{Credit{99, 0}}}));
+  CHECK(!core.failed());
+  CHECK(first_grid(decode_back(rien)) == nullptr);
+  // AUCUN ONGLET FANTÔME N'A ÉTÉ CRÉÉ : tabs_[m.tab] créerait une entrée par
+  // défaut si la branche utilisait l'opérateur [] au lieu de find() -- ce
+  // n'est pas le cas ici, mais c'est le genre de dérive qu'un test à
+  // vecteurs devrait aussi pouvoir voir.
+  CHECK_EQ(core.tabs_for_tests().size(), static_cast<size_t>(1));
+}

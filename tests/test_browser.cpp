@@ -364,6 +364,42 @@ TEST(browser_credits_the_newest_frame_when_several_arrived_before_a_paint) {
   }
 }
 
+// AJOUTÉ ICI, PAS DANS LE PLAN : aucun des trois cas ci-dessus n'exerce le
+// scénario exact du défaut de la tâche 3 -- une grille PLUS RÉCENTE arrive
+// APRÈS le render() qui a peint et posé l'acquittement, mais AVANT
+// l'on_refresh() qui l'émet. Sans la capture au moment de la peinture
+// (ack_due_ = grid_.seq dans render(), jamais dans on_io()), on_refresh()
+// créditerait cette grille plus récente -- jamais peinte -- au lieu de
+// celle réellement à l'écran.
+TEST(browser_credits_the_number_it_painted_even_if_a_newer_frame_arrived_since) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g1 = grid_saying(40, 8, 0, "un");
+  g1.seq = 7;
+  m.send(web::FromEngine{g1});
+  (void)app.on_io(1, EPOLLIN);
+
+  Surface s(40, 10);
+  app.render(s.root());   // peint g1 (seq=7), pose l'acquittement a 7
+
+  web::Grid g2 = grid_saying(40, 8, 0, "deux");
+  g2.seq = 8;
+  m.send(web::FromEngine{g2});
+  (void)app.on_io(1, EPOLLIN);   // grid_ devient g2, SANS repeindre
+
+  app.on_refresh();
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 7u);
+  }
+}
+
 // TROUVÉES PAR LA CAMPAGNE DE MUTATION DE CETTE TÂCHE, PAS DANS LE PLAN : les
 // six cas qui suivent. Chacun tue une survivante précise -- voir
 // task-3-report.md pour la correspondance.
