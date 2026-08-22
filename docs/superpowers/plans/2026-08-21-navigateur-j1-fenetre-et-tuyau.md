@@ -76,7 +76,15 @@ viennent du §4 de `docs/REPRISE.md` et du §2 de la spec.
   raccourci clavier**. Le motif maison est le menu au bouton droit avec les raccourcis
   affichés en face.
 - **`[[nodiscard]]` sur tout ce qui vérifie ou parse.** ⚠️ Règle **neuve** dans ce projet :
-  `[[nodiscard]]` n'existe nulle part dans `src/` aujourd'hui.
+  `[[nodiscard]]` n'existait nulle part dans `src/` avant ce jalon.
+  🔴 **ET ELLE A AVEUGLÉ LE BALAYAGE DES ORPHELINES, mesuré le 22 août 2026.** Le motif
+  `DECL` de `tools/balayage.py` exige que la ligne commence par une **lettre** : une
+  déclaration `[[nodiscard]] bool ok() const` lui est donc **invisible**. Dix-sept
+  déclarations de `src/` l'étaient déjà, et le nombre grandit à chaque tâche — autrement
+  dit, la convention neuve de ce jalon **désactivait silencieusement la principale défense
+  du projet contre son défaut signature**, celui qui revient vingt-quatre fois. Corrigé à la
+  tâche 6, éprouvé contre une réponse connue. **Troisième fois que cet outil est pris en
+  défaut** ; les deux premières sont au §9 bis de `REPRISE.md`.
   ⚠️⚠️ **LES BLOCS DE CODE DE CE PLAN L'ONT DÉJÀ OMIS DEUX FOIS** — `ByteReader::ok()`
   (tâche 0) et les deux `Decoder::next()` (tâche 1), rattrapés chaque fois par la revue.
   **En cas de désaccord entre un extrait de code de ce plan et cette règle, LA RÈGLE
