@@ -8,11 +8,11 @@ mutation « morte » est une mutation qu'un test a mordue ; une
 2 sur 246 seulement l'etaient au jalon 3.
 
 Usage :
-    cp tools/mutation.py /tmp/ma_campagne.py   # puis remplir FILES et M
-    DRY=1 python3 /tmp/ma_campagne.py          # verifie que chaque motif
+    cp tools/mutation.py /var/tmp/ma_campagne.py  # puis remplir FILES et M
+    DRY=1 python3 /var/tmp/ma_campagne.py      # verifie que chaque motif
                                                # existe EXACTEMENT une fois
-    python3 -u /tmp/ma_campagne.py > camp.log  # jamais derriere un tube
-    python3 -u /tmp/ma_campagne.py M4 M7       # rejoue une selection
+    python3 -u /var/tmp/ma_campagne.py > camp.log  # jamais derriere un tube
+    python3 -u /var/tmp/ma_campagne.py M4 M7   # rejoue une selection
 
 CINQ REGLES, toutes payees comptant :
 
@@ -20,6 +20,10 @@ CINQ REGLES, toutes payees comptant :
 2. SAUVEGARDE FRAICHE ET COMPLETE : `rm -rf <bak>` avant toute campagne
    qui suit une modification. Une sauvegarde de la campagne d'avant
    restaure du code perime et rend des verdicts inattribuables.
+   ⚠️ ET LA GARDE CI-DESSOUS NE L'IMPOSE PAS TOUTE SEULE : elle teste
+   `os.path.isdir(BAK)`, donc un repertoire EXISTANT MAIS VIDE la desarme
+   en silence et le premier restore() leve FileNotFoundError. Constate a la
+   revue finale du jalon 1 (M4 de la tranche 5). Faire le `rm -rf`.
 3. RESTAURER PAR copyfile + utime, JAMAIS copy2. `copy2` preserve la
    mtime, `make` ne recompile pas, et le binaire teste RESTE MUTE.
    Symptome a connaitre : `[100%] Built target` sans ligne de compilation.
@@ -43,7 +47,11 @@ import io, os, shutil, subprocess, sys
 # La racine se deduit du fichier, jamais du chemin de la machine de
 # l'auteur : le depot est public et personne d'autre n'a /home/storm.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BAK = "/tmp/sshos-mutation-bak"
+# ⚠️ /var/tmp, JAMAIS /tmp (contraintes globales §4, et l'incident du tmpfs
+# de 2,7 Go qu'une compilation d'essai a rempli). Ce chemin disait /tmp
+# jusqu'a la revue finale du jalon 1 (M4 de la tranche 5) -- dans l'outil
+# meme qui enonce ses cinq regles.
+BAK = "/var/tmp/sshos-mutation-bak"
 # Les fichiers mutes. METTRE LES .hpp AUSSI s'ils sont touches.
 FILES = ["src/apps/files/files.cpp"]
 # Les prefixes de TEST( a relancer. Trop etroit = fausses survivantes.
