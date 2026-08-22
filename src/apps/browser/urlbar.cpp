@@ -108,6 +108,30 @@ void UrlBar::draw(View v, std::string_view url, bool loading) const {
   if (reload_stop_.w > 0) {
     const Style bouton{Color::def(), Color::def(),
                        static_cast<uint16_t>(attr::Reverse | attr::Bold)};
+    // ORPHELINE DECLAREE -- LA BRANCHE `ascii_only_` (revue de la tache 10,
+    // ruling T10-R2) : AUCUN DECLENCHEUR DE PRODUCTION AUJOURD'HUI.
+    // `WebApp` construit toujours `urlbar_` avec la valeur par DEFAUT du
+    // constructeur (`ascii_only = false`, voir browser.hpp) ; rien dans ce
+    // depot ne construit jamais un `UrlBar(true)` hors des tests. La
+    // BRANCHE MANQUANTE EST NOMMEE, pas juste constatee : `Session` connait
+    // le profil reel du client (`session.cpp: out_.utf8`, lu par
+    // `Session::border()`), mais NI `Host` (app/app.hpp) NI `HostImpl`
+    // (daemon/host.hpp) n'exposent ce profil a une `App` -- ce canal n'a
+    // JAMAIS EXISTE, pour AUCUNE application, depuis le jalon 4. LE CAS
+    // JUMEAU, POUR LE PROUVER : `apps/files/files.cpp:264` code EXACTEMENT
+    // le meme `Border::Unicode` en dur (`draw_context_menu()` ci-dessous,
+    // browser.cpp, fait le meme choix pour la meme raison). Corriger ceci
+    // demanderait d'etendre le contrat `App` partage par `Terminal`,
+    // `Files` ET `Editor` -- une decision de jalon, pas un correctif de
+    // barre d'URL a trois fichiers.
+    //
+    // ⚠️ TESTEE MAIS INATTEIGNABLE, ET C'EST LE DEFAUT SIGNATURE DE CE
+    // PROJET DEGUISE EN REPLI : browser_urlbar_falls_back_to_ascii_
+    // without_utf8 et browser_urlbar_glyphs_are_exactly_one_cell_wide_...
+    // construisent un `UrlBar(true)` DIRECTEMENT, en contournant `WebApp`
+    // -- ils prouvent que le CODE fonctionne, jamais qu'un utilisateur
+    // reel peut l'atteindre. Ne pas lire l'existence de ces tests comme
+    // une preuve que ce chemin est cable ; il ne l'est pas.
     const char32_t glyphe = loading
         ? (ascii_only_ ? kStopGlyphAscii : kStopGlyphUtf8)
         : (ascii_only_ ? kReloadGlyphAscii : kReloadGlyphUtf8);
@@ -173,8 +197,7 @@ void UrlBar::on_key(const KeyEvent& k) {
       // RIEN N'EST SOUMIS. Une saisie qu'on abandonne ne doit rien laisser
       // derriere elle, meme raison que Terminal::commit_path_edit() face a
       // Key::Escape.
-      editing_ = false;
-      edit_buf_.clear();
+      cancel_edit();
       return;
     case Key::Backspace: {
       // TEXTE PRESELECTIONNE : un Retour arriere sur une selection entiere
@@ -211,6 +234,12 @@ void UrlBar::on_key(const KeyEvent& k) {
       // dans la page, meme raison que Terminal::rename_key().
       return;
   }
+}
+
+void UrlBar::cancel_edit() {
+  editing_ = false;
+  edit_buf_.clear();
+  all_selected_ = false;
 }
 
 std::optional<std::string> UrlBar::take_submitted() {

@@ -72,6 +72,44 @@ TEST(browser_urlbar_every_drawn_button_is_clickable_where_it_was_drawn) {
   }
 }
 
+// LE BALAYAGE COMPLET, POUR NE RIEN LAISSER A L'INSPECTION (revue de la
+// tache 10, minor 1) : le cas ci-dessus ne balaie que les boutons ; celui-ci
+// balaie TOUTE la rangee, colonne par colonne, y compris les blancs
+// cosmetiques entre deux boutons (voir layout()) -- qui doivent rendre
+// Hit::None, pas juste "ne pas etre un bouton par elimination". La chaine
+// de if exclusifs de hit() le garantit par construction, mais ce cas le
+// PROUVE plutot que de le laisser tenir par lecture du code.
+TEST(browser_urlbar_every_column_of_the_row_is_accounted_for) {
+  UrlBar bar;
+  bar.layout(Rect{0, 0, 40, 1});
+  Surface s(40, 10);
+  bar.draw(s.root(), "file:///etc/os-release", /*loading=*/false);
+
+  const Rect back = bar.back_rect_for_tests();
+  const Rect forward = bar.forward_rect_for_tests();
+  const Rect reload = bar.reload_stop_rect_for_tests();
+  const Rect text = bar.text_rect_for_tests();
+  REQUIRE(back.w > 0);
+  REQUIRE(forward.w > 0);
+  REQUIRE(reload.w > 0);
+  REQUIRE(text.w > 0);
+
+  for (int x = 0; x < 40; ++x) {
+    UrlBar::Hit attendu = UrlBar::Hit::None;
+    if (x >= back.x && x < back.x + back.w) attendu = UrlBar::Hit::Back;
+    else if (x >= forward.x && x < forward.x + forward.w) attendu = UrlBar::Hit::Forward;
+    else if (x >= reload.x && x < reload.x + reload.w) attendu = UrlBar::Hit::Reload;
+    else if (x >= text.x && x < text.x + text.w) attendu = UrlBar::Hit::Text;
+    CHECK(bar.hit(x, 0) == attendu);
+  }
+
+  // LES BLANCS COSMETIQUES EUX-MEMES, NOMMES : au moins une colonne separe
+  // chaque paire de boutons consecutifs, et chacune rend None.
+  CHECK(bar.hit(back.x + back.w, 0) == UrlBar::Hit::None);
+  CHECK(bar.hit(forward.x + forward.w, 0) == UrlBar::Hit::None);
+  CHECK(bar.hit(reload.x + reload.w, 0) == UrlBar::Hit::None);
+}
+
 TEST(browser_urlbar_stop_is_absent_when_nothing_is_loading) {
   // Un bouton qui ne fait rien ne doit pas etre peint (meme regle que
   // ErrorBand pour un libelle qui ne tient pas) : hors chargement,
@@ -244,6 +282,37 @@ TEST(browser_urlbar_escape_cancels_without_navigating) {
   bar.on_key(KeyEvent{Key::Escape, 0, 0});
 
   CHECK(!bar.editing());
+  CHECK(!bar.take_submitted().has_value());
+}
+
+// TROUVE PAR LA CAMPAGNE DE MUTATION, REVUE ROUND 1 (R4) : le cas
+// ci-dessus verifie editing()/take_submitted(), jamais ce qu'il reste dans
+// le tampon -- une regression qui laisserait Echap ne PLUS vider edit_buf_
+// (par ex. si Escape cessait un jour de passer par cancel_edit()) survivait
+// donc en silence.
+TEST(browser_urlbar_escape_clears_the_buffer_too) {
+  UrlBar bar;
+  bar.begin_edit("file:///etc/os-release");
+  bar.on_key(char_key(U'x'));
+  bar.on_key(KeyEvent{Key::Escape, 0, 0});
+
+  CHECK(bar.edit_buffer_for_tests().empty());
+}
+
+// TROUVE PAR LA CAMPAGNE DE MUTATION, REVUE ROUND 1 (R3) : retirer
+// `edit_buf_.clear()` de cancel_edit() (l'annulation appelee par un clic,
+// ruling T10-R1) survivait de la meme facon -- rien ne relisait
+// edit_buffer_for_tests() apres une annulation SANS begin_edit() a la
+// suite. Meme raison que le cas juste au-dessus, pour l'autre
+// declencheur de la meme methode.
+TEST(browser_urlbar_cancel_edit_clears_the_buffer_too) {
+  UrlBar bar;
+  bar.begin_edit("file:///etc/os-release");
+  bar.on_key(char_key(U'x'));
+  bar.cancel_edit();
+
+  CHECK(!bar.editing());
+  CHECK(bar.edit_buffer_for_tests().empty());
   CHECK(!bar.take_submitted().has_value());
 }
 

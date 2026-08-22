@@ -1418,3 +1418,188 @@ TEST(browser_a_click_outside_an_open_menu_closes_it_without_acting) {
   CHECK(!app.menu_open_for_tests());
   CHECK(m.received().empty());
 }
+
+// -------------------------------------------------- un clic resout une edition en cours (ruling T10-R1)
+
+// LE PRECEDENT CITE DANS LE RAPPORT DE LA TACHE 10 EST APPLIQUE EN ENTIER
+// ICI : Terminal::on_mouse() valide un renommage en cours des qu'un clic
+// arrive, ou qu'il tombe. UrlBar reprend la meme regle, mais ANNULE plutot
+// que de valider -- une adresse a moitie tapee ne doit jamais declencher
+// une navigation reseau/fichier parce qu'on a clique ailleurs (voir le
+// commentaire de WebApp::on_mouse()).
+
+TEST(browser_clicking_reload_while_editing_resolves_the_edit_and_reloads_the_real_url) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  // UNE GRILLE D'ABORD : loading_ retombe, l'emplacement affiche
+  // [Recharger], pas [x] (Stop).
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  REQUIRE(!app.loading_for_tests());
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  REQUIRE(app.urlbar_for_tests().editing());
+  app.on_key(KeyEvent{Key::Char, U'n', 0});
+  app.on_key(KeyEvent{Key::Char, U'/', 0});   // un tampon qui n'est PAS l'URL reelle
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect slot = app.urlbar_for_tests().reload_stop_rect_for_tests();
+  REQUIRE(slot.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, slot.x, slot.y, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Navigate>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* n = std::get_if<web::Navigate>(&msg)) {
+      // L'URL REELLE DE LA PAGE, jamais le tampon "n/" abandonne.
+      CHECK_EQ(n->url, std::string("file:///etc/os-release"));
+    }
+  }
+}
+
+TEST(browser_clicking_stop_while_editing_resolves_the_edit_and_still_stops) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  REQUIRE(app.loading_for_tests());   // attach() vient d'envoyer un Navigate
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  REQUIRE(app.urlbar_for_tests().editing());
+  app.on_key(KeyEvent{Key::Char, U'x', 0});
+  (void)m.received();
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect slot = app.urlbar_for_tests().reload_stop_rect_for_tests();
+  REQUIRE(slot.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, slot.x, slot.y, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  CHECK_EQ(count_of<web::Stop>(m.received()), 1);
+}
+
+TEST(browser_clicking_the_text_zone_again_while_editing_discards_the_stale_buffer) {
+  // NOTE HONNETE : pour CE cas precis, cette assertion tient DEJA sur le
+  // code d'avant la ruling T10-R1 -- begin_edit() ecrase inconditionnellement
+  // edit_buf_ par url_, que la nouvelle garde de on_mouse() l'ait ou non
+  // annulee juste avant. Ce n'est donc PAS un cas discriminant pour cette
+  // entree precise (verifie : il passe aussi sans le correctif) ; il reste
+  // ici parce qu'il documente un comportement reel et voulu. Le cas
+  // discriminant qui prouve la meme regle -- « un clic, ou qu'il soit » --
+  // est browser_clicking_a_dead_zone_of_the_urlbar_while_editing_still_
+  // resolves_it juste apres, qui vise une cellule qu'AUCUN begin_edit() ne
+  // touche par ailleurs.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  app.on_key(KeyEvent{Key::Char, U'z', 0});   // un tampon jamais soumis
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect text = app.urlbar_for_tests().text_rect_for_tests();
+  REQUIRE(text.w > 0);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, text.x, text.y, 0});
+
+  // TOUJOURS EN EDITION (le second clic sur le texte en rouvre une), mais
+  // avec l'URL REELLE, jamais le "z" abandonne -- sans quoi le second
+  // begin_edit() aurait simplement ecrase le tampon en silence par-dessus
+  // le precedent, ce qui n'est observable que si l'un des deux est faux.
+  CHECK(app.urlbar_for_tests().editing());
+  CHECK_EQ(std::string(app.urlbar_for_tests().edit_buffer_for_tests()),
+           std::string("file:///etc/os-release"));
+}
+
+// LE CAS QUI DISCRIMINE VRAIMENT POUR LA ZONE DE TEXTE : une cellule de la
+// rangee de la barre qui n'appartient a AUCUN bouton ni au texte (le
+// blanc cosmetique entre deux boutons, voir urlbar.cpp: layout()) --
+// hit() y rend Hit::None, donc RIEN dans l'ancien switch ne rappelait
+// begin_edit(). Sans la garde du haut de on_mouse(), un clic ici pendant
+// une edition ne faisait litteralement rien : l'edition restait ouverte
+// pour toujours, exactement le defaut que Terminal::on_mouse() a ete
+// ecrit pour eviter (« un clic, OU QU'IL SOIT »).
+TEST(browser_clicking_a_dead_zone_of_the_urlbar_while_editing_still_resolves_it) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  app.on_key(KeyEvent{Key::Char, U'z', 0});
+  REQUIRE(app.urlbar_for_tests().editing());
+
+  Surface s(40, 10);
+  app.render(s.root());
+  const Rect back = app.urlbar_for_tests().back_rect_for_tests();
+  const Rect forward = app.urlbar_for_tests().forward_rect_for_tests();
+  REQUIRE(back.w > 0);
+  REQUIRE(forward.w > 0);
+  const int gap_x = back.x + back.w;   // la colonne juste apres `<`, avant `>`
+  REQUIRE(gap_x < forward.x);
+  REQUIRE(app.urlbar_for_tests().hit(gap_x, back.y) == UrlBar::Hit::None);
+
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, gap_x, back.y, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+}
+
+TEST(browser_clicking_the_content_area_while_editing_resolves_the_edit_and_reaches_the_page) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  app.on_key(KeyEvent{Key::Char, U'q', 0});
+  REQUIRE(app.urlbar_for_tests().editing());
+  (void)m.received();
+
+  const Rect c = app.content_rect_for_tests();
+  app.on_mouse(MouseEvent{MouseAction::Press, 0, c.x + 2, c.y + 1, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::Navigate>(vus), 0);   // le "q" abandonne n'a jamais navigue
+  CHECK_EQ(count_of<web::MouseIn>(vus), 1);    // et le clic atteint bien la page
+}
+
+TEST(browser_right_click_while_editing_resolves_the_edit_before_opening_the_menu) {
+  // UN CINQUIEME CAS, NON NOMME PAR LE BRIEF NI PAR LA REVUE, MAIS RESOLU
+  // GRATUITEMENT PAR LA MEME REGLE (voir le commentaire de on_mouse()) :
+  // sans elle, un clic droit dans le contenu pendant une edition ouvrait
+  // le menu contextuel PAR-DESSUS une barre d'URL restee ouverte.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  REQUIRE(app.urlbar_for_tests().editing());
+
+  const Rect c = app.content_rect_for_tests();
+  app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+
+  CHECK(!app.urlbar_for_tests().editing());
+  CHECK(app.menu_open_for_tests());
+}

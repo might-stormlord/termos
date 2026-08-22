@@ -284,6 +284,28 @@ void WebApp::on_key(const KeyEvent& k) {
 }
 
 void WebApp::on_mouse(const MouseEvent& m) {
+  // UN CLIC, OU QU'IL SOIT, RESOUT L'EDITION EN COURS AVANT DE ROUTER LE
+  // CLIC -- ruling T10-R1 (revue de la tache 10), meme regle que
+  // Terminal::on_mouse()/commit_rename() (« un clic, ou qu'il soit, valide
+  // le renommage en cours »). Sans elle : cliquer [Recharger]/[x] pendant
+  // une saisie agissait sur l'ANCIEN url_ pendant que le tampon restait
+  // ouvert ; recliquer le texte ecrasait silencieusement la saisie en
+  // cours par un second begin_edit() ; un clic dans le contenu envoyait un
+  // web::MouseIn a la page alors que la barre restait visiblement ouverte.
+  //
+  // ANNULE, PAS VALIDE -- a la difference du renommage de Terminal (une
+  // simple etiquette) : valider une adresse a moitie tapee declencherait
+  // une VRAIE navigation reseau/fichier, un effet de bord trop lourd pour
+  // un clic qui ne visait pas forcement a soumettre. Placee ICI, avant
+  // MEME le menu contextuel : les trois cas ci-dessus, et un quatrieme que
+  // cette place resout aussi sans rien ecrire de plus (un clic droit dans
+  // le contenu pendant une edition ouvrait le menu SANS la refermer),
+  // partagent tous la meme reponse plutot que chacun la sienne.
+  if (m.action == MouseAction::Press && urlbar_.editing()) {
+    urlbar_.cancel_edit();
+    if (host_ != nullptr) host_->invalidate();
+  }
+
   // LE MENU CONTEXTUEL PASSE DEVANT TOUT, meme motif que
   // Files::on_mouse() (src/apps/files/files.cpp) : ouvert, il prend le
   // clic ou se referme -- un clic a cote le referme SANS RIEN FAIRE, la
@@ -397,10 +419,11 @@ void WebApp::draw_context_menu(View v) const {
   if (!menu_open_) return;
   const Style st{Color::def(), Color::def(), attr::Reverse};
   v.fill(menu_rect_, st);
-  // Border::Unicode CODE EN DUR, comme Files::draw_menu() (files.cpp) :
-  // aucune App de ce projet ne recoit aujourd'hui le profil de sortie du
-  // client reel (voir le commentaire d'UrlBar::UrlBar(), urlbar.hpp) --
-  // limitation preexistante, pas quelque chose que cette tache invente.
+  // Border::Unicode CODE EN DUR -- LE CAS JUMEAU EXACT de la declaration
+  // orpheline d'UrlBar::draw() (urlbar.cpp, la branche `ascii_only_`) :
+  // meme raison (aucune App ne recoit le profil de sortie du client),
+  // meme limitation preexistante que Files::draw_menu()
+  // (apps/files/files.cpp:264, le meme `Border::Unicode` en dur).
   v.box(menu_rect_, Border::Unicode, st);
 
   const int x = menu_rect_.x + 1;

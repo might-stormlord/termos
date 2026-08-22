@@ -199,11 +199,10 @@ class WebApp : public App {
   EngineRestartBudget restarts_;
 
   // LA BARRE D'URL (tache 10) -- meme discipline. ascii_only reste a son
-  // defaut (false, glyphes Unicode) : ni Host ni HostImpl n'exposent
-  // aujourd'hui le profil de sortie reel du client a une App (voir le
-  // commentaire d'UrlBar::UrlBar() dans urlbar.hpp, et le rapport de la
-  // tache 10, section deviations) -- files.cpp fait deja le meme choix par
-  // defaut pour ses propres boites (Border::Unicode code en dur).
+  // defaut (false, glyphes Unicode) : voir la declaration ORPHELINE
+  // complete dans urlbar.cpp (UrlBar::draw(), la branche `ascii_only_`) --
+  // ni Host ni HostImpl n'exposent aujourd'hui le profil de sortie reel du
+  // client a une App, canal absent depuis le jalon 4, pour toute App.
   UrlBar urlbar_;
 
   // VRAI ENTRE L'ENVOI D'UN Navigate ET LA PREMIERE Grid RECUE ENSUITE :

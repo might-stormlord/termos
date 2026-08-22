@@ -23,17 +23,14 @@ class UrlBar {
   enum class Hit { None, Text, Back, Forward, Reload, Stop };
 
   // ASCII_ONLY CHOISIT LE JEU DE GLYPHES DES BOUTONS Reload/Stop : le brief
-  // exige un repli ASCII complet quand !profile.utf8, mais ni App::Host ni
-  // HostImpl (src/daemon/host.hpp) n'exposent AUJOURD'HUI le profil de
-  // sortie du client reel a une application -- seule la Session le connait
-  // (session.cpp: out_.utf8), et rien ne le fait descendre jusqu'a l'App.
-  // C'est une lacune preexistante de tout le systeme d'App (apps/files/
-  // files.cpp code deja `Border::Unicode` en dur, sans lire de profil), pas
-  // quelque chose que cette tache invente. Voir le rapport de la tache 10,
-  // section deviations : ce parametre EST le point d'injection qui
-  // manquait a l'interface du brief, pose au CONSTRUCTEUR parce qu'il ne
-  // varie jamais pendant la vie d'une fenetre -- contrairement a `loading`,
-  // qui varie a chaque trame et reste donc un parametre de draw().
+  // exige un repli ASCII complet quand !profile.utf8. Pose au CONSTRUCTEUR
+  // parce qu'il ne varie jamais pendant la vie d'une fenetre -- contrairement
+  // a `loading`, qui varie a chaque trame et reste donc un parametre de
+  // draw(). ⚠️ AUCUN APPELANT DE PRODUCTION ne le pose a `true` aujourd'hui :
+  // voir la declaration complete dans urlbar.cpp (UrlBar::draw(), la branche
+  // qui lit `ascii_only_`) pour le canal manquant, le cas jumeau et le
+  // "teste mais inatteignable" -- pas repete ici pour ne pas en garder deux
+  // versions a tenir d'accord.
   explicit UrlBar(bool ascii_only = false);
 
   // Geometrie PURE, sans effet de bord observable en dehors de ce qu'elle
@@ -63,6 +60,19 @@ class UrlBar {
   void begin_edit(std::string current);
   [[nodiscard]] bool editing() const;
   void on_key(const KeyEvent& k);
+
+  // ANNULE L'EDITION EN COURS SANS RIEN SOUMETTRE -- EXACTEMENT l'effet de
+  // Key::Escape, mais appelable directement depuis un clic. RULING T10-R1
+  // (tache 10, revue) : WebApp::on_mouse() l'appelle EN PREMIER sur toute
+  // pression, avant de router le clic -- meme regle que
+  // Terminal::on_mouse()/commit_rename() (« un clic, ou qu'il soit, valide
+  // le renommage en cours »), sauf qu'ICI le clic ANNULE plutot que de
+  // valider : contrairement a un renommage (une simple etiquette), valider
+  // une adresse a moitie tapee declencherait une VRAIE navigation
+  // reseau/fichier -- un effet de bord trop lourd pour un clic qui ne
+  // visait pas forcement a soumettre. Voir le rapport de la tache 10 pour
+  // la discussion complete. Sans effet si `editing()` est deja faux.
+  void cancel_edit();
 
   // nullopt tant que rien n'a ete soumis. L'APPEL VIDE LA VALEUR (comme un
   // std::exchange) : un second appel sans Entree entre-temps rend nullopt,
