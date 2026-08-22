@@ -278,6 +278,92 @@ TEST(browser_does_not_ask_the_daemon_to_wake_it_when_nothing_is_pending) {
   CHECK_EQ(app.refresh_ms(), -1);
 }
 
+TEST(browser_credits_only_after_the_frame_has_been_composed) {
+  // LE CRÉDIT N'EST PAS ÉMIS À LA RÉCEPTION, et c'est tout le mécanisme.
+  // L'émettre à la réception calerait la cadence sur la vitesse du MOTEUR ;
+  // l'émettre après composition la cale sur le plus lent des trois -- le
+  // moteur, le FrameClock à 33 ms, et le débit réel du lien SSH.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g = grid_saying(40, 8, 0, "salut");
+  g.seq = 5;
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+  CHECK_EQ(count_of<web::Credit>(m.received()), 0);   // reçue, pas encore peinte
+
+  Surface s(40, 10);
+  app.render(s.root());
+  // render() N'ÉCRIT RIEN. Le §6.4 le pose comme une règle, et c'est la même
+  // qui garde le démon vivant : render() ne touche ni au disque ni au réseau.
+  CHECK_EQ(count_of<web::Credit>(m.received()), 0);
+  CHECK_EQ(app.refresh_ms(), 1);                // un acquittement est dû
+
+  app.on_refresh();
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 5u);
+  }
+  CHECK_EQ(app.refresh_ms(), -1);               // et plus rien à faire
+}
+
+TEST(browser_does_not_credit_a_frame_it_never_painted) {
+  // Une grille reçue mais jamais peinte -- fenêtre minimisée, fenêtre
+  // recouverte -- ne rend AUCUN crédit. C'est ce qui empêche le moteur de
+  // repeindre dans le vide pour une fenêtre que personne ne regarde.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid g = grid_saying(40, 8, 0, "salut");
+  g.seq = 9;
+  m.send(web::FromEngine{g});
+  (void)app.on_io(1, EPOLLIN);
+
+  app.on_refresh();   // réveil sans peinture préalable
+  CHECK_EQ(count_of<web::Credit>(m.received()), 0);
+  CHECK_EQ(app.refresh_ms(), -1);
+}
+
+TEST(browser_credits_the_newest_frame_when_several_arrived_before_a_paint) {
+  // Deux grilles avant une seule peinture : c'est la SECONDE qui est peinte,
+  // donc la seconde qu'on acquitte. Acquitter la première laisserait le
+  // moteur croire que la seconde attend encore -- et il ne renverrait plus
+  // rien.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  web::Grid a = grid_saying(40, 8, 0, "un");
+  a.seq = 1;
+  web::Grid b = grid_saying(40, 8, 0, "two_labels");
+  b.seq = 2;
+  m.send(web::FromEngine{a});
+  m.send(web::FromEngine{b});
+  (void)app.on_io(1, EPOLLIN);
+
+  Surface s(40, 10);
+  app.render(s.root());
+  app.on_refresh();
+
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Credit>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* c = std::get_if<web::Credit>(&msg)) CHECK_EQ(c->seq, 2u);
+  }
+}
+
 // TROUVÉES PAR LA CAMPAGNE DE MUTATION DE CETTE TÂCHE, PAS DANS LE PLAN : les
 // six cas qui suivent. Chacun tue une survivante précise -- voir
 // task-3-report.md pour la correspondance.

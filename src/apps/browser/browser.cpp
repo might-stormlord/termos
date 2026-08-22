@@ -181,11 +181,14 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
                      [&](const web::Grid& g) {
                        grid_ = g;
                        have_grid_ = true;
-                       // UNE GRILLE VIENT D'ARRIVER, PAS ENCORE ACQUITTÉE :
-                       // c'est ce qui fait demander un réveil COURT à
-                       // refresh_ms() -- voir on_refresh() pour la moitié
-                       // qui referme la boucle.
-                       ack_due_ = true;
+                       // PAS DE ack_due_ ICI : le crédit se pose à la
+                       // PEINTURE (render()), jamais à la réception -- voir
+                       // le commentaire du membre dans browser.hpp. Une
+                       // grille reçue ici peut être remplacée par une
+                       // suivante avant tout render(), ou n'être jamais
+                       // peinte du tout (fenêtre minimisée ou recouverte) :
+                       // aucun de ces cas ne doit rendre un crédit pour une
+                       // trame que l'utilisateur n'a jamais vue.
                      },
                      [&](const web::Status& s) {
                        title_ = s.title;
@@ -224,6 +227,29 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
     // comportement observable, et un `if` qu'aucun test ne peut plus
     // distinguer de son absence est le défaut même que ce projet traque
     // (§9 bis).
+    //
+    // LE CAS RESTANT, RENDU EXPLICITE : `events` peut porter EPOLLOUT ET
+    // EPOLLHUP à la fois dans le même appel à on_io(), et le pump_out() de
+    // la branche EPOLLOUT (plus haut dans cette fonction) tourne AVANT ce
+    // test -- qui, lui, ne relit que le masque `events` reçu en paramètre,
+    // jamais token_. Si ce pump_out()-là pouvait encore DÉCOUVRIR un
+    // débordement, il poserait error_ et neutraliserait token_ entre les
+    // deux tests, et la preuve ci-dessus -- qui ne regarde que l'état AVANT
+    // l'appel -- ne le verrait pas. Elle ne le voit pas parce que ce n'est
+    // structurellement pas possible : dans TOUT ce fichier, out_.push() et
+    // la lecture de take_overflow() qui le suit ne sont JAMAIS séparés --
+    // send() les appelle l'un après l'autre, dans le même appel, sans
+    // retour intermédiaire à l'appelant (voir send() et pump_out() plus
+    // haut). Un débordement est donc TOUJOURS détecté, et son error_ posé,
+    // au moment même du send() qui l'a causé -- jamais plus tard, au
+    // prochain EPOLLOUT. Le pump_out() de la branche EPOLLOUT ci-dessus ne
+    // fait donc jamais qu'écouler un tampon déjà sous le plafond ou constater
+    // un débordement DÉJÀ traité (auquel cas token_ vaut déjà 0 depuis ce
+    // send() antérieur, et cet appel à on_io() n'aurait même pas passé la
+    // garde `token != token_` en tête de fonction). Cette dépendance --
+    // push() et take_overflow() toujours couplés dans le même appel -- est
+    // ce qui ferme la preuve ; elle n'est vraie que parce que ce fichier ne
+    // pousse jamais dans out_ ailleurs que dans send().
     error_ = "le moteur s'est arrete";
     drop_source();
     host_->invalidate();
@@ -234,27 +260,41 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
 }
 
 void WebApp::on_child_exit(int) {
-  // MEME TRAITEMENT IDEMPOTENT QUE LA BRANCHE EPOLLHUP DE on_io() -- CE
-  // CHEMIN-CI ARRIVE PAR SIGCHLD, TOTALEMENT HORS DE L'EPOLL DE CE
+  // CE CHEMIN-CI ARRIVE PAR SIGCHLD, TOTALEMENT HORS DE L'EPOLL DE CE
   // DESCRIPTEUR, donc lui aussi doit retirer la surveillance : rien
   // d'autre ne le fera si l'EOF n'arrive jamais (l'enfant peut mourir
   // sans jamais fermer proprement son bout, ou l'ordre peut s'inverser).
+  //
+  // LA GARDE `if (error_.empty())` RESTE ICI, ET N'EST PLUS LA MÊME
+  // STRUCTURE QUE LA BRANCHE EPOLLHUP DE on_io() : celle-là a pu retirer sa
+  // garde parce qu'elle n'est atteinte que par un jeton encore valide, donc
+  // par un premier passage garanti (voir sa preuve, plus haut dans ce
+  // fichier). Ce chemin-ci n'a pas cette garantie -- il arrive par SIGCHLD,
+  // un canal totalement séparé de l'epoll, qui peut donc courir APRÈS un
+  // EOF ou un tag félon déjà traités sur ce même descripteur. La garde ici
+  // protège un cas réel : l'idempotence face à on_io() (voir les deux cas
+  // browser_unwatch_is_idempotent_when_..._arrives_before_...), pas un
+  // vestige.
   if (error_.empty()) error_ = "le moteur s'est arrete";
   drop_source();
   if (host_ != nullptr) host_->invalidate();
 }
 
 void WebApp::on_refresh() {
-  if (!ack_due_) return;
-  // EFFACÉ AVANT LA TENTATIVE D'ENVOI, JAMAIS APRÈS. refresh_delay_ms()
-  // (Session) prend le MINIMUM sur toutes les fenêtres, y compris
-  // minimisées : un ack_due_ qui ne retomberait qu'en cas de succès ferait
-  // tourner le démon ENTIER à un réveil par milliseconde dès que le moteur
-  // ne lit plus (mort, tube plein) -- c'est le défaut de boucle active
-  // mesuré à 201 jiffies / 2 s au jalon 1. Un crédit perdu ne coûte qu'une
-  // trame ; une boucle active coûte le bureau entier.
-  ack_due_ = false;
-  send(web::ToEngine{web::Credit{kTab, grid_.seq}});
+  if (ack_due_ == 0) return;
+  // VIDÉ AVANT D'ENVOYER, JAMAIS APRÈS. `refresh_ms()` rend kCreditWakeMs
+  // tant que ack_due_ est posé, et Session::refresh_delay_ms() prend le
+  // MINIMUM sur toutes les fenêtres : un ack_due_ qui ne retomberait pas --
+  // moteur mort, tube plein, envoi échoué -- ferait tourner le démon ENTIER
+  // à un réveil par milliseconde, POUR TOUJOURS. C'est trait pour trait le
+  // défaut de boucle active mesuré à 201 jiffies / 2 s au jalon 1.
+  //
+  // Un crédit perdu ne coûte qu'une trame ; une boucle active coûte le
+  // bureau. L'ordre des deux lignes qui suivent est donc la décision, pas
+  // un détail.
+  const uint32_t seq = ack_due_;
+  ack_due_ = 0;
+  send(web::ToEngine{web::Credit{kTab, seq}});
 }
 
 int WebApp::refresh_ms() const {
@@ -262,7 +302,7 @@ int WebApp::refresh_ms() const {
   // navigateur demande est celui qui lui sert à rendre son crédit (tâche 4) :
   // court (kCreditWakeMs), et seulement tant qu'une grille reçue attend son
   // accusé de réception.
-  return ack_due_ ? kCreditWakeMs : -1;
+  return ack_due_ != 0 ? kCreditWakeMs : -1;
 }
 
 void WebApp::draw_chrome(View v) {
@@ -296,6 +336,12 @@ void WebApp::render(View v) {
       }
     }
   }
+
+  // POSE L'ACQUITTEMENT, N'ÉCRIT RIEN. La trame que le démon compose en ce
+  // moment même contient désormais cette grille ; c'est ÇA qu'on acquitte,
+  // et c'est pour cela que le crédit ne peut pas partir d'ici : render() ne
+  // doit toucher ni au disque ni au réseau.
+  ack_due_ = grid_.seq;
 }
 
 }  // namespace sshos

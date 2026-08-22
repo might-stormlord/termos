@@ -89,14 +89,29 @@ class WebApp : public App {
   Size size_{80, 24};
   std::string error_;   // vide tant que le moteur vit
 
-  // VRAI DÈS QU'UNE GRILLE EST ARRIVÉE ET N'A PAS ENCORE ÉTÉ ACQUITTÉE.
+  // LE NUMÉRO DE LA GRILLE PEINTE ET PAS ENCORE ACQUITTÉE, ou 0 si aucune ne
+  // l'est. UN uint32_t, PAS UN bool : c'est render() qui le pose -- à la
+  // séquence qu'il vient de peindre --, jamais on_io() à la réception. Une
+  // grille reçue entre le render() qui a posé ce numéro et on_refresh() qui
+  // l'acquitte ne doit RIEN changer à ce qui part : sans ce détail, le
+  // démon créditerait une trame que l'utilisateur n'a jamais vue, et le
+  // moteur recevrait l'autorisation d'en émettre une de plus pour rien.
+  //
+  // `ack_due_ == 0` VEUT DIRE « RIEN À FAIRE », ce qui ne tient que parce
+  // qu'aucune grille ne porte le numéro 0 : compose() (côté moteur) fait
+  // `++st.seq` avant d'écrire, donc la toute première grille porte 1, et
+  // web_renderer_sequence_numbers_never_repeat le garde. Le jour où
+  // quelqu'un fait repartir `seq` de zéro, le premier repeint de chaque
+  // page ne sera jamais acquitté et le navigateur se figera après une
+  // trame.
+  //
   // refresh_ms() s'en sert pour demander un réveil COURT (kCreditWakeMs) le
   // temps d'émettre le crédit du tour précédent ; on_refresh() le remet à
-  // faux AVANT de tenter l'envoi, jamais après (voir son commentaire) --
+  // zéro AVANT de tenter l'envoi, jamais après (voir son commentaire) --
   // sans quoi un moteur mort ou un tube plein ferait tourner le démon ENTIER
   // à un réveil par milliseconde, pour toujours (Session::refresh_delay_ms()
   // prend le MINIMUM sur toutes les fenêtres).
-  bool ack_due_ = false;
+  uint32_t ack_due_ = 0;
 };
 
 }  // namespace sshos

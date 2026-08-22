@@ -151,13 +151,15 @@ std::string RendererCore::feed(std::string_view bytes) {
                      st.dirty = true;
                    },
                    [&](const MouseIn& m) { tabs_[m.tab].in_seq = m.in_seq; },
-                   // Le crédit arrive à la tâche 4. Le recevoir sans rien en
-                   // faire est correct AUJOURD'HUI -- le bouchon ne compose
-                   // que sur évènement -- et ce sera le changement d'une ligne
-                   // demain. C'est le motif du §14.1 : on écrit l'aiguillage
-                   // d'abord, l'implémentation ensuite, et ce changement d'une
-                   // ligne EST la preuve de l'appelant.
-                   [&](const Credit&) {},
+                   [&](const Credit& m) {
+                     auto it = tabs_.find(m.tab);
+                     if (it == tabs_.end()) return;
+                     // ACQUITTÉE PAR NUMÉRO, jamais « la dernière ». Un
+                     // crédit pour une trame qu'on n'a pas envoyée -- passée
+                     // ou future -- ne débloque rien.
+                     if (m.seq != it->second.last_sent) return;
+                     it->second.credit = true;
+                   },
                    [&](const Stop&) {},
                },
                *msg);
@@ -167,18 +169,25 @@ std::string RendererCore::feed(std::string_view bytes) {
 
   std::string sortie;
   for (auto& [tab, st] : tabs_) {
-    if (!st.dirty) continue;
     // PAS DE VIEWPORT CONNU ENCORE : rien à peindre, et le drapeau `dirty`
     // n'est PAS consommé -- une garde dans compose() seule ne suffirait pas,
-    // puisque cette boucle enverrait quand même une Grid vide (0 rangée,
-    // mais structurellement valide) accompagnée de son Status dès qu'une
-    // touche ou une navigation arrive avant tout Viewport. `dirty` reste
-    // vrai pour que le premier Viewport qui suit peigne bien tout ce qui
-    // s'est accumulé entre-temps (URL, écho...), au lieu de le perdre.
-    if (st.cols == 0 || st.rows == 0) continue;
-    st.dirty = false;
-    sortie += encode(FromEngine{compose(tab, st)});
+    // puisque cette boucle composerait quand même une Grid vide (0 rangée,
+    // mais structurellement valide) dès qu'une touche ou une navigation
+    // arrive avant tout Viewport. `dirty` reste vrai pour que le premier
+    // Viewport qui suit peigne bien tout ce qui s'est accumulé entre-temps
+    // (URL, écho...), au lieu de le perdre.
+    if (st.dirty && st.cols != 0 && st.rows != 0) {
+      st.dirty = false;
+      // ON COMPOSE TOUJOURS, même sans crédit : c'est la parade au piège du
+      // minimisé. Ce qui est borné, c'est l'ÉMISSION, pas le travail.
+      st.pending = compose(tab, st);
+    }
+    if (!st.credit || !st.pending.has_value()) continue;
+    st.credit = false;
+    st.last_sent = st.pending->seq;
+    sortie += encode(FromEngine{*st.pending});
     sortie += encode(FromEngine{Status{tab, st.in_seq, "Navigateur", st.url}});
+    st.pending.reset();
   }
   return sortie;
 }

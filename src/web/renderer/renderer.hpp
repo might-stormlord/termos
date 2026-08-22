@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -33,6 +34,19 @@ struct TabState {
   std::string url;
   std::string echo;
   bool dirty = false;
+
+  // LE CRÉDIT : au plus UNE grille non acquittée par onglet. La première est
+  // gratuite -- sans quoi rien ne démarrerait jamais.
+  bool credit = true;
+  // La dernière grille composée et pas encore émise. SUPERSÉDÉE, JAMAIS
+  // PERDUE : un `optional` et non une file, parce qu'une file de grilles
+  // complètes serait une file de repeints périmés.
+  std::optional<Grid> pending;
+  // LE NUMÉRO DE LA DERNIÈRE GRILLE ÉMISE : c'est lui, et LUI SEUL, qu'un
+  // Credit doit citer pour rendre le crédit. Un Credit pour toute autre
+  // séquence -- passée ou future -- ne débloque rien (voir la branche
+  // Credit de RendererCore::feed()).
+  uint32_t last_sent = 0;
 };
 
 // LE MOTEUR, ET IL EST PUR : ni descripteur, ni horloge, ni processus.

@@ -92,8 +92,20 @@ TEST(web_renderer_paints_the_url_it_was_given) {
 }
 
 TEST(web_renderer_echoes_the_keystrokes_it_receives) {
+  // DEPUIS LA TÂCHE 4, L'OUVERTURE (Open+Viewport) CONSOMME DÉJÀ LE CRÉDIT
+  // GRATUIT -- elle compose et émet sa propre grille dès que la taille est
+  // connue (voir web_renderer_shows_the_viewport_size_at_exactly_six_rows,
+  // qui le prouve indépendamment). Le rendre ici avant les frappes est donc
+  // nécessaire, pas cosmétique : sans ce crédit rendu, la grille des frappes
+  // ne sortirait jamais, et le cas resterait rouge pour une raison étrangère
+  // à ce qu'il vérifie (l'écho des frappes, pas le crédit).
   RendererCore core;
-  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
   const std::string sortie = core.feed(request_bytes({
       ToEngine{KeyIn{0, 1, 2, U'o', 0}},
       ToEngine{KeyIn{0, 2, 2, U'k', 0}},
@@ -116,8 +128,18 @@ TEST(web_renderer_echoes_the_input_sequence_back_in_its_status) {
   // -- son droit -- et « le moteur ne répond plus aux gestes ». Sans lui, la
   // bande d'attente de la tâche 11 n'a aucun moyen de se déclencher, et une
   // absence de trame pendant dix secondes serait indiscernable d'un blocage.
+  //
+  // MÊME GARDE QU'AU CAS PRÉCÉDENT : Status voyage COLLÉ à sa grille (même
+  // ligne d'émission dans RendererCore::feed()), donc il attend le même
+  // crédit qu'elle. Le rendre ici est donc nécessaire pour voir le Status
+  // du KeyIn, pas seulement celui -- déjà consommé -- de l'ouverture.
   RendererCore core;
-  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 20}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
   const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 77, 2, U'a', 0}}}));
   bool vu = false;
   for (const auto& m : decode_back(sortie)) {
@@ -133,10 +155,19 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
   // Le crédit (tâche 4) acquitte PAR NUMÉRO. Deux grilles portant le même
   // numéro rendraient l'acquittement ambigu, et le moteur pourrait rester
   // bloqué sur un crédit déjà consommé.
+  //
+  // CHAQUE TOUR REND LE CRÉDIT DE LA GRILLE PRÉCÉDENTE avant la frappe
+  // suivante : au plus une grille non acquittée par onglet (tâche 4), donc
+  // sans ce rendu, seule la toute première grille sortirait jamais.
   RendererCore core;
-  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
-  uint32_t precedent = 0;
+  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  uint32_t precedent = g0->seq;
+  uint32_t a_crediter = g0->seq;
   for (int i = 0; i < 5; ++i) {
+    (void)core.feed(request_bytes({ToEngine{Credit{0, a_crediter}}}));
     const std::string sortie =
         core.feed(request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'x', 0}}}));
     const auto msgs = decode_back(sortie);  // nommé : voir le commentaire du cas précédent
@@ -144,6 +175,7 @@ TEST(web_renderer_sequence_numbers_never_repeat) {
     REQUIRE(g != nullptr);
     CHECK(g->seq > precedent);
     precedent = g->seq;
+    a_crediter = g->seq;
   }
 }
 
@@ -206,8 +238,16 @@ TEST(web_renderer_shows_the_url_row_at_exactly_two_rows) {
 TEST(web_renderer_shows_the_keystroke_row_at_exactly_four_rows) {
   // La rangée d'écho n'apparaît qu'à `rows > 3` : à quatre rangées pile,
   // elle doit déjà être là.
+  //
+  // L'OUVERTURE CONSOMME LE CRÉDIT GRATUIT (tâche 4) : la rendre avant la
+  // frappe, sans quoi la grille de la frappe ne sortirait jamais.
   RendererCore core;
-  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 4}}}));
+  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 4}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
   const std::string sortie = core.feed(request_bytes({ToEngine{KeyIn{0, 1, 2, U'z', 0}}}));
   const auto msgs = decode_back(sortie);
   const Grid* g = first_grid(msgs);
@@ -230,8 +270,16 @@ TEST(web_renderer_shows_the_viewport_size_at_exactly_six_rows) {
 TEST(web_renderer_does_not_echo_a_del_character) {
   // L'ÉCHO SE BORNE AUX IMPRIMABLES ASCII, `< 0x7F` compris : DEL (0x7F) ne
   // doit pas s'insérer entre "frappes : " et la frappe suivante.
+  //
+  // L'OUVERTURE CONSOMME LE CRÉDIT GRATUIT (tâche 4) : la rendre avant les
+  // frappes, sans quoi leur grille ne sortirait jamais.
   RendererCore core;
-  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  const std::string ouverture = core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}}));
+  const auto msgs_ouverture = decode_back(ouverture);
+  const Grid* g0 = first_grid(msgs_ouverture);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+
   const std::string sortie = core.feed(request_bytes({
       ToEngine{KeyIn{0, 1, 2, 0x7F, 0}},
       ToEngine{KeyIn{0, 2, 2, U'y', 0}},
@@ -240,4 +288,88 @@ TEST(web_renderer_does_not_echo_a_del_character) {
   const Grid* g = first_grid(msgs);
   REQUIRE(g != nullptr);
   CHECK(row_text(*g, 3).find("frappes : y") != std::string::npos);
+}
+
+TEST(web_renderer_holds_its_grid_until_the_credit_comes_back) {
+  // LA PREMIÈRE EST GRATUITE, les suivantes se paient. Sans cette garde, un
+  // moteur qui repeint plus vite que le lien SSH n'absorbe fait déborder
+  // l'OutQueue du CLIENT -- 1 Mo -- et un débordement Dirty ferme la session.
+  //
+  // OUVERTURE ET NAVIGATE DANS LE MÊME feed() : Open+Viewport composent et
+  // émettent déjà tout seuls dès que la taille est connue (voir
+  // web_renderer_shows_the_viewport_size_at_exactly_six_rows), donc les
+  // séparer consommerait la grille GRATUITE sur une réponse jetée -- avant
+  // même que "un" soit envoyé -- et fausserait ce cas précis, qui vérifie
+  // JUSTEMENT ce qui se passe autour de cette première grille.
+  RendererCore core;
+  const std::string a = core.feed(request_bytes(
+      {ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "un"}}}));
+  // NOMMÉ AVANT DÉRÉFÉRENCEMENT : voir le commentaire de
+  // web_renderer_paints_the_url_it_was_given plus haut dans ce fichier --
+  // decode_back(a) rend un vecteur TEMPORAIRE, et le déréférencer après la
+  // fin de cette instruction (g1->seq, plus bas) serait un
+  // use-after-free (ASan le confirme). Le nommer garde le vecteur en vie
+  // jusqu'à la fin de la fonction.
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const uint32_t seq1 = g1->seq;
+
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, "two_labels"}}}));
+  CHECK(first_grid(decode_back(b)) == nullptr);   // pas de crédit : rien ne sort
+
+  const std::string c = core.feed(request_bytes({ToEngine{Credit{0, seq1}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g2 = first_grid(msgs_c);
+  REQUIRE(g2 != nullptr);
+  // SUPERSÉDÉE, JAMAIS PERDUE : c'est « two_labels » qui arrive, pas « un » à
+  // nouveau, et surtout pas les deux à la suite.
+  CHECK(row_text(*g2, 1).find("two_labels") != std::string::npos);
+}
+
+TEST(web_renderer_keeps_composing_while_a_window_is_minimised) {
+  // LE PIÈGE DU MINIMISÉ. refresh_ms() n'est honoré que pour les fenêtres
+  // VISIBLES : une fenêtre réduite ne rend plus aucun crédit. Un moteur qui
+  // ARRÊTERAIT de composer resterait bloqué à vie, et rouvrirait la fenêtre
+  // sur l'état d'il y a une heure. Il compose donc quand même, et n'émet que
+  // la dernière.
+  // OUVERTURE ET NAVIGATE DANS LE MÊME feed() : même raison que le cas
+  // précédent -- Open+Viewport composent et émettent déjà tout seuls, donc
+  // les séparer jetterait la grille GRATUITE avant tout Navigate.
+  RendererCore core;
+  const std::string a = core.feed(
+      request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "a"}}}));
+  const auto msgs_a = decode_back(a);   // même garde qu'au cas précédent
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  const uint32_t seq1 = g1->seq;
+
+  for (int i = 0; i < 50; ++i) {
+    const std::string rien = core.feed(request_bytes({ToEngine{KeyIn{0, static_cast<uint32_t>(i + 1), 2, U'z', 0}}}));
+    REQUIRE(first_grid(decode_back(rien)) == nullptr);
+  }
+
+  const std::string c = core.feed(request_bytes({ToEngine{Credit{0, seq1}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g2 = first_grid(msgs_c);
+  REQUIRE(g2 != nullptr);
+  // Cinquante frappes, UNE seule grille, et elle porte les cinquante.
+  CHECK(row_text(*g2, 3).find("zzz") != std::string::npos);
+}
+
+TEST(web_renderer_ignores_a_credit_for_a_sequence_it_never_sent) {
+  // UN CRÉDIT DU FUTUR NE DÉBLOQUE RIEN. Sinon un démon confus -- ou un bogue
+  // d'acquittement -- redonnerait au moteur le droit d'émettre en boucle,
+  // c'est-à-dire exactement ce que ce mécanisme existe pour empêcher.
+  // OUVERTURE ET NAVIGATE DANS LE MÊME feed() : même raison que les deux cas
+  // précédents.
+  RendererCore core;
+  const std::string a = core.feed(
+      request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}}, ToEngine{Navigate{0, "a"}}}));
+  const auto msgs_a = decode_back(a);   // même garde qu'aux deux cas précédents
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "b"}}}));
+  const std::string rien = core.feed(request_bytes({ToEngine{Credit{0, g1->seq + 999}}}));
+  CHECK(first_grid(decode_back(rien)) == nullptr);
 }
