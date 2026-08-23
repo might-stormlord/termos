@@ -2,21 +2,32 @@
 
 > ## 🔵 LE CHANTIER EN COURS : UN NAVIGATEUR WEB
 >
-> Décidé et **entièrement spécifié** le 21 août 2026, **pas commencé** : aucune ligne de
-> `src/web/` n'existe. Tout est dans
-> **`docs/superpowers/specs/2026-08-21-navigateur-design.md`** — 18 sections, écrites pour
-> un contexte neuf. **Le lire en entier avant de toucher au code.**
+> Décidé et entièrement spécifié le 21 août 2026 ; **le jalon 1 (« la fenêtre et le
+> tuyau ») est LIVRÉ depuis le 22 août 2026** — `src/web/` porte **12 fichiers et
+> 3 717 lignes** (`find src/web -type f | wc -l`, puis `| xargs wc -l | tail -1`).
+>
+> ⚠️ **Le dossier de ce chantier est `docs/REPRISE-NAVIGATEUR.md`, à lire AVANT
+> ce fichier-ci si le travail touche `src/web/` ou `src/apps/browser/`.** Il porte la
+> carte des modules, les pièges qui ont coûté quelque chose, le bilan mesuré et ce qui
+> reste ouvert. Le §11 d'ici dit seulement où l'on en est.
+>
+> La spec maîtresse reste **`docs/superpowers/specs/2026-08-21-navigateur-design.md`** —
+> 18 sections, écrites pour un contexte neuf. **La lire en entier avant de toucher au
+> code**, jalon 1 livré ou non : elle couvre tout le chantier, du J1 au J7
+> (§13, la feuille de route).
 >
 > Les quatre décisions verrouillées, en une ligne chacune : images en **demi-blocs
 > `U+2580 ▀`** couleur vraie · **zéro ligne empruntée**, TLS et moteur JS compris ·
 > le moteur dans **son propre processus** (`termos --web-renderer`) · **JavaScript dès la
 > première ligne du DOM**.
 >
-> La première tâche n'est pas du web : c'est **T0, extraire `framing`/`wirebuf` de
-> `src/common/proto.cpp`** (§6.2 de la spec), avec `tests/test_proto.cpp` comme filet.
-> Puis **T1**, un `WebApp` qui peint une grille fixe — pour que *tous* les appelants
-> existent et tournent avant qu'une seule ligne de crypto ne soit écrite. C'est la parade
-> au §9 bis, à l'échelle de ce chantier.
+> ✅ **Les quatorze tâches du jalon 1 (T0 à T12, plus 9 bis) sont faites — ne pas les
+> refaire.** En particulier **T0, extraire `framing`/`wirebuf` de `src/common/proto.cpp`**
+> (§6.2 de la spec) : livrée le 21 août par `820346b`, `src/common/framing.{hpp,cpp}` et
+> `src/common/wirebuf.hpp` existent, et `Decoder` n'est plus qu'une enveloppe mince
+> par-dessus. L'ordre qui la mettait en premier — *tous* les appelants existent et
+> tournent avant qu'une seule ligne de crypto ne soit écrite, la parade au §9 bis à
+> l'échelle de ce chantier — a été tenu jusqu'au bout du jalon.
 >
 > ✅ **Les deux dernières décisions ont été tranchées le 21 août 2026** (§17 de la spec).
 > `font-size` pilote une **hauteur de ligne RELATIVE à celle de la racine** — la formule
@@ -93,6 +104,8 @@
 > l'usage par l'utilisateur. Le §3 donne la position exacte.
 >
 > **Par où commencer, dans cet ordre :**
+> **`docs/REPRISE-NAVIGATEUR.md`** 🔵 *le chantier en cours, jalon 1 livré — à lire en
+> PREMIER, et en entier, si le travail touche `src/web/` ou `src/apps/browser/`* ·
 > **§2** compiler et lancer · **§2 bis** ⚠️ *la publication sur GitHub, faite — et la
 > réécriture d'historique qu'elle a entraînée : à lire avant toute manipulation de
 > git* · **§2 ter** ⚠️ *l'installation locale et la mise à jour depuis le bureau — à
