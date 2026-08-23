@@ -80,11 +80,12 @@ def main():
 
         print("\n== 1. Clic DROIT sur le bureau vide -- ouvre le menu au curseur")
         # ⚠️ TOUR DE CORRECTION 1 (revue, C2) : « un bureau fraichement
-        # demarre n'a aucune fenetre » etait FAUX -- Session::seed_once()
-        # (session.cpp:846-858) ouvre TOUJOURS un Terminal par defaut,
+        # demarre n'a aucune fenetre » etait FAUX -- Session::ensure_window()
+        # (session.cpp:838) ouvre TOUJOURS un Terminal par defaut,
         # kDefaultRect = {2, 1, 44, 14} (wm/manager.cpp), donc les rangees
         # 1-14 et les colonnes 2-45 sont OCCUPEES par une vraie fenetre.
-        # (10, 5) tombait dedans : Session::on_mouse() (session.cpp:1137)
+        # (10, 5) tombait dedans : Session::on_mouse() (session.cpp:890,
+        # garde du clic droit a 1144)
         # ne route le clic droit vers menu_.open_at() QUE si
         # `wm_.hit(m.x, m.y) == nullptr` -- ce clic-la etait donc livre au
         # Terminal, AUCUN menu ne s'ouvrait, et sonde.trouve() retrouvait
