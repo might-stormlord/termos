@@ -416,9 +416,11 @@ n'isole QUE le nom du socket**, jamais les chemins — l'erreur a été commise 
 > neuve ou modifiée :
 >
 > ```bash
-> ~/.local/libexec/sshos --status          # relever le pid du bureau
+> ~/.local/bin/termos --status             # LE LANCEUR, jamais ~/.local/libexec/termos :
+>                                          # le binaire nu répond « aucun demon » alors que
+>                                          # le bureau tourne (§9, tableau des pièges)
 > python3 -u tools/<la sonde>.py
-> ~/.local/libexec/sshos --status          # MEME pid, sinon la sonde tue
+> ~/.local/bin/termos --status             # MEME pid, sinon la sonde tue
 > ```
 
 ### La CI
@@ -1699,8 +1701,9 @@ testé et **refuse bruyamment** de tourner si un démon la porte déjà. *On ne 
 un bureau qu'on n'a pas levé.*
 
 > **Comment vérifier qu'une sonde est sûre, avant de la lancer :** relever le pid
-> du bureau installé (`~/.local/libexec/sshos --status`), lancer la sonde, et
-> vérifier que le pid vit toujours. C'est ce qui a été fait pour chacune des cinq.
+> du bureau installé (`~/.local/bin/termos --status` — **le LANCEUR**, jamais
+> `~/.local/libexec/termos`, qui répond « aucun demon » alors que le bureau
+> tourne : §9), lancer la sonde, et vérifier que le pid vit toujours. C'est ce qui a été fait pour chacune des cinq.
 
 ### Les fils laissés en l'air le 19 août au soir
 
