@@ -65,8 +65,8 @@ pas seulement le choix.
 
 ```
 src/web/wire/        wire.hpp, wire.cpp        Le second protocole (App <-> moteur), PAS
-                                                sshos::Msg. ToEngine (Open/Navigate/Viewport/
-                                                KeyIn/MouseIn/Credit/Stop), FromEngine
+                                                sshos::Msg. ToEngine (Open/Close/Navigate/
+                                                Viewport/KeyIn/MouseIn/Credit/Stop), FromEngine
                                                 (Grid/Status). Grille complète, jamais un diff.
 src/web/url/          url.hpp, url.cpp          Le parseur d'URL WHATWG (~1 322 lignes, 891
                                                 vecteurs officiels dans tests/vectors/).
@@ -126,6 +126,13 @@ src/common/           drain.hpp                 LA BOUCLE DE LECTURE, une seule 
                                                 Patron sur le décodeur : les deux frontières
                                                 n'en partagent pas le type, seulement le
                                                 contrat (`feed`, `failed`).
+                      framing.hpp/.cpp          LE CADRAGE, extrait de proto.cpp à la TÂCHE 0
+                      wirebuf.hpp               (`820346b`) : `FrameReader`/`ByteReader`, le
+                                                plafond de trame, et l'échec COLLANT
+                                                (`failed()`) sur lequel repose drain.hpp.
+                                                `Decoder` (proto.cpp) devient une enveloppe
+                                                mince par-dessus. Re-dérivable :
+                                                `git diff --numstat bc17760 HEAD -- src/common/`
                       overloaded.hpp            L'idiome overloaded, réutilisé (pas recopié)
                                                 pour le std::visit exhaustif du moteur.
                       errmsg.hpp, oom.hpp/.cpp   strerror_fr() partagé avec Pty::spawn ;
@@ -135,6 +142,14 @@ src/common/           drain.hpp                 LA BOUCLE DE LECTURE, une seule 
 Dix fichiers `.cpp` neufs sous `src/web/` et `src/apps/browser/` (`git ls-tree -r --name-only HEAD -- src/web src/apps/browser | grep -c '\.cpp$'` -- corrigé au tour de correction 1, M2 : disait « onze »), zéro constructeur global
 (`nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep web` est vide), zéro
 modification de `CMakeLists.txt`.
+
+⚠️ **Sept autres fichiers suivis ont été MODIFIÉS hors de `src/web/` et
+`src/apps/browser/`**, qu'aucune ligne de cette carte n'étiquette : `common/proto.hpp`
+et `common/proto.cpp` (allégés par la tâche 0 : 52 insertions contre 171 suppressions),
+`input/events.hpp`, `daemon/daemon.cpp`, `daemon/session.cpp`, `pty/pty.cpp`,
+`client/restart.hpp`. La liste
+exacte se re-dérive — les créations y portent 0 suppression, les modifications non :
+`git diff --numstat bc17760 HEAD | grep -E '\.(cpp|hpp)$'`.
 
 ## 4. Les pièges de ce jalon — ce qu'ils ont coûté
 
@@ -148,8 +163,10 @@ modification de `CMakeLists.txt`.
 3. **`src/main.cpp` est hors de `sshos_core`.** Rien de ce qui s'y trouve n'est testable ; la
    branche `--web-renderer` en une ligne (§14.4) a été gardée délibérément minimale pour ne
    rien y cacher.
-4. **`[[nodiscard]]` a aveuglé `balayage.py`** (règle neuve de ce jalon, §4 des contraintes
-   globales) : le motif `DECL` de l'outil exige qu'une déclaration commence par une lettre,
+4. **`[[nodiscard]]` a aveuglé `balayage.py`** (règle neuve de ce jalon, **§15.1 de la
+   spec** ; reprise dans les contraintes globales du plan, `global-constraints.md:47` — il
+   n'y existe aucune section numérotée « 4 ») : le motif `DECL` de l'outil exige qu'une
+   déclaration commence par une lettre,
    et `[[nodiscard]] bool ok() const` lui devenait invisible. **Troisième fois que cet outil
    est pris en défaut** (les deux premières sont au §9 bis de `REPRISE.md`) ; corrigé à la
    tâche 6, éprouvé contre une réponse connue.
@@ -182,8 +199,10 @@ chaque vérification vivent dans la section « Tour de correction 1 » du rappor
    où le texte cherché ne peut structurellement jamais apparaître — le critère était vert
    même molette débranchée. Coût : la moitié « molette » du critère 4 n'a jamais rien prouvé
    depuis `f02e56b`.
-10. **Un bureau fraîchement démarré N'A PAS un fond entièrement vide.** `Session::seed_once()`
-    y ouvre TOUJOURS un Terminal (`kDefaultRect`) ; cliquer dans son rectangle livre le clic
+10. **Un bureau fraîchement démarré N'A PAS un fond entièrement vide.**
+    `Session::ensure_window()` (`session.hpp:222`, `session.cpp:838`, gardée par `seeded_`)
+    y ouvre un Terminal (`kDefaultApp`, `session.cpp:47`) au rectangle par défaut
+    (`kDefaultRect`, `wm/manager.cpp:10`) ; cliquer dans son rectangle livre le clic
     à LUI, pas au bureau, et `Session::on_mouse()` n'ouvre le menu contextuel que si
     `wm_.hit() == nullptr`. `verif_navigateur.py` cliquait dedans : aucun menu ne s'ouvrait
     jamais, et la vérification retombait par coïncidence sur l'entrée du panneau. Coût :
@@ -247,25 +266,30 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 | … facteur contre la référence §11 (1,63 o/cellule, simulée, CONTENU SEUL) | **1,00×** (corrigé ; disait 1,30×) — le jalon est meilleur que ce que l'ancien bilan annonçait | idem |
 | Défilement d'un cran de molette (3 rangées, pas 1 — §14.5 clarifié) | 5 146 o (contenu seul) / 5 162 o (terminal entier) | idem |
 | Une frappe dans la barre d'URL | 34 o (terminal entier ; 0 o imputé au contenu, la barre d'URL n'EST PAS le contenu) | idem |
-| Mutations, campagnes de tâche (déjà closes, recomptées ici, pas citées) | ⚠️ **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I3) : la commande imprimée avant ne rendait pas le chiffre annoncé** (`grep` sans `-i`, insensible NI à la casse NI à l'accent, ratait « ÉQUIVALENCE » et « MUTATION ÉQUIVALENTE, DÉCLARÉE » presque partout — 3 résultats au lieu de 19). Recompté avec la commande qui suit : **19 occurrences brutes**, dont 3 de prose (pas des déclarations : `url.cpp:24,832,1071`) et 1 trou de test explicitement ASSUMÉ, PAS une équivalence (`loader.cpp:186`, `M8_read_error_ignored`) → **15 équivalences déclarées** dans `src/web`+`src/apps/browser` ; **13+ mentions de survivantes devenues des cas** dans 5 fichiers de test | `grep -rniE "quivalen" src/web src/apps/browser` |
+| Mutations, campagnes de tâche (déjà closes, recomptées ici, pas citées) | ⚠️ **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I3) : la commande imprimée avant ne rendait pas le chiffre annoncé** (`grep` sans `-i`, insensible NI à la casse NI à l'accent, ratait « ÉQUIVALENCE » et « MUTATION ÉQUIVALENTE, DÉCLARÉE » presque partout — 3 résultats au lieu de 19). Recompté avec la commande qui suit : **19 occurrences brutes**, dont 3 de prose (pas des déclarations : `url.cpp:24,832,1071`), 1 trou de test explicitement ASSUMÉ, PAS une équivalence (`loader.cpp:198`, `M8_read_error_ignored`), et 1 équivalence **RETIRÉE** au tour de correction final (`band.cpp:41` : « CE `- 2` EST UN CONTRAT, PLUS UNE ÉQUIVALENCE DÉCLARÉE » — la mutation `M2_band_gap_becomes_zero` meurt désormais) → **14 équivalences déclarées** dans `src/web`+`src/apps/browser` (`urlbar.cpp:65,148` · `page.cpp:29` · `renderer.cpp:128` · `band.cpp:58,85` · `browser.cpp:150,305,414,761` · `url.cpp:572,626,1067,1110`, ce qui recoupe les « 14 mutations déclarées équivalentes » du §6 de `task-12-report.md`) ; **15 mentions de survivantes devenues des cas** dans **6** fichiers de test | `grep -rniE "quivalen" src/web src/apps/browser` |
 | Campagne confirmatoire de la tâche 12, `interrupt.cpp` | **7 mutations, 7 mortes, 0 survivante** | `tools/mutation.py` (copie jetable, §6 du rapport -- corrigé au tour de correction 1, M3 : disait §7) |
 | Campagne confirmatoire de la tâche 12, `spawn.cpp` | **5 mutations : 4 mortes au premier tour, 1 survivante réelle** (`devnull` non refermé au-delà de 2, fd fantôme hérité par le moteur) **→ un cas neuf** (`browser_spawn_never_leaks_the_dev_null_descriptor_above_stderr`), **rejouée : 5/5 mortes** | idem |
 | ⚠️ Mutations invalides (-Werror), gabarit du brief §7 — **ABSENTE JUSQU'AU TOUR DE CORRECTION 1 (M5), non déclarée comme non mesurée** | **0 sur les deux campagnes de la tâche 12** (interrupt.cpp et spawn.cpp, mesuré : aucune des 12 mutations essayées n'a cassé la compilation). Le compte AGRÉGÉ sur les 14 tâches n'est PAS centralisé quelque part de rejouable — chaque campagne de tâche a vécu et péri dans sa propre copie de `/var/tmp`, conformément à la règle « jamais /tmp, jamais gardée d'une tâche à l'autre ». Dire « 0 » pour tout le jalon serait citer, pas mesurer : non mesurable rétroactivement, dit ici plutôt que passé sous silence. | logs des deux campagnes de la tâche 12, cités ci-dessus |
 
 ## 7. Ce qui reste ouvert à la fin du J1
 
+⚠️ **Toute citation « fichier:ligne » de ce dossier est datée du commit qui l'a écrite.**
+Quatre d'entre elles avaient dérivé en moins de six heures. **Vérifier au `grep`, jamais
+au `sed -n Np`,** avant de croire une ligne citée ici — c'est vrai de ce §7 comme du reste
+du fichier.
+
 | Point | Pourquoi il n'est pas fait |
 |---|---|
 | **L'ASCII fallback est testé mais INATTEIGNABLE.** `Host`/`App` n'exposent aucun signal « client UTF-8 » ; `Session::border()` ne sort jamais de la session ; `apps/files/files.cpp:264` code EXACTEMENT le même `Border::Unicode` en dur. | Câbler ça étend le contrat `App` partagé par `Terminal`, `Files` ET `Editor` — une décision de jalon, pas un correctif de barre d'URL. |
-| ⚠️ **`balayage.py` indexe par nom NU — CORRIGÉ AU TOUR DE CORRECTION 1, l'énoncé d'avant inversait le sens du fait.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil : `Page::layout`, `Loader::start`/`poll`/`cancel` ont chacune un appelant de PRODUCTION, vérifié à la tâche 9 bis et écrit noir sur blanc dans leur propre en-tête (`page.hpp:33`, `loader.hpp:88` : « APPELANT DE PRODUCTION (tâche 9 bis) ») — mais `balayage.py` ne le confirmera JAMAIS, parce qu'un homonyme (`Panel`/`Menu`/`Help`/`Modal`/`Band::layout`, `FileJob::cancel`) rend le nom nu `src>0` ailleurs dans le dépôt. Ce ne sont PAS des méthodes mortes : c'est l'angle mort de l'outil qui est réel, pas l'inverse. `loader.hpp:99-100` le dit lui-même (corrigé au tour de correction 2, ND-3 : citait `page.hpp:39-41` par erreur) : « ne pas lire son absence de la liste des candidats comme une preuve qu'elle a un appelant ». Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`) ; un troisième est connu et non réparé : un attribut seul sur la ligne AU-DESSUS d'une déclaration. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
+| ⚠️ **`balayage.py` indexe par nom NU — CORRIGÉ AU TOUR DE CORRECTION 1, l'énoncé d'avant inversait le sens du fait.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil : `Page::layout`, `Loader::start`/`poll`/`cancel` ont chacune un appelant de PRODUCTION, vérifié à la tâche 9 bis et écrit noir sur blanc dans leur propre en-tête (`page.hpp:33`, `loader.hpp:88` : « APPELANT DE PRODUCTION (tâche 9 bis) ») — mais `balayage.py` ne le confirmera JAMAIS, parce qu'un homonyme (`Panel`/`Menu`/`Help`/`Modal`/`Band::layout`, `FileJob::cancel`) rend le nom nu `src>0` ailleurs dans le dépôt. Ce ne sont PAS des méthodes mortes : c'est l'angle mort de l'outil qui est réel, pas l'inverse. `loader.hpp:99-100` le dit lui-même (corrigé au tour de correction 2, ND-3 : citait `page.hpp:39-41` par erreur) : « ne pas lire son absence de la liste des candidats comme une preuve qu'elle a un appelant ». Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`). ⚠️ Un troisième, longtemps annoncé (« un attribut SEUL sur la ligne au-dessus d'une déclaration »), **a été éprouvé et n'existe pas** : `decl()` est sans état, la ligne de déclaration commence alors par une lettre et `DECL` la capture normalement — vérifié sur les trois formes (déclaration nue, définition en ligne, signature étalée sur deux lignes), toutes précédées d'un `[[nodiscard]]` seul, avec `python3 tools/balayage.py --racine <racine d'essai>` : les trois ressortent. Le seul angle mort réel qui subsiste est l'indexation par nom NU. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
 | **`Page::text_in_range()` / `source_at()` sans appelant de production.** Aucune sélection n'existe au J1. Gardées parce qu'elles forcent la mise en page à conserver les décalages source, ce qui ne se reconstitue pas après coup ; leurs tests prouvent la correspondance, pas son usage. Premier appelant : J4. **Ne pas les retirer en croyant nettoyer.** | Sélection = §17.2, tranchée « oui », exigée dès J4. |
 | **`Journal` vit sous `daemon/`.** `web/renderer/renderer.cpp` en ouvre un pour raconter sa propre mort (un journal tenu par le survivant ne peut pas la raconter). `couches.py` porte l'arête comme exemption NOMMÉE, pas silencieuse. | Le déplacer vers `common/` touche les fichiers du démon ; ce jalon a assez de pièces mobiles. |
-| **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — justifié par la règle de couches (aucune `App` n'inclut `client/`), mais la duplication elle-même n'avait jamais été notée avant ce dossier. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |
+| **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — **PRESCRITE par la spec** (l.355, « un `RestartBudget` de la même forme que `src/client/restart.hpp` ») et justifiée sur place en dix lignes à la naissance de la classe (`src/apps/browser/browser.hpp:170-179`, `799bedb` — dix-neuf commits avant `cc934fe`, qui a écrit ce dossier) : l'inclure depuis `apps/browser` créerait une arête `apps/browser -> client` qu'aucune règle de `couches.py` n'attend. Ils partagent une DISCIPLINE, pas un type. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |
 | ~~**`kWireVersion` est défini et jamais vérifié.**~~ **CLOS À LA REVUE FINALE (I1 de la tranche 3).** Le scénario redouté était réel et pire qu'annoncé : `make_browser()` lançait le moteur par le **chemin installé**, pas par l'inode, donc un démon survivant à une mise à jour lançait une AUTRE version comme moteur, sur un protocole **sans poignée de main de version**. Le correctif est `engine_exe_path()` (`/proc/self/exe`, voir `apps/browser/spawn.hpp`) : les deux processus sont désormais toujours la même image, la question de version ne se pose plus, et `kWireVersion` a été **retirée** plutôt que câblée. Effet de bord : `catalog.cpp` n'inclut plus `daemon/`. | — |
-| **Trois littéraux de chaîne corrompus par un renommage de contrôleur** : `tests/test_browser.cpp:385` et `tests/test_web_renderer.cpp:325,337`. Le mot français « deux » (utilisé comme URL arbitraire, à côté de « un ») est devenu `"two_labels"` des deux côtés — les tests restent corrects (toute URL invalide fait l'affaire), seul le commentaire environnant devient absurde à la lecture (« un » ET « deux » ne sont pas des URL valides, mais on lit « two_labels »). | Cosmétique, sans effet sur le comportement testé ; corrigé le jour où ce fichier est retouché pour autre chose. |
+| **Trois littéraux de chaîne corrompus par un renommage de contrôleur** : `tests/test_browser.cpp:531` et `tests/test_web_renderer.cpp:325,337`. Le mot français « deux » (à côté de « un ») est devenu `"two_labels"` des deux côtés, mais il n'y jouait pas le même rôle : dans `test_web_renderer.cpp` c'est une URL arbitraire (toute URL invalide fait l'affaire, et le commentaire l.308 « « un » ET « two_labels » NE SONT PAS DES URL VALIDES » devient absurde à la lecture) ; dans `test_browser.cpp` ce n'est **pas une URL du tout**, mais le TEXTE d'une rangée de grille passé à `grid_saying()` (déclarée l.94), un contenu de page quelconque — le test qui l'entoure, `browser_credits_the_newest_frame_when_several_arrived_before_a_paint`, ne parle jamais d'URL. Les tests restent corrects des deux côtés. | Cosmétique, sans effet sur le comportement testé ; corrigé le jour où ce fichier est retouché pour autre chose. |
 | **`cols == 0` diverge dans `PlainTextPage::layout()`.** `cols_` est écrit avec l'argument BRUT, mais `wrap_line()` reçoit une valeur bornée (`safe_cols = cols == 0 ? 1 : cols`) — les deux divergent exactement à zéro. Marqué dans le code même : « jamais mesuré par un test ». | Une largeur de viewport nulle n'est pas un cas que le reste du moteur exclut lui-même ; garde-fou posé par prudence, jamais exercé. |
 | **Différé au-delà de ce jalon, avec sa raison** : le bac à sable **seccomp-BPF** (§7 — pas encore de crypto maison à protéger ; conséquence : si `openat` est interdit après armement, pas de cache disque en v1) et **`tools/atteignabilite.py`** (§15.2 — attend un second satellite de `src/web/`, `balayage.py`+`couches.py` suffisent tant qu'il n'y en a qu'un ; ⚠️ le lier au vrai `termos`, JAMAIS à `termos_tests`, qui garde tout vivant). | Écrit une fois pour ne pas être redécouvert comme un oubli. |
-| Les onglets multiples (« `kMaxRenderers = 8` » cité en commentaire, `renderer.hpp:170`) : le protocole porte `TabId` depuis la tâche 1, l'`App` n'en gère qu'un (`kTab = 0` codé en dur). Piège déjà noté pour qui câble le J7 sans y repenser : `Loader` est PARTAGÉ par tous les onglets d'un même moteur, pas un par onglet — une requête de l'onglet B attend que celles de l'onglet A soient servies, même sans lien entre elles. | J7. |
+| Les onglets multiples (« `kMaxRenderers = 8` » cité en commentaire, `renderer.hpp:171`, dans le bloc 170-180) : le protocole porte `TabId` depuis la tâche 1, l'`App` n'en gère qu'un (`kTab = 0` codé en dur). Piège déjà noté pour qui câble le J7 sans y repenser : `Loader` est PARTAGÉ par tous les onglets d'un même moteur, pas un par onglet — une requête de l'onglet B attend que celles de l'onglet A soient servies, même sans lien entre elles. | J7. |
 
 ## 8. Le tour de correction final (22 août 2026)
 
