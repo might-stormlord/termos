@@ -27,16 +27,18 @@ attribuait, et personne ne pouvait s'en apercevoir.
 Et un outil de verification doit lui-meme etre verifie contre un cas dont on
 connait la reponse :
 
-    mkdir -p /var/tmp/essai
+    rm -rf /var/tmp/essai && mkdir -p /var/tmp/essai
     git archive <commit>^ src tests | tar x -C /var/tmp/essai
     python3 tools/balayage.py --racine /var/tmp/essai
 
 sur le commit qui a retire une orpheline connue doit la faire ressortir.
 
-⚠️ LES DEUX LIGNES VONT ENSEMBLE, ET LA PREMIERE N'EST PAS UN DETAIL. Une
-racine vide rendait « 0 candidats, dont 0 a trancher » et rc=0 -- un verdict
-vert sans avoir rien mesure. Depuis la revue finale du jalon 1, une racine
-sans fichier source sort 2 et le dit.
+⚠️ LES TROIS LIGNES VONT ENSEMBLE, ET LA PREMIERE N'EST PAS UN DETAIL. Une
+racine VIDE rendait « 0 candidats, dont 0 a trancher » et rc=0 -- un verdict
+vert sans avoir rien mesure ; une racine PEUPLEE PAR UN ESSAI PRECEDENT rend
+la reponse de cet essai-la, ce qui est pire encore parce que le chiffre a
+l'air plausible. Depuis la revue finale du jalon 1, une racine sans fichier
+source sort 2 et le dit ; le `rm -rf`, lui, reste a la charge de l'appelant.
 
 LES SEPT PIEGES, ET LES SEPT PARADES SONT DANS decl() :
   1. `return foo(x);` ressemble a une declaration -- `return` passe pour un

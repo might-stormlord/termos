@@ -92,8 +92,17 @@ constexpr int32_t kWheelScrollRows = 3;
   return height > st.rows ? height - st.rows : 0;
 }
 
-// REBORNE st.scroll AU DOCUMENT TEL QU'IL EST MAINTENANT. Rend vrai si la
-// valeur a bougé.
+// REBORNE st.scroll AU DOCUMENT TEL QU'IL EST MAINTENANT.
+//
+// NE REND RIEN, ET C'EST UNE DÉCISION (revue finale, N2). Elle rendait un
+// `bool [[nodiscard]]` « la valeur a-t-elle bougé » que son unique appelant
+// jetait par un `(void)` -- il pose `st.dirty = true` inconditionnellement à
+// la ligne suivante, donc la réponse ne pouvait servir à personne. Un
+// résultat que rien ne peut lire est exactement le défaut signature de ce
+// projet, en miniature ; et un `[[nodiscard]]` qu'on désamorce par un
+// `(void)` apprend au lecteur suivant que l'attribut est décoratif. Le
+// contraste avec `scroll_by()` juste en dessous est voulu : celle-là rend un
+// bool parce que ses appelants le LISENT (`bouge = scroll_by(...)`).
 //
 // APPELÉE APRÈS CHAQUE layout(), ET C'EST LE CORRECTIF (revue finale du
 // jalon 1, I1 de la tranche 2) : st.scroll n'était borné que par
@@ -107,11 +116,9 @@ constexpr int32_t kWheelScrollRows = 3;
 // C'est le geste EXACT du critère 3 du §14.5 (« Redimensionner : le texte
 // se replie autrement »), et ce fichier énonce deux fois le principe qu'il
 // enfreignait -- « JAMAIS UN ÉCRAN VIDE » et « jamais une grille absente ».
-[[nodiscard]] bool clamp_scroll(TabState& st) {
+void clamp_scroll(TabState& st) {
   const uint32_t max_scroll = max_scroll_of(st);
-  if (st.scroll <= max_scroll) return false;
-  st.scroll = max_scroll;
-  return true;
+  if (st.scroll > max_scroll) st.scroll = max_scroll;
 }
 
 [[nodiscard]] bool scroll_by(TabState& st, int32_t delta) {
@@ -431,7 +438,7 @@ std::string RendererCore::run() {
         // et un st.scroll hérité de l'ancienne hauteur peint un ÉCRAN
         // BLANC dès que le document RACCOURCIT (élargir la fenêtre replie
         // moins). Voir clamp_scroll() plus haut pour la mesure.
-        (void)clamp_scroll(st);
+        clamp_scroll(st);
         st.needs_layout = false;
         st.dirty = true;
         une_mise_en_page = true;

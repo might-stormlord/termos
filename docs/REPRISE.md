@@ -1515,9 +1515,19 @@ n'appelle** lui était invisible. Deux s'y cachaient (`modes_for_tests`,
 la réponse**, et `--racine` existe pour ça :
 
 ```bash
+rm -rf /var/tmp/essai && mkdir -p /var/tmp/essai      # LES TROIS LIGNES VONT ENSEMBLE
 git archive <commit>^ src tests | tar x -C /var/tmp/essai
 python3 tools/balayage.py --racine /var/tmp/essai
 ```
+
+⚠️ **La première ligne n'est pas un détail de confort.** Jusqu'à la revue finale du
+jalon 1 du navigateur, `balayage.py` sur une racine VIDE — un répertoire jetable
+disparu, un chemin mal orthographié, un `git archive` oublié — affichait
+« 0 candidats, dont 0 a trancher » et rendait **rc=0** : un verdict vert sans avoir
+rien mesuré, exactement le mensonge que ce §9 bis existe pour traquer. C'est arrivé
+pour de vrai : le bilan du jalon imprimait, en face de « 18 candidats », une commande
+qui n'en rendait aucun. Depuis, **une racine sans fichier source sort 2 et le dit** —
+`couches.py` aussi.
 
 Épreuve du 20 août, sur `0b7fdf7` — l'arbre d'avant la passe : **512 noms
 déclarés**, et les cinq objets retirés ce soir-là ressortent tous

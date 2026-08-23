@@ -11,6 +11,7 @@
 
 #include "harness.hpp"
 #include "render/surface.hpp"
+#include "web/loader/loader.hpp"
 #include "web/wire/wire.hpp"
 
 using namespace sshos;
@@ -318,6 +319,45 @@ TEST(browser_does_not_ask_the_daemon_to_wake_it_when_nothing_is_pending) {
   app.attach(host);
   app.on_resize(Size{40, 10});
   CHECK_EQ(app.refresh_ms(), -1);
+}
+
+TEST(browser_min_size_keeps_the_viewport_above_the_layout_budget_floor) {
+  // DEUX CONSTANTES DE COUCHES DIFFERENTES TIENNENT ENSEMBLE UN BUDGET DU
+  // §14.3, ET AUCUNE NE NOMMAIT L'AUTRE (revue finale, N1). La marge de
+  // `Loader::kMaxFileBytes` -- 8 Mio, choisie pour qu'un « Stop » aboutisse
+  // en moins de 100 ms -- suppose un viewport d'au moins
+  // `Loader::kMinLayoutCols` colonnes. Plus le viewport est etroit, plus
+  // `layout()` produit de rangees pour le meme document, et c'est la
+  // croissance de `rows_` qui domine le pire intervalle. Mesure a 8 Mio,
+  // dix passes : 2,9 a 40,8 ms a 24 colonnes, 43,2 a 126,9 ms a 10, et
+  // 109,1 a 254,8 ms a 5 -- le budget est franchi bien avant que la fenetre
+  // ne devienne inutilisable pour d'autres raisons.
+  //
+  // CE CAS EST LA LIAISON. Abaisser `WebApp::min_size()` sans revenir sur
+  // `kMaxFileBytes` casserait le §14.3 EN SILENCE ; ici, ca rougit.
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+
+  const Size plancher = app.min_size();
+  CHECK(plancher.w >= static_cast<int>(web::Loader::kMinLayoutCols));
+
+  // ET LA CHAINE ENTIERE, PAS SEULEMENT LA CONSTANTE : c'est le VIEWPORT
+  // annonce au moteur qui decide de la largeur de mise en page, et il vient
+  // de content_rect(), pas de min_size() directement.
+  (void)m.received();
+  app.on_resize(plancher);
+  CHECK(app.content_rect_for_tests().w >= static_cast<int>(web::Loader::kMinLayoutCols));
+
+  bool vu_viewport = false;
+  for (const auto& msg : m.received()) {
+    if (const auto* v = std::get_if<web::Viewport>(&msg)) {
+      vu_viewport = true;
+      CHECK(v->cols >= web::Loader::kMinLayoutCols);
+    }
+  }
+  CHECK(vu_viewport);   // sans lui, la boucle ci-dessus ne prouverait rien
 }
 
 TEST(browser_credits_only_after_the_frame_has_been_composed) {

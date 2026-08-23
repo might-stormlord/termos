@@ -120,19 +120,65 @@ class Loader {
   //     ~130 Mio suffisait à franchir ce même RLIMIT_AS.
   //
   // ⚠️ LA VALEUR EST CHOISIE PAR LA MESURE, PAS PAR LE GOÛT. Le §14.3 exige
-  // qu'un « Stop » aboutisse en moins de 100 ms. Pire intervalle entre deux
-  // consultations d'Interrupt pendant `layout()`, min-of-max sur trois
-  // passes, quatre formes de document (lignes courtes, un seul mot, mots de
-  // 1023 octets, un mot par ligne de 1 Mio) :
-  //     8 Mio  ->  2,4 à 32,6 ms     <- sous le budget, avec de la marge
-  //    16 Mio  ->  9,5 à 78,8 ms     <- sous le budget, sans marge
-  //    32 Mio  ->  3,1 à 230,0 ms    <- BUDGET FRANCHI
-  // 8 Mio est donc la plus grande borne qui tienne le §14.3 sur TOUTES les
-  // formes. Le jour où `layout()` cédera la main pendant la croissance de
-  // `rows_` et pendant la construction du vecteur de glyphes d'une ligne
-  // logique -- les deux seuls tronçons qui dominent encore ces chiffres --
-  // cette borne pourra remonter, et c'est la mesure qui le dira.
+  // qu'un « Stop » aboutisse en moins de 100 ms.
+  //
+  // MÉTHODE, ET ELLE COMPTE : pire intervalle entre deux consultations
+  // d'`Interrupt` pendant `layout()`, sur quatre formes de document, à
+  // `cols = 80` -- **DIX PASSES, MINIMUM ET MAXIMUM rapportés séparément
+  // pour chaque forme**. Le premier relevé de ce dossier prenait un
+  // « min-of-max sur trois passes » : trop peu de passes pour que le minimum
+  // soit stable, et un chiffre unique qui cachait l'étendue. Il avait ainsi
+  // gravé « 230,0 ms à 32 Mio » comme un fait mesuré alors que c'était du
+  // bruit, et déclaré 16 Mio « sous le budget » alors que dix passes le
+  // montrent FRANCHI. Un budget se juge sur le MAXIMUM, jamais sur un
+  // minimum ; corrigé à la revue finale (N3).
+  //
+  //                            8 Mio          16 Mio          32 Mio
+  //   lignes de 79 octets    5,6- 11,3 ms   11,6- 17,2 ms   23,0- 49,4 ms
+  //   un seul mot, aucun \n  31,7- 74,9 ms   66,0-116,1 ms  126,6-155,0 ms
+  //   mots de 1023 octets    33,5- 60,7 ms   64,1-148,7 ms  124,5-285,4 ms
+  //   un mot par ligne 1 Mio  2,3-  7,2 ms   12,2- 20,4 ms    2,9-  4,5 ms
+  //   ------------------------------------------------------------------
+  //   pire, toutes formes         74,9 ms        148,7 ms        285,4 ms
+  //                          SOUS LE BUDGET    FRANCHI         FRANCHI
+  //
+  // 8 Mio est donc la plus grande borne de cette échelle qui tienne le §14.3
+  // sur TOUTES les formes, avec une marge d'environ 1,3x au pire observé. Le
+  // jour où `layout()` cédera la main pendant la croissance de `rows_` et
+  // pendant la construction du vecteur de glyphes d'une ligne logique -- les
+  // deux seuls tronçons qui dominent encore ces chiffres, et qu'aucun `poll()`
+  // ne peut couper -- cette borne pourra remonter, et c'est la mesure qui le
+  // dira.
   static constexpr size_t kMaxFileBytes = 8u * 1024u * 1024u;
+
+  // ⚠️ LA MARGE CI-DESSUS DÉPEND DE LA LARGEUR DU VIEWPORT, ET RIEN NE LE
+  // DISAIT. C'est le vrai danger de la constante précédente : deux valeurs de
+  // COUCHES DIFFÉRENTES tiennent ensemble un budget du §14.3, et aucune des
+  // deux ne nommait l'autre. Plus le viewport est étroit, plus `layout()`
+  // produit de rangées pour le même document -- et c'est la croissance de
+  // `rows_` qui domine le pire intervalle. Mesuré à 8 Mio, dix passes :
+  //
+  //     cols=5    109,1 à 254,8 ms   <- BUDGET FRANCHI sur les QUATRE formes
+  //     cols=10    43,2 à 126,9 ms   <- BUDGET FRANCHI sur deux formes
+  //     cols=20     3,2 à  68,3 ms   <- tient, sans marge
+  //     cols=24     2,9 à  40,8 ms   <- tient
+  //     cols=80     0,7 à  74,9 ms   <- tient
+  //
+  // (Même méthode : dix passes, quatre formes, minimum et maximum.)
+  //
+  // LA GARANTIE VIENT DU NAVIGATEUR, PAS D'ICI : `WebApp::min_size()`
+  // (`apps/browser/browser.hpp`) rend `{24, 6}`, `wm/window.cpp`
+  // (`frame_min`/`clamp_to`) refuse de descendre une fenêtre sous son
+  // minimum, et `content_rect()` garde TOUTE la largeur cliente. Le moteur ne
+  // peut donc jamais recevoir moins de 24 colonnes.
+  //
+  // CE COUPLAGE EST TENU PAR UN CAS, PAS PAR CE COMMENTAIRE :
+  // `browser_min_size_keeps_the_viewport_above_the_layout_budget_floor`
+  // (tests/test_browser.cpp) échoue si le plancher du navigateur descend sous
+  // cette valeur. Abaisser `min_size()` sans revenir ici casserait le §14.3
+  // en silence -- exactement ce que ce projet a déjà payé avec deux
+  // constantes de protocole entretenues à la main.
+  static constexpr uint16_t kMinLayoutCols = 24;
 
  private:
   struct Pending {
