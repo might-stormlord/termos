@@ -814,7 +814,7 @@ l'usage réel. Ils sont tous dans l'historique de `m1-noyau`.
 | **La molette** | `Session::on_mouse` posait un invariant pour le glisser-déposer — « au-delà, tout est un appui » — et rejetait tout le reste **avant** la distribution aux fenêtres. Le terminal savait pourtant déjà faire défiler son historique, et Fichiers sa liste : deux fonctions complètes **sans en recevoir une seule**. La molette va désormais à la fenêtre **sous le pointeur**, sans lui donner le focus et sans prendre la souris. Même famille que le §9 bis, vue depuis le chemin d'ENTRÉE : les tests unitaires appelaient `Terminal::on_mouse` en direct, sans passer par le bureau | `2b4dfc0` |
 | **Le démon survit au tueur de mémoire, et se dit** | Une session de travail a disparu sans laisser de trace : ni `dmesg` dans le conteneur, ni image mémoire, ni journal. `run_daemon()` se pose donc à `oom_score_adj = -1000` (mesuré avant : 6,4 Mo pour un `oom_score` de 666, contre 704 pour un processus de 543 Mo). **Le réglage s'hérite et survit à `execve`** : les trois endroits qui donnent naissance à un processus étranger le rendent (`Pty`, le lanceur de mise à jour, `spawn_detached`), sans quoi un `make -j12` lancé dans une fenêtre deviendrait immortel. Et un journal — `<données>/journal.log` — dit `demarrage pid=…` puis la raison de l'arrêt. **Ce qu'il ne peut pas dire est ce qui le rend utile :** un SIGKILL n'écrit rien, donc une vie qui commence et ne se termine par aucune ligne EST la signature d'une mort brutale | `2f4232d` |
 | **Coller, et pouvoir copier** | Coller ne faisait **rien**, et n'avait jamais rien fait : `Session::on_input` démontait `InputEvent` par une chaîne de `get_if` et oubliait le collage (§9 bis, n° 16). Le terminal l'écrit maintenant à l'invité, encadré si et seulement si l'invité a demandé le mode 2004, l'encadrement s'ouvrant au premier morceau et ne se fermant qu'au dernier. **Tout octet de contrôle est retiré** sauf tabulation et fins de ligne : un `\033]0;` collé renommerait la fenêtre, un `\033[201~` fabriqué refermerait l'encadrement et rendrait exécutable tout ce qui suit. Pendant une saisie du bureau, le collage va dans le **champ** — coller un chemin dans la roue plutôt que le retaper. **Le garde permanent est au §9 bis** | `6828642` |
-| **Copier : la question reste ouverte** | Le bureau capte la souris (`?1002h`), ce qui neutralise la sélection native du terminal — on ne peut pas sélectionner pour copier ailleurs. La bascule `^A m` (« Souris : bureau ou terminal ») rend la souris au terminal, et elle avait été ajoutée au menu ; **l'utilisateur l'a refusée** : *« j'ai toujours une souris donc… »* — il ne veut pas troquer la souris contre la sélection, il veut les deux. L'entrée de menu a été retirée, **puis la bascule elle-même** : sous Konsole, `Maj`+glisser rend la sélection native **sans** couper le tracking, donc le troc qu'elle propose n'a aucune contrepartie ici — et il enferme (« je suis coincé dans le mode pas de souris »). Sont partis avec elle : `Action::ToggleMouse`, `^A m`, sa ligne d'aide, et **tout le mécanisme hors-bande** (`take_out_of_band`, `out_of_band_`, la concaténation devant la trame) dont elle était le SEUL producteur — le garder aurait fabriqué le code sans appelant du §9 bis. La spec §7.2, qui la prescrivait depuis le 10 août, porte désormais une annotation datée plutôt qu'une réécriture. Une conception complète a été explorée (sélection possédée par le bureau, presse-papiers interne, OSC 52, fenêtre « texte nu ») et **délibérément NON construite** : l'utilisateur est sous **Konsole**, dont le `Maj`+glisser rend la sélection native sans coûter la souris du bureau, et il a confirmé que « le copier collé fonctionne ». Onze fichiers pour une question qui ne se pose plus. ⚠️ **Si elle revient**, le point qui décide est que `Maj`+glisser sélectionne la trame COMPOSÉE — bordures, panneau, fenêtres voisines — parce que nos trames positionnent le curseur au lieu d'émettre des lignes ; le bureau doit alors posséder la sélection lui-même, et le créneau existe déjà, tout fait, là où `Terminal::on_mouse` jette les évènements quand l'invité ne suit pas la souris | `666de42` |
+| **Copier : la question reste ouverte** 🔴 **PÉRIMÉ LE 21 AOÛT 2026, CONCLUSION INVERSÉE** | ⚠️ **LIRE CECI AVANT LA CELLULE.** « Il a confirmé que le copier collé fonctionne » : c'est le **COLLER** qui fonctionne. **Copier depuis le terminal ne marche pas chez cet utilisateur** (cause non diagnostiquée) — le repli « `Maj`+glisser suffit » sur lequel reposait le « non » n'existe donc pas ici, et « non » voulait dire « un navigateur dont on ne peut rien copier ». La décision **17.2 de la spec du navigateur est tranchée « oui »** : le bureau POSSÈDE la sélection, le démon fabrique lui-même l'OSC 52 à partir d'une chaîne validée. ⚠️ **Conséquence à honorer dès le J4** : la correspondance **cellule → nœud** doit exister dès la première ligne de peinture, elle ne se reconstitue pas après coup — voir `docs/REPRISE-NAVIGATEUR.md` §2 et le bandeau en tête de ce fichier. Le récit qui suit reste exact comme récit ; c'est sa conclusion qui ne vaut plus. **Récit :** Le bureau capte la souris (`?1002h`), ce qui neutralise la sélection native du terminal — on ne peut pas sélectionner pour copier ailleurs. La bascule `^A m` (« Souris : bureau ou terminal ») rend la souris au terminal, et elle avait été ajoutée au menu ; **l'utilisateur l'a refusée** : *« j'ai toujours une souris donc… »* — il ne veut pas troquer la souris contre la sélection, il veut les deux. L'entrée de menu a été retirée, **puis la bascule elle-même** : sous Konsole, `Maj`+glisser rend la sélection native **sans** couper le tracking, donc le troc qu'elle propose n'a aucune contrepartie ici — et il enferme (« je suis coincé dans le mode pas de souris »). Sont partis avec elle : `Action::ToggleMouse`, `^A m`, sa ligne d'aide, et **tout le mécanisme hors-bande** (`take_out_of_band`, `out_of_band_`, la concaténation devant la trame) dont elle était le SEUL producteur — le garder aurait fabriqué le code sans appelant du §9 bis. La spec §7.2, qui la prescrivait depuis le 10 août, porte désormais une annotation datée plutôt qu'une réécriture. Une conception complète a été explorée (sélection possédée par le bureau, presse-papiers interne, OSC 52, fenêtre « texte nu ») et **délibérément NON construite** : l'utilisateur est sous **Konsole**, dont le `Maj`+glisser rend la sélection native sans coûter la souris du bureau, et il a confirmé que « le copier collé fonctionne ». Onze fichiers pour une question qui ne se pose plus. ⚠️ **Si elle revient**, le point qui décide est que `Maj`+glisser sélectionne la trame COMPOSÉE — bordures, panneau, fenêtres voisines — parce que nos trames positionnent le curseur au lieu d'émettre des lignes ; le bureau doit alors posséder la sélection lui-même, et le créneau existe déjà, tout fait, là où `Terminal::on_mouse` jette les évènements quand l'invité ne suit pas la souris | `666de42` |
 | **Un demon lent ne coute plus le bureau** | Redemarrer apres une mise a jour rendait la main au shell : le client accordait au demon neuf **50 tentatives a 20 ms, soit une seconde pile**, alors que le journal montre un retour a **13 secondes**. Deux choses rendaient le defaut introuvable. Le geste vivait dans `src/main.cpp`, que `CMakeLists` retire de `sshos_core` — **aucun test ne pouvait l'atteindre** ; il vit desormais dans `src/client/launch.cpp`, avec une couture pour le lanceur, un budget de **30 s** et un mot a l'utilisateur passe une seconde (« le demon met du temps a demarrer, patience... »). Et le journal s'ouvrait **apres** le `bind`, si bien qu'un demon qui n'arrivait pas a demarrer sortait sans rien ecrire nulle part — `spawn_detached` redirige deja ses 0/1/2 vers `/dev/null`. Il s'ouvre avant, et une adresse deja prise laisse une ligne. ⚠️ **Le correctif ne sauve pas LA mise a jour qui l'installe** : c'est le client d'AVANT qui redemarre, avec son budget d'une seconde. Sonde : `tools/verif_redemarrage_lent.py` | `5b792e6`, `843919a` |
 | **La mise a jour dit ou elle en est** | Cinq libelles couvraient une a deux minutes : « compilation... » restait fige, et rien ne distinguait un travail qui avance d'un travail bloque. **Aucun chiffre n'est invente** : `cmake --build` ecrit deja « [ 57%] » et le lanceur de tests une ligne par cas, le total se comptant sur l'arbre sorti. Un surveillant de fond replie les deux sur l'echelle du travail entier et ecrit `progress=` dans l'etat ; le C++ **lit** et refuse tout ce qui n'est pas un entier de 0 a 100, comme pour les numeros de version. La barre prend **la place des boutons**, qu'une progression n'a pas : la boite ne change donc pas de hauteur, et le chiffre est calibre sur « 100% » pour qu'elle ne se decale pas de 9 a 10 pour cent. Sans chiffre, **aucune barre**. La jauge de `shell/sysinfo.cpp` devient `render/gauge.cpp`, partagee. Sonde : `tools/verif_progression.py` | `abd6ae4`, `40c8a1f` |
 | **Le terminal s'ouvre chez vous** | Il s'ouvrait dans `/` : `become_daemon()` fait `chdir("/")` et le répertoire courant s'hérite. `PtySpawn` gagne un `cwd` (échec ignoré — un dossier effacé ne doit pas coûter la fenêtre), le défaut est `home_dir()` lu dans `getpwuid()`, et une case **`[*]`** dans la barre d'onglets, juste avant le `+`, ouvre une saisie en place qui prend toute la barre. ASCII assumé : `U+2699` est un emoji, rendu sur une ou deux colonnes selon le terminal, et la barre se décalerait. Persisté dans `<données>/config` (`cle = valeur`, écrit par temporaire + `rename()`) | `d40a1ba` |
@@ -1400,10 +1400,10 @@ python3 -u /var/tmp/ma_campagne.py > camp.log  # jamais derrière un tube
   redémarrage vérifié ne voyait rien du défaut du compteur (§2 sexies), qui ne se
   manifeste qu'au second d'une même session cliente.
 - **`tools/balayage.py`** — les fonctions déclarées dans `src/**.hpp` sans appelant
-  de production, avec ses **cinq** pièges en docstring, une liste d'exemption
+  de production, avec ses **sept** pièges en docstring, une liste d'exemption
   nommée, un `--strict` qui sort non nul, et un `--racine` pour l'éprouver contre
-  un arbre dont on connaît la réponse. **C'est le seul des trois qui ait déjà menti
-  deux fois** (§9 bis).
+  un arbre dont on connaît la réponse. **C'est le seul des trois qui ait déjà été
+  pris en défaut cinq fois** (§9 bis).
 
 > ⚠️ **`/var/tmp`, pas `/tmp`.** `/tmp` est un tmpfs de 2,7 Go sur cette machine :
 > une compilation d'essai l'a rempli, et cmake a annoncé un compilateur cassé.
@@ -1513,12 +1513,18 @@ python3 tools/balayage.py --strict   # sort non nul si un candidat n'est pas exe
 
 Il vivait ici, dans un bloc de markdown, comme y vivaient `sonde.py` et
 `mutation.py` avant le §8 ter. **Un outil de vérification qu'on ne peut ni lancer
-ni éprouver dérive** — et celui-ci l'a fait deux fois, sans que personne ne puisse
-s'en apercevoir (les deux démonstrations sont plus bas). Le sortir d'ici est le
+ni éprouver dérive** — et celui-ci l'a fait **cinq** fois, sans que personne ne
+puisse s'en apercevoir (les deux plus anciennes sont démontrées plus bas ; les trois
+autres datent du jalon navigateur, voir plus bas et `docs/REPRISE-NAVIGATEUR.md`
+§4 piège 4). Le sortir d'ici est le
 même geste que pour les deux autres, pour la même raison.
 
-Sa docstring porte les **cinq pièges** et les cinq parades. Les quatre premiers
-sont d'anciens acquis ; le cinquième a été trouvé en le rejouant le 20 août :
+Sa docstring porte les **sept pièges** et les sept parades (`grep -n PIEGES
+tools/balayage.py`). Les quatre premiers sont d'anciens acquis ; le cinquième a été
+trouvé en le rejouant le 20 août ; les **sixième et septième** l'ont été pendant le
+jalon navigateur (`5b200c7`) — un `[[nodiscard]]` en tête de ligne rendait la
+déclaration INVISIBLE, et un `using Base::methode;` fabriquait un candidat fantôme
+`operator`. Le cinquième :
 
 > **Un appel précédé d'un opérateur passait pour une déclaration**, et l'appel
 > était alors **jeté** — donc une fonction bel et bien appelée ressortait comme
@@ -1594,7 +1600,14 @@ dans le code — `--strict` ne les compte pas :
 | `ambiguous_wide()` | Un getter que la production court-circuite : `width.cpp` lit directement le global `g_ambiguous_wide` |
 | `Fd::valid()` | Le vocabulaire d'un type RAII d'usage général, contrepartie de `get()` et `reset()`. La production lève à la construction plutôt que de rendre un `Fd` invalide, d'où l'absence d'appelant ; le suffixer serait laid et se retournerait contre le premier site de production qui en aura besoin |
 
-> 🔴 **Les deux fois où cet outil a menti, et c'est démontré.**
+> 🔴 **Les CINQ fois où cet outil a été pris en défaut. Les deux premières sont
+> démontrées ici ; les trois autres datent du jalon navigateur (22 août 2026) :**
+> (3) `[[nodiscard]]` en tête de ligne rendait **17 déclarations INVISIBLES**, sans
+> qu'aucune sortie ne le signale — corrigé à `5b200c7` ; (4) `using Base::methode;`
+> fabriquait un candidat fantôme `operator`, présent dans la sortie depuis la
+> tâche 1 — même commit ; (5) **sur une racine vide il affichait « 0 candidats,
+> dont 0 a trancher » en rendant rc=0**, un verdict vert sans avoir rien mesuré —
+> corrigé à `0db76f3` (c'est le cas déjà raconté plus haut dans ce même §9 bis).
 >
 > **La version publiée jusqu'au 15 août 2026** n'enregistrait une déclaration que
 > si la ligne finissait par `;` — or les quatre orphelines retirées ce jour-là sont
@@ -1879,7 +1892,7 @@ Ce que les sept jalons ont appris, et qui vaut pour la suite :
 
 1. **Du code né sans appelant ne se signale qu'en faisant tourner le vrai
    logiciel — ou en le cherchant exprès. Vingt-quatre fois à ce jour.** La liste,
-   l'outil de balayage (`tools/balayage.py`) et ses cinq pièges sont au **§9 bis**,
+   l'outil de balayage (`tools/balayage.py`) et ses sept pièges sont au **§9 bis**,
    qui est la section la plus rentable de ce dossier.
 2. **Le plan liste les fichiers neufs, pas ceux qu'il faut brancher.** Quatre
    tâches du jalon 3 ont débordé de leur périmètre annoncé, toujours pour cette
@@ -1899,10 +1912,15 @@ Ce que les sept jalons ont appris, et qui vaut pour la suite :
 
 ## 11. Le chantier navigateur — où en est-on
 
-🔵 **Jalon 1 (« la fenêtre et le tuyau ») LIVRÉ le 22 août 2026.** Quatorze tâches, 1 561 cas de
-test, 0 échec en Release et sous ASan/UBSan. Le Navigateur existe dans le menu, tourne dans
-son propre processus, affiche un fichier texte local replié à sa largeur, défile, se
+🔵 **Jalon 1 (« la fenêtre et le tuyau ») LIVRÉ le 22 août 2026.** Quatorze tâches, **1 579**
+cas de test, 0 échec en Release et sous ASan/UBSan. Le Navigateur existe dans le menu, tourne
+dans son propre processus, affiche un fichier texte local replié à sa largeur, défile, se
 redimensionne, et sa mort ne coûte ni le bureau, ni un zombie, ni une boucle active.
+
+⚠️ **Ce total périme à chaque commit. Le recompter, jamais le citer :**
+`grep -ch '^TEST(' tests/*.cpp | awk '{s+=$1} END {print s}'`. C'est le troisième total
+publié de ce dossier, et le seul qui n'ait jamais porté cet avertissement — il annonçait
+1 561 alors que la suite en comptait 1 579.
 
 ⚠️ **Le dossier de ce chantier a désormais son propre fichier : `docs/REPRISE-NAVIGATEUR.md`.**
 Il porte les quatre décisions verrouillées, les deux décisions du §17 et ce qui les a
@@ -1937,7 +1955,7 @@ le DOM, CSS, JS et TLS auront chacun leur spec de jalon, sur le gabarit de
 2. **Tout `src/**/*.cpp` est lié dans le démon.** Aucun constructeur global non trivial dans
    `src/web/` — il s'exécuterait au démarrage du bureau.
 3. **`U+2580` n'est pas East Asian Narrow.** Unicode le classe *Ambiguous* ; il est étroit
-   ici seulement parce que `kAmbiguous` (`src/render/width.cpp:31-36`) omet les Block
+   ici seulement parce que `kAmbiguous` (`src/render/width.cpp:33-37`) omet les Block
    Elements. Toute levée de la règle 3 de `diff.cpp` est une **exception écrite et testée**,
    jamais un constat — et elle vient **après** `tests/test_diff_roundtrip.cpp`, l'oracle qui
    rejoue le diff dans notre propre émulateur VT.
