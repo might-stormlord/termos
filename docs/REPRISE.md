@@ -53,7 +53,9 @@
 > exécutables de CMake (`termos`, `termos_tests`).
 >
 > **Ce qui N'A PAS changé, et c'est délibéré :** le namespace C++ `sshos`
-> (1 978 occurrences dans 129 fichiers, invisible hors du dépôt), la cible
+> (168 fichiers de `src/`+`tests/` portent `namespace sshos` au 22 août 2026 —
+> `grep -rl 'namespace sshos' src tests | wc -l` ; ⚠️ ce nombre croît, le
+> recompter, et il est invisible hors du dépôt), la cible
 > `sshos_core`, `project(sshos)`, les sockets abstraits et chemins temporaires
 > des tests, et **les plans et specs datés de `docs/superpowers/`** — ce sont
 > des documents d'archive qui décrivent ce qui a été fait sous le nom de
@@ -75,18 +77,32 @@
 > `tools/install.sh` arrête l'ancien démon puis retire ses cinq fichiers —
 > l'arrêt AVANT le retrait, un démon dont on efface le binaire ne peut plus se
 > relancer.
+>
+> ⚠️ **RÈGLE DE LECTURE POUR TOUT CE DOCUMENT.** Les sections antérieures au
+> 21 août écrivent encore `sshos` là où la commande, le binaire, les variables
+> `SSHOS_*` et les chemins d'installation s'appellent désormais `termos` /
+> `TERMOS_*` — une trentaine d'occurrences, au §2 ter, au §2 quater, au §3, au
+> §5… **Sauf mention contraire, lire `sshos` comme `termos` partout où il
+> désigne un exécutable, une variable d'environnement ou un chemin.** Mesuré sur
+> l'installé : `~/.local/bin/termos`, `TERMOS_BOOT_ID`, `TERMOS_EXE`,
+> `~/.local/share/termos/`, `libexec/termos-update`, `libexec/termos-version`.
+> Les SEULES occurrences à ne PAS traduire sont le namespace C++ `sshos`, la
+> cible `sshos_core`, `project(sshos)`, l'URL du dépôt GitHub, et les citations
+> d'archive datées (noms de fichiers de sauvegarde, chemins gravés dans un blob
+> purgé). **Les chemins et les binaires du §2, eux, ont été corrigés** : ils
+> sont les trois premières commandes d'un contexte neuf.
 
 > Document destiné à un contexte neuf. Il suppose zéro connaissance préalable de la
 > conversation qui a produit le projet. Tout ce qui suit a été vérifié, pas supposé :
 > quand un fait vient d'une mesure, la mesure est citée.
 >
-> **Dernière mise à jour :** 20 août 2026, branche `m1-noyau`. **Le dépôt est publié :**
+> **Dernière mise à jour :** 22 août 2026, branche `m1-noyau`. **Le dépôt est publié :**
 > <https://github.com/might-stormlord/sshos> — public, sous AGPL-3.0. Le §2 bis dit
 > comment, et surtout ce que la publication a changé dans l'historique.
-> **1311 tests au vert** en `Release` comme sous ASan/UBSan, 0 avertissement, et
+> **1579 tests au vert** en `Release` comme sous ASan/UBSan, 0 avertissement, et
 > **aussi dans un conteneur `ubuntu:26.04` nu** (mesure du conteneur : 15 août,
 > elle portait alors sur 1146 cas). Arbre de travail propre.
-> **275 commits** sur `m1-noyau`, 124 fichiers dans `src/`, version **1.39**.
+> **349 commits** sur `m1-noyau`, 152 fichiers dans `src/`, version **1.113**.
 > ⚠️ **Ces quatre nombres périment à chaque commit. Les recompter, jamais les
 > citer** — c'est la seule discipline qui tienne, et ce dossier a déjà menti trois
 > fois sur des totaux :
@@ -156,7 +172,7 @@ tâches.
 - **Langage :** C++20, zéro dépendance externe (pas de gtest, pas de ncurses, pas de fmt).
   Uniquement la bibliothèque standard et l'API POSIX/Linux.
 - **Cible :** glibc/Linux (`epoll`, `signalfd`, `timerfd`, sockets UNIX abstraits).
-- **Dépôt :** `/home/storm/dev/ssh_os_2.0`, branche de travail `m1-noyau` (base `main`).
+- **Dépôt :** `/home/storm/dev/termos`, branche de travail `m1-noyau` (base `main`).
   **Distant :** <https://github.com/might-stormlord/sshos>, public, AGPL-3.0.
 
 > ⚠️ Il existe un ancien projet Rust dans `/home/storm/dev/ssh_os`. **On n'en reprend rien.**
@@ -189,7 +205,7 @@ complet.
 > manipulation de git**.
 
 ```bash
-cd /home/storm/dev/ssh_os_2.0
+cd /home/storm/dev/termos
 
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j"$(nproc)"
@@ -205,36 +221,38 @@ cmake --build build-debug -j"$(nproc)"
 > rien perdre.
 
 ```bash
-./build-release/sshos              # lance le bureau (démarre le démon si besoin)
-./build-release/sshos --status     # « demon actif (pid N) » ou « aucun demon »
-./build-release/sshos --kill       # arrête le démon
-./build-release/sshos --daemon     # démarre le démon sans s'attacher
+./build-release/termos              # lance le bureau (démarre le démon si besoin)
+./build-release/termos --status     # « demon actif (pid N) » ou « aucun demon »
+./build-release/termos --kill       # arrête le démon
+./build-release/termos --daemon     # démarre le démon sans s'attacher
 ```
 
 ```bash
-./build-release/sshos_tests            # 36,4 s (mesure du 20 août au soir)
-./build-debug/sshos_tests              # 65,0 s (ASan + UBSan ; 47,3 s le 15 août)
-./build-release/sshos_tests files_     # filtre par sous-chaîne du nom
+./build-release/termos_tests           # 37,7 s (mesure du 22 août au soir)
+./build-debug/termos_tests             # 92,1 s (ASan + UBSan ; 65,0 s le 20 août)
+./build-release/termos_tests files_    # filtre par sous-chaîne du nom
 ```
 
-**Attendu : `1311 cas, 0 en echec, 0 assertions echouees`,** en Release comme en
-Debug, avec 0 avertissement de compilation (`-Wall -Wextra -Wpedantic -Werror`).
+**Attendu : `1579 cas, 0 en echec, 0 assertions echouees`** (au 22 août 2026 —
+⚠️ **ce nombre périme à chaque commit, le recompter**, voir l'encadré ci-dessous),
+**en Release comme en Debug**, avec 0 avertissement de compilation
+(`-Wall -Wextra -Wpedantic -Werror`).
 
-> Le binaire de test s'appelle **`sshos_tests`** (pas `sshos-test`). Erreur commise
+> Le binaire de test s'appelle **`termos_tests`** (pas `termos-test`). Erreur commise
 > plusieurs fois.
 
 > ⚠️ **Ce total périme à chaque commit qui ajoute un cas, et il a déjà menti deux
 > fois** — « 189 cas » puis « 1120 cas », chaque fois assez longtemps pour qu'un
 > contexte neuf puisse croire avoir tout cassé. Le compter plutôt que le croire :
 > `grep -ch '^TEST(' tests/*.cpp | awk '{s+=$1} END {print s}'` doit rendre le
-> même nombre que la ligne de bilan de `sshos_tests`. Au 21 août : **1311**.
+> même nombre que la ligne de bilan de `termos_tests`. Au 22 août : **1579**.
 >
 > ⚠️ **`-h`, et pas un découpage sur `:`.** La version qu'a portée ce dossier
 > jusqu'au 20 août 2026 faisait `grep -c ... | awk -F: '{s+=$2}'`. Or `grep -c`
 > ne préfixe le nom du fichier **que lorsqu'il en reçoit plusieurs** : sur un
 > seul, il imprime le compte nu, `$2` est vide, et le total tombe
-> silencieusement à **zéro**. Ça ne se voyait pas ici — `tests/` porte 57
-> fichiers `test_*.cpp` — mais la même ligne, recopiée dans `tools/update.sh` pour
+> silencieusement à **zéro**. Ça ne se voyait pas ici — `tests/` porte 72
+> fichiers `test_*.cpp` (`ls tests/test_*.cpp | wc -l`) — mais la même ligne, recopiée dans `tools/update.sh` pour
 > dessiner une barre de progression, a rendu 0 et effacé la barre sans rien dire.
 > Deuxième outil de vérification de ce dossier pris en défaut, après le balayage
 > du §9 bis — qui l'a d'ailleurs été **une seconde fois** le 20 août, pour une
@@ -243,11 +261,11 @@ Debug, avec 0 avertissement de compilation (`-Wall -Wextra -Wpedantic -Werror`).
 
 ### Le geste de vérification à la main
 
-1. `./build-release/sshos`
+1. `./build-release/termos`
 2. `Ctrl+A` puis `Espace` ouvre le menu ; filtrer au clavier, `Entrée` lance.
 3. Dans un Terminal, poser une marque : `MARQUE=persiste`.
 4. **Fermer la fenêtre du terminal** — ou `Ctrl+Q`, qui détache explicitement.
-5. Relancer `./build-release/sshos` → `echo $MARQUE` répond `persiste`.
+5. Relancer `./build-release/termos` → `echo $MARQUE` répond `persiste`.
 
 `Ctrl+Q` **détache** et ne détruit rien ; détruire la session pour de bon se demande
 par l'entrée « Fermer la session » du menu, qui pose une confirmation.
@@ -492,8 +510,8 @@ Le chemin d'installation pose le binaire **et** les scripts d'un coup — il n'a
 à s'auto-remplacer en cours de route.
 
 ```bash
-cd /home/storm/dev/ssh_os_2.0
-cmake --build build-release -j"$(nproc)" && ./build-release/sshos_tests
+cd /home/storm/dev/termos
+cmake --build build-release -j"$(nproc)" && ./build-release/termos_tests
 sh tools/install.sh --yes --source local --local-tree .
 ```
 
