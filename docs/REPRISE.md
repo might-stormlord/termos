@@ -1747,7 +1747,8 @@ un bureau qu'on n'a pas levé.*
 > **Comment vérifier qu'une sonde est sûre, avant de la lancer :** relever le pid
 > du bureau installé (`~/.local/bin/termos --status` — **le LANCEUR**, jamais
 > `~/.local/libexec/termos`, qui répond « aucun demon » alors que le bureau
-> tourne : §9), lancer la sonde, et vérifier que le pid vit toujours. C'est ce qui a été fait pour chacune des cinq.
+> tourne : §9), lancer la sonde, et vérifier que le pid vit toujours. C'est ce qui a
+> été fait pour chacune des cinq.
 
 ### Les fils laissés en l'air le 19 août au soir
 
