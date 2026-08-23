@@ -16,7 +16,7 @@ carte, les pièges qui ont coûté quelque chose, et le bilan mesuré.
 **État au 22 août 2026 : le jalon 1 est livré.** Le Navigateur existe dans le menu, tourne
 dans son propre processus, affiche un fichier texte local replié à la largeur de sa fenêtre,
 défile, se redimensionne, et sa mort (crash ou blocage) ne coûte ni le bureau, ni un zombie,
-ni une boucle active. Quatorze tâches (0 à 12, plus 9 bis -- voir `ls .superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/task-*-brief.md`), 1 561 cas de test, 0 échec en Release et sous ASan/UBSan.
+ni une boucle active. Quatorze tâches (0 à 12, plus 9 bis -- voir `ls .superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/task-*-brief.md`), **1 579** cas de test, 0 échec en Release et sous ASan/UBSan.
 
 ---
 
@@ -204,7 +204,7 @@ chaque vérification vivent dans la section « Tour de correction 1 » du rappor
 
 ## 5. Les sondes de bout en bout
 
-Quatre outils versionnés, tous à REJOUER plutôt qu'à croire. Aucun ne touche le bureau réel :
+Sept outils versionnés, tous à REJOUER plutôt qu'à croire. Aucun ne touche le bureau réel :
 `sonde.spawn()` isole son démon d'essai par `TERMOS_BOOT_ID`.
 
 ⚠️ **Avant ET après chaque sonde, relever le pid du bureau réel par le LANCEUR installé**
@@ -216,6 +216,9 @@ session de travail de l'utilisateur.
 |---|---|
 | `tools/verif_navigateur.py` | Critères 1 et 2 : le Navigateur s'ouvre **au clic** dans le menu, et `file:///etc/os-release` s'affiche vraiment, replié à la largeur de la fenêtre. |
 | `tools/verif_criteres_j1.py` | Critères 3, 4 et 5 : redimensionner replie autrement, `PgDn`/molette défilent dans le moteur, fermer la fenêtre fait disparaître `--web-renderer` sans zombie. |
+| `tools/verif_moteur_meurt.py` | Le premier des trois chemins de mort (tâche 5, `799bedb`) : un moteur tué à la main (`kill -9`, la simulation d'un OOM-kill) ne coûte ni le bureau, ni un zombie, ni un écran blanc, ni une boucle active. Verdict : `MORT DU MOTEUR VERIFIEE`. |
+| `tools/verif_moteur_bloque.py` | Le deuxième (tâche 11, `66d98ba`) : un moteur VIVANT mais `SIGSTOP`é fait apparaître la bande `[Attendre] [Arrêter]`, la cadence du bureau NE BOUGE PAS pendant l'attente (jiffies mesurés), et `[Arrêter]` est le SEUL chemin qui tue. ⚠️ `SIGSTOP` est asynchrone : la sonde polle la colonne `STAT` de `ps` jusqu'à `T` avant d'envoyer le moindre geste. Verdict : `MOTEUR BLOQUE VERIFIE`. |
+| `tools/verif_pair_felon.py` (+ `tools/pair_felon.cpp`) | Le troisième (tour final, `ec54b1c`) — **la sonde que le ruling F-R2 exigeait pour le C1/I1** : un pair qui écrit sans fin ne gèle pas le bureau. Elle pilote un client félon, pas un moteur félon (depuis `engine_exe_path()` on ne peut plus substituer le binaire du moteur ; la socket, elle, est ABSTRAITE, donc tout processus du même uid l'ouvre). Ce qui discrimine est le PLUS LONG SILENCE, pas le total. Verdict : `PAIR FELON SURVECU`. |
 | `tools/verif_contrepression.py` | ⚠️ **CORRIGÉ AU TOUR DE CORRECTION 1 (revue, I5)** : un client qui ne lit jamais ne fait pas tomber le démon (`Dirty` observable et absent). Ce qu'elle ne prouve **pas** : que la file `client->out` reste bornée — sa PROFONDEUR n'est mesurée nulle part, et ce scénario précis (le client cesse de lire, donc `push()` cesse d'être appelé) ne peut de toute façon jamais approcher le plafond de 1 Mio. Voir la section « Tour de correction 1 » du rapport, constat I5, pour la dérivation complète. |
 | `tools/mesure_bande_passante.py` | Les octets par cellule d'un repeint complet, du plus PETIT défilement réellement disponible (un cran de molette, 3 rangées — il n'existe aucune commande d'une seule ligne au J1), d'une frappe dans la barre d'URL. |
 
@@ -230,11 +233,11 @@ ci-dessous sont celles à rejouer, jamais un chiffre à recopier.
 
 | Mesure | Valeur (22 août 2026) | Commande |
 |---|---|---|
-| ⚠️ Tâches livrées — **CORRIGÉ AU TOUR DE CORRECTION 1 (M1) : 12 était faux** | **14** (0 à 12, plus 9 bis) | `ls .superpowers/sdd/.../task-*-brief.md \| wc -l` |
-| Cas de test, total dépôt | **1 578** (1 561 avant le tour de correction final) | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
-| Cas ajoutés par ce jalon | **244** (116 `web_` + 122 `browser_` + 6 `drain_`), contre le même compte à `eb4674d` (1 334) | idem |
-| Suite, Release | **1 578 cas, 0 échec**, ~37,3 s | `./build-release/termos_tests` |
-| Suite, Debug (ASan+UBSan) | **1 578 cas, 0 échec**, ~85,8 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| ⚠️ Tâches livrées — **CORRIGÉ AU TOUR DE CORRECTION 1 (M1) : 12 était faux** | **14** (0 à 12, plus 9 bis) | `ls .superpowers/sdd/2026-08-21-navigateur-j1-fenetre-et-tuyau/task-*-brief.md \| wc -l` |
+| Cas de test, total dépôt | **1 579** (1 561 à `751c082`, avant le tour de correction final) | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **245** (116 `web_` + **123** `browser_` + 6 `drain_`), contre le même compte à `eb4674d` (1 334) — et 1 334 + 245 = 1 579, sans reste : aucun cas d'avant le jalon n'a été retiré | idem |
+| Suite, Release | **1 579 cas, 0 échec**, ~38 s | `./build-release/termos_tests` |
+| Suite, Debug (ASan+UBSan) | **1 579 cas, 0 échec**, ~92 s, 0 rapport sanitizer | `./build-debug/termos_tests` |
 | ⚠️ Avertissements de compilation — **NON RE-DÉRIVABLE JUSQU'AU TOUR DE CORRECTION FINAL (M3 de la tranche 5)** : sur un arbre à jour, `cmake --build` ne recompile rien et n'émet donc zéro avertissement de façon VACUE. La commande ci-contre reconstruit TOUT dans un répertoire neuf, hors de l'arbre. | **0** (`-Wall -Wextra -Wpedantic -Werror`), sur une reconstruction complète | `cmake -S . -B /var/tmp/rebuild -DCMAKE_BUILD_TYPE=Release && cmake --build /var/tmp/rebuild -j"$(nproc)" 2>&1 \| grep -cE 'warning:\|error:'` |
 | `couches.py --strict` | **0 arête interdite** (1 exemption nommée : `web/renderer -> daemon` pour `Journal`) | `python3 tools/couches.py --strict` |
 | ⚠️ `couches.py --essai` — **CRITÈRE INVERSÉ À LA REVUE FINALE (I1 de la tranche 5)** : `essai()` rendait **1 dans les deux branches**, épreuve réussie ET épreuve cassée (démontré en cassant `refus()`). « NON NUL », le critère documenté ici, lisait donc une auto-épreuve cassée comme une auto-épreuve réussie — le seul contrôle qui certifie le vérificateur, et sa moitié lisible par une machine ne discriminait rien. | **0, arête nommée** (auto-épreuve réussie) ; non nul = le script est cassé | `python3 tools/couches.py --essai` |
