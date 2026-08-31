@@ -48,6 +48,36 @@ INTERDIT = {
 # disparaître l'exception au passage.
 INTERDIT.add(("apps/browser", "daemon"))
 
+# LES ONZE ARETES DU JALON 2 (§4.3 de la spec du jalon). couches.py savait
+# DEJA deriver web/text, web/dom, web/html et web/paint -- couche() rend
+# "web/" + parts[1] pour n'importe quel chemin sous src/web/, et le dire
+# autrement serait faux. Ce qui manquait, c'est qu'AUCUNE arete d'INTERDIT
+# ne nommait ces modules : le jeu contenait exactement quatre paires.
+INTERDIT |= {
+    # web/text est une FEUILLE : elle transforme des octets en UTF-8 et ne
+    # connait ni arbre, ni analyseur, ni protocole. Sa position dans l'ordre
+    # est la plus basse de tout src/web/.
+    ("web/text", "web/dom"), ("web/text", "web/html"), ("web/text", "web/paint"),
+    ("web/text", "web/engine"), ("web/text", "web/loader"), ("web/text", "web/wire"),
+    ("web/text", "web/url"),
+    # L'arbre ne connait ni le peintre, ni le chargeur : la peinture LIT le
+    # DOM, le DOM ne sait pas qu'on le peint.
+    ("web/dom", "web/paint"), ("web/dom", "web/loader"),
+    # Le peintre ne connait pas l'analyseur : il lit un arbre, pas un flux.
+    ("web/paint", "web/html"),
+    # Et l'analyseur ne connait pas le peintre.
+    ("web/html", "web/paint"),
+}
+
+# LA FAMILLE QUE LE J1 N'AVAIT PAS BESOIN DE FERMER : aucun module de
+# src/web/ autre que web/renderer n'inclut daemon/. C'est ce qui interdit
+# MECANIQUEMENT a HtmlPage de journaliser (§7.6). L'exemption nommee
+# ("web/renderer", "daemon") -- le Journal du moteur -- reste la seule, et
+# elle reste VISIBLE dans la sortie.
+for _module in ("web/text", "web/url", "web/dom", "web/html", "web/paint",
+                "web/loader", "web/engine", "web/wire"):
+    INTERDIT.add((_module, "daemon"))
+
 # EXCEPTIONS NOMMÉES, avec leur raison. Une exception qu'on ne peut pas lire
 # devient une règle qu'on ne peut pas défendre.
 EXEMPTE = {
@@ -58,6 +88,39 @@ EXEMPTE = {
     # pas oublié.
     ("web/renderer", "daemon"): "Journal, à promouvoir dans common/ (dette notée)",
 }
+
+# LA TABLE D'EN-TETES PAR ARETE -- LA REGLE R-C1 DU §4.2, ET LA SEULE FORME
+# SOUS LAQUELLE ELLE EST VERIFIABLE.
+#
+# web/dom, web/html et web/paint ont le droit de NOMMER web/engine, mais
+# seulement par ses deux FEUILLES. interrupt.hpp et halt.hpp n'incluent
+# RIEN de web/ ; page.hpp, lui, inclut web/wire/wire.hpp (page.hpp:11) --
+# l'inclure depuis web/dom traînerait LE PROTOCOLE DU FIL DANS L'ARBRE, et
+# web/engine (HtmlPage) reviendrait en sens inverse. Le cycle passerait par
+# deux aretes parfaitement AUTORISEES, et aucun outil qui compare des
+# repertoires ne le verrait.
+#
+# ⚠️ UNE ARETE ABSENTE DE CETTE TABLE EST LIBRE. La table restreint ce
+# qu'elle nomme, jamais le reste : sans cela, chaque include de render/ ou
+# de common/ demanderait une entree, et la table deviendrait un inventaire
+# que personne ne tiendrait a jour.
+#
+# web/loader n'a QUE interrupt.hpp : il ne met rien en page, donc il n'a
+# rien a arreter a mi-chemin. Precedent deja en place (loader.hpp:9).
+EN_TETES = {
+    ("web/dom", "web/engine"): {"web/engine/interrupt.hpp", "web/engine/halt.hpp"},
+    ("web/html", "web/engine"): {"web/engine/interrupt.hpp", "web/engine/halt.hpp"},
+    ("web/paint", "web/engine"): {"web/engine/interrupt.hpp", "web/engine/halt.hpp"},
+    ("web/loader", "web/engine"): {"web/engine/interrupt.hpp"},
+}
+
+# ⚠️ R-C2 N'ENTRE PAS DANS CET OUTIL. « Aucun type de web/engine n'apparait
+# dans une signature de web/dom ni de web/paint » est une regle sur les
+# SIGNATURES, pas sur les inclusions : un fichier qui nomme SourcePos sans
+# inclure page.hpp ne compilerait pas, donc R-C1 l'attrape par ricochet --
+# mais un web/dom qui recevrait un jour page.hpp par une inclusion
+# transitive echapperait aux deux. R-C2 reste tenue PAR LA REVUE ET PAR LE
+# COMPILATEUR ; ce couches.py ne pretend pas la verifier.
 
 
 def couche(chemin_relatif):
@@ -79,10 +142,16 @@ def couche(chemin_relatif):
 
 
 def scan(racine):
-    """Toutes les arêtes (fichier, couche_source, couche_incluse) que
-    portent les `#include "..."` de src/, source et destination différentes
-    -- un fichier qui s'inclut lui-même n'est jamais une arête entre
-    couches.
+    """Toutes les arêtes (fichier, couche_source, couche_incluse, include)
+    que portent les `#include "..."` de src/, source et destination
+    différentes.
+
+    ⚠️ LE QUATRIÈME CHAMP EST NEUF (jalon 2, tâche 0), ET IL PORTE R-C1.
+    Comparer des RÉPERTOIRES ne peut pas dire « web/dom a le droit d'inclure
+    web/engine/interrupt.hpp et web/engine/halt.hpp, et RIEN D'AUTRE de
+    web/engine » -- or c'est exactement la règle qui empêche page.hpp, et
+    donc web/wire/wire.hpp qu'il inclut (page.hpp:11), de descendre dans
+    l'arbre. Sans l'include, l'outil ne voit qu'une arête autorisée.
 
     Rend AUSSI le nombre de fichiers réellement lus : sans lui, main() ne
     peut pas distinguer « aucune arête interdite » de « je n'ai rien
@@ -104,51 +173,87 @@ def scan(racine):
                     continue
                 c_vers = couche(m.group(1))
                 if c_de != c_vers:
-                    aretes.append((rel, c_de, c_vers))
+                    aretes.append((rel, c_de, c_vers, m.group(1)))
     return aretes, fichiers
 
 
 def refus(aretes):
-    """Parmi des arêtes (fichier, de, vers), celles qui violent INTERDIT et
-    qu'aucune EXEMPTE nommée ne couvre."""
-    return [(f, a, b) for f, a, b in aretes
-            if (a, b) in INTERDIT and (a, b) not in EXEMPTE]
+    """Parmi des arêtes (fichier, de, vers, include), celles qu'aucune
+    EXEMPTE nommée ne couvre et qui violent SOIT le jeu de paires INTERDIT,
+    SOIT la table d'en-têtes par arête EN_TETES (règle R-C1).
+
+    L'ORDRE DES TROIS TESTS EST PORTEUR : une EXEMPTE nommée l'emporte sur
+    tout -- c'est ce qui garde ("web/renderer", "daemon") lisible plutôt
+    que silencieuse -- puis la paire, puis l'en-tête. Une arête absente des
+    trois est LIBRE : la table ne restreint que ce qu'elle nomme, sinon
+    chaque include de render/ ou common/ demanderait une entrée."""
+    out = []
+    for f, a, b, inc in aretes:
+        if (a, b) in EXEMPTE:
+            continue
+        if (a, b) in INTERDIT:
+            out.append((f, a, b, inc, "arete interdite"))
+        elif (a, b) in EN_TETES and inc not in EN_TETES[(a, b)]:
+            out.append((f, a, b, inc, "en-tete hors table (R-C1)"))
+    return out
 
 
 def exemptees(aretes):
     """Les arêtes qui violeraient INTERDIT si EXEMPTE ne les couvrait pas --
     affichées pour que l'exception reste visible, jamais silencieuse."""
-    return [(f, a, b) for f, a, b in aretes if (a, b) in EXEMPTE]
+    return [(f, a, b, inc) for f, a, b, inc in aretes if (a, b) in EXEMPTE]
 
 
 def essai():
-    """L'ÉPREUVE : fabrique EN MÉMOIRE une arête qu'on sait interdite, sans
-    jamais toucher au disque, et vérifie que refus() la nomme.
+    """L'ÉPREUVE : fabrique EN MÉMOIRE des arêtes dont on connaît la réponse,
+    sans jamais toucher au disque, et vérifie que refus() rend EXACTEMENT
+    celles qu'il doit rendre.
 
     ⚠️ SON CODE DE SORTIE PORTE SUR LE SCRIPT, PAS SUR L'ARBRE, et il a
     fallu la revue finale du jalon 1 (I1 de la tranche 5) pour que la
     distinction soit lisible par une machine. Cette fonction rendait `1`
     DANS LES DEUX BRANCHES -- épreuve réussie et épreuve cassée -- au motif
     qu'« une violation délibérément fabriquée doit sortir non nul ».
-    Démontré en cassant `refus()` : rc identique dans les deux cas. Or
-    docs/REPRISE-NAVIGATEUR.md documentait le critère de passage comme
-    « NON NUL » : toute CI, et tout lecteur, lisait donc une auto-épreuve
-    CASSÉE comme une auto-épreuve RÉUSSIE. C'est le seul contrôle qui
-    certifie le vérificateur, et sa moitié lisible par une machine ne
-    discriminait rien.
+    Convention désormais : 0 = l'épreuve a réussi, non nul = le script est
+    cassé. Voir le §9 bis de docs/REPRISE.md, où balayage.py a menti de
+    cette façon précise, deux fois.
 
-    Convention désormais, et c'est la seule qui ne se retourne pas contre
-    elle-même : 0 = l'épreuve a réussi (le script voit ce qu'il doit voir),
-    non nul = le script est cassé. Voir l'avertissement en tête de fichier
-    et le §9 bis de docs/REPRISE.md, où balayage.py a menti de cette façon
-    précise, deux fois."""
-    fausse = [("src/web/js/faux.cpp", "web/js", "web/dom")]
-    v = refus(fausse)
-    if not v:
-        print("ECHEC DE L'EPREUVE : --essai n'a rien trouve, le script est casse")
+    ⚠️ ET LES TROIS TÉMOINS NÉGATIFS SONT LA MOITIÉ NEUVE (jalon 2, tâche
+    0). La table EN_TETES a un mode d'échec que le jeu de paires n'avait
+    pas : REFUSER TROP. Une table vide côté valeurs -- {("web/dom",
+    "web/engine"): set()} -- ferait ressortir les deux positifs et
+    passerait une épreuve purement positive, tout en interdisant à
+    web/dom d'inclure halt.hpp, c'est-à-dire en cassant le jalon entier
+    dès sa tâche 2. Les négatifs sont ce qui distingue « la règle est
+    écrite » de « la règle est écrite JUSTE »."""
+    positifs = [
+        # L'ancien, conservé : une paire d'INTERDIT.
+        ("src/web/js/faux.cpp", "web/js", "web/dom", "web/dom/document.hpp"),
+        # LE NEUF, ET C'EST EXACTEMENT R-C1 : page.hpp inclut web/wire/wire.hpp
+        # (page.hpp:11) ; l'inclure depuis web/dom traînerait le protocole du
+        # fil dans l'arbre, et web/engine reviendrait en sens inverse.
+        ("src/web/dom/faux.cpp", "web/dom", "web/engine", "web/engine/page.hpp"),
+    ]
+    negatifs = [
+        # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
+        ("src/web/dom/vrai.cpp", "web/dom", "web/engine", "web/engine/interrupt.hpp"),
+        ("src/web/dom/vrai.cpp", "web/dom", "web/engine", "web/engine/halt.hpp"),
+        # LA SEULE ARÊTE SORTANTE DE web/dom : Document::base_url() rend un Url&.
+        ("src/web/dom/vrai.cpp", "web/dom", "web/url", "web/url/url.hpp"),
+    ]
+    v = refus(positifs)
+    if len(v) != len(positifs):
+        print("ECHEC DE L'EPREUVE : %d violation(s) sur %d ressortent" % (len(v), len(positifs)))
         return 1
-    for f, a, b in v:
-        print("ESSAI (arete fabriquee) : %s (%s -> %s) -- trouvee" % (f, a, b))
+    faux = refus(negatifs)
+    if faux:
+        for f, a, b, inc, _p in faux:
+            print("ECHEC DE L'EPREUVE : %s (%s -> %s) via %s refusee A TORT" % (f, a, b, inc))
+        return 1
+    for f, a, b, inc, pourquoi in v:
+        print("ESSAI (arete fabriquee) : %s (%s -> %s) via %s -- trouvee, %s"
+              % (f, a, b, inc, pourquoi))
+    print("ESSAI (temoins negatifs) : %d arete(s) legitime(s) laissee(s) passer" % len(negatifs))
     print("=== l'epreuve reussit : l'arete interdite ressort ===")
     return 0
 
@@ -178,10 +283,10 @@ def main():
               % os.path.join(a.racine, "src"))
         return 2
     v = refus(aretes)
-    for f, c1, c2 in v:
-        print("INTERDIT : %s (%s -> %s)" % (f, c1, c2))
-    for f, c1, c2 in exemptees(aretes):
-        print("EXEMPTE  : %s (%s -> %s) -- %s" % (f, c1, c2, EXEMPTE[(c1, c2)]))
+    for f, c1, c2, inc, pourquoi in v:
+        print("INTERDIT : %s (%s -> %s) via %s -- %s" % (f, c1, c2, inc, pourquoi))
+    for f, c1, c2, inc in exemptees(aretes):
+        print("EXEMPTE  : %s (%s -> %s) via %s -- %s" % (f, c1, c2, inc, EXEMPTE[(c1, c2)]))
     print("=== %d arete(s) interdite(s) ===" % len(v))
     if a.strict and v:
         return 1
