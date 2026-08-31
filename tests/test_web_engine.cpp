@@ -1,0 +1,152 @@
+#include "web/engine/html_page.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "common/utf8.hpp"
+#include "harness.hpp"
+#include "web/engine/interrupt.hpp"
+#include "web/wire/wire.hpp"
+
+using namespace sshos;
+using namespace sshos::web;
+
+namespace {
+
+// Le texte d'une rangée de la grille, plages développées -- codepoints EXACTS,
+// comme tests/test_web_page.cpp. Recopié plutôt que partagé : un helper commun
+// ferait tomber deux fichiers pour un seul défaut.
+std::string row_text(const Grid& g, uint16_t y) {
+  std::string out;
+  for (const WireRow& row : g.rows_data) {
+    if (row.y != y) continue;
+    for (const WireRun& run : row.runs) {
+      for (uint16_t k = 0; k < run.count; ++k) out += encode_utf8(run.ch);
+    }
+  }
+  return out;
+}
+
+std::string trim_trailing_spaces(std::string s) {
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  return s;
+}
+
+uint16_t attrs_at(const Grid& g, uint16_t y, uint16_t x) {
+  uint16_t col = 0;
+  for (const WireRow& row : g.rows_data) {
+    if (row.y != y) continue;
+    for (const WireRun& run : row.runs) {
+      for (uint16_t k = 0; k < run.count; ++k) {
+        if (col == x) return run.attrs;
+        ++col;
+      }
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
+TEST(web_engine_html_page_paints_its_paragraphs) {
+  HtmlPage page("<!DOCTYPE html>\n<html><head><title>T</title></head>"
+                "<body><p>Premier paragraphe</p><p>Second</p></body></html>",
+                Url{});
+  Interrupt in;
+  CHECK(page.layout(30, in) == Halt::Done);
+  CHECK_EQ(page.height(), uint32_t(4));
+
+  Grid g;
+  page.paint(g, 0, 4);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("Premier paragraphe"));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 1)), std::string(""));
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 2)), std::string("Second"));
+
+  // LA RANGÉE EST TOUJOURS PLEINE, y compris au-delà de la fin du document --
+  // même discipline que PlainTextPage::paint() : une rangée courte laisserait
+  // le démon deviner ce qu'il y a derrière.
+  CHECK_EQ(row_text(g, 3).size(), size_t(30));
+  CHECK_EQ(row_text(g, 0).size(), size_t(30));
+  CHECK_EQ(attrs_at(g, 0, 0), uint16_t(0));   // aucun style au J2 : la tâche 8 les pose
+}
+
+TEST(web_engine_html_page_does_not_relayout_when_only_the_scroll_moves) {
+  std::string html = "<body>";
+  for (int i = 0; i < 40; ++i) html += "<p>ligne " + std::to_string(i) + "</p>";
+  html += "</body>";
+  HtmlPage page(html, Url{});
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  const uint32_t h = page.height();
+  Grid a;
+  page.paint(a, 0, 5);
+  Grid b;
+  page.paint(b, 10, 5);
+  CHECK_EQ(page.height(), h);   // peindre ne remet JAMAIS en page
+  CHECK(row_text(a, 0) != row_text(b, 0));
+}
+
+TEST(web_engine_html_page_feeds_the_parser_by_slices_and_still_gets_it_right) {
+  // ⚠️ LE DOCUMENT DÉPASSE kFeedSlice, DONC LA REPRISE AU MILIEU D'UN JETON EST
+  // EXERCÉE EN PRODUCTION, SUR CE CAS. C'est la mitigation de l'orpheline n° 9
+  // du §15.1 : la frontière `NeedInput` n'attend pas le réseau du J5a pour
+  // être traversée, elle l'est à chaque page.
+  std::string html = "<p>";
+  for (int i = 0; i < 200; ++i) html += "abcdefgh ";   // > 512 octets, et de loin
+  html += "</p><p>apres</p>";
+  CHECK(html.size() > HtmlPage::kFeedSlice * 2);
+
+  HtmlPage page(html, Url{});
+  Interrupt in;
+  CHECK(page.layout(80, in) == Halt::Done);
+  Grid g;
+  page.paint(g, 0, 3);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)).substr(0, 17), std::string("abcdefgh abcdefgh"));
+
+  // ET LE DERNIER BLOC EXISTE : un document tronqué à la dernière tranche
+  // serait le mode d'échec le plus discret de toute la boucle.
+  const std::string tout = page.text_in_range(SourcePos{0}, SourcePos{html.size()});
+  CHECK(tout.find("apres") != std::string::npos);
+}
+
+TEST(web_engine_html_page_resumes_a_layout_that_was_stopped) {
+  std::string html = "<p>";
+  for (int i = 0; i < 300; ++i) html += "mot ";
+  html += "</p>";
+  HtmlPage page(html, Url{});
+  int vues = 0;
+  Interrupt in([&] { return ++vues == 1; });
+  CHECK(page.layout(20, in) == Halt::Stopped);
+
+  // ⚠️ C'EST CETTE VALEUR DE RETOUR, ET ELLE SEULE, QUI FAIT QUE LE MOTEUR
+  // REVIENT : `st.needs_layout = (h != Halt::Done)` (renderer.cpp, tâche 1).
+  // Sans elle, le document restait à moitié replié POUR TOUJOURS.
+  in.reset();
+  const Halt h = page.layout(20, in);
+  // La seconde passe va au bout, ou s'arrête encore une fois si la source
+  // réarme -- ici elle ne réarme pas, donc Done.
+  CHECK(h == Halt::Done);
+  CHECK(page.height() > 1);
+
+  HtmlPage temoin(html, Url{});
+  Interrupt libre;
+  CHECK(temoin.layout(20, libre) == Halt::Done);
+  CHECK_EQ(page.height(), temoin.height());
+}
+
+TEST(web_engine_html_page_source_at_survives_a_resize) {
+  // LE FRÈRE EXACT de web_page_source_at_survives_a_resize (J1) : sans lui, la
+  // couverture du J1 aurait RÉGRESSÉ au moment même où PlainTextPage cesse
+  // d'être le seul type de page.
+  HtmlPage page("<p>alpha beta gamma delta</p>", Url{});
+  Interrupt in;
+  CHECK(page.layout(11, in) == Halt::Done);
+  const std::optional<SourcePos> etroit = page.source_at(0, 1, 0);
+  REQUIRE(etroit.has_value());
+  CHECK(page.layout(40, in) == Halt::Done);
+  const std::optional<SourcePos> large = page.source_at(0, 0, 0);
+  REQUIRE(large.has_value());
+  CHECK_EQ(large->offset, size_t(3));
+  CHECK(etroit->offset > large->offset);
+}
