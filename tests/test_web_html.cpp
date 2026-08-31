@@ -235,6 +235,16 @@ TEST(web_html_tokenizer_yields_the_same_tokens_whatever_the_slicing) {
       "<article data-id=\"42\" class='long nom'>Café très chaud</article><br/>";
   const std::vector<std::string> reference = tokenize_by_slices(doc, doc.size());
   CHECK(!reference.empty());
+  // ⚠️ LA RÉFÉRENCE EST ANCRÉE HORS D'ELLE-MÊME, ET C'EST UN AJOUT AU CORPS DE
+  // LA TÂCHE 2. Telle qu'écrite, la référence était `tokenize_by_slices(doc,
+  // doc.size())` -- donc produite par LE MÊME chemin que les autres. Un défaut
+  // qui casse TOUTES les tailles de tranche de la même façon (mesuré :
+  // retirer `if (c < 0 && !in_.closed()) return Yield::NeedInput;` réduit
+  // chaque flux à « EOF| », référence comprise) laissait le cas AU VERT. Le
+  // flux d'un document clos d'avance, lui, ne passe pas par NeedInput : il
+  // ancre la comparaison sur quelque chose que ce défaut-là ne peut pas
+  // déplacer.
+  CHECK_EQ(joined(reference), joined(tokenize_all(doc).jetons));
   for (size_t taille = 1; taille <= doc.size(); ++taille) {
     const std::vector<std::string> autre = tokenize_by_slices(doc, taille);
     CHECK_EQ(joined(autre), joined(reference));
