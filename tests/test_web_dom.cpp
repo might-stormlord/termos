@@ -114,3 +114,122 @@ TEST(web_dom_the_second_form_of_insert_before_puts_a_child_in_the_middle) {
   CHECK(m.insert_before(root, b, c));
   CHECK_EQ(serialize_tree(d, root), std::string("#document(<a>()<b>()<c>())"));
 }
+
+TEST(web_dom_insert_before_refuses_the_five_cases) {
+  Document d;
+  Mutation m(d);
+  const NodeId root = d.root();
+  const NodeId html = m.create_element("html", SourceSpan{});
+  const NodeId p = m.create_element("p", SourceSpan{});
+  const NodeId t = m.create_text("x", SourceSpan{});
+  const NodeId autre = m.create_element("div", SourceSpan{});
+  CHECK(m.insert_before(root, html, kNullNode));
+  CHECK(m.insert_before(html, p, kNullNode));
+  CHECK(m.insert_before(p, t, kNullNode));
+
+  // 1. POIGNÉE MORTE, kNullNode COMPRIS. C'est le contrat que le constructeur
+  //    d'arbre exploite : il n'examine JAMAIS le retour de create_*().
+  CHECK(!m.insert_before(root, kNullNode, kNullNode));
+  CHECK(!m.insert_before(kNullNode, html, kNullNode));
+  // 2. `child` ANCÊTRE de `parent`.
+  CHECK(!m.insert_before(p, html, kNullNode));
+  // 3. `parent` LUI-MÊME.
+  CHECK(!m.insert_before(p, p, kNullNode));
+  // 4. `before` QUI N'EST PAS ENFANT DE `parent`.
+  CHECK(!m.insert_before(html, autre, t));
+  // 5. `parent` NI Document NI Element -- ici un nœud Text.
+  CHECK(!m.insert_before(t, autre, kNullNode));
+
+  // AUCUN DES CINQ REFUS N'A RIEN CHANGÉ : c'est la moitié de l'assertion que
+  // les plans oublient, et c'est celle qui attrape un refus qui a d'abord
+  // détaché puis renoncé.
+  CHECK_EQ(serialize_tree(d, root), std::string("#document(<html>(<p>(\"x\")))"));
+  CHECK(!d.parent(autre).has_value());
+  CHECK(d.alive(autre));
+}
+
+TEST(web_dom_attributes_keep_their_document_order_and_the_first_id_wins) {
+  Document d;
+  Mutation m(d);
+  const NodeId a = m.create_element("a", SourceSpan{});
+  CHECK(m.insert_before(d.root(), a, kNullNode));
+  CHECK(m.set_attr(a, "href", "/un"));
+  CHECK(m.set_attr(a, "id", "cible"));
+  CHECK(m.set_attr(a, "class", "lien"));
+  CHECK(m.set_attr(a, "href", "/deux"));   // ÉCRASE, ne réordonne pas
+
+  CHECK_EQ(std::string(*d.attr(a, "href")), std::string("/deux"));
+  CHECK_EQ(std::string(*d.attr(a, "class")), std::string("lien"));
+  CHECK(!d.attr(a, "target").has_value());
+  CHECK(d.element_by_id("cible") == a);
+  CHECK(d.element_by_id("inconnu") == kNullNode);
+
+  // PREMIER ARRIVÉ GAGNE : un second élément portant le MÊME id ne remplace
+  // pas le premier. En analyse par ajout seul, c'est l'ordre d'arbre.
+  const NodeId b = m.create_element("b", SourceSpan{});
+  CHECK(m.insert_before(d.root(), b, kNullNode));
+  CHECK(m.set_attr(b, "id", "cible"));
+  CHECK(d.element_by_id("cible") == a);
+
+  // UN ATTRIBUT NE SE POSE PAS SUR UN NŒUD TEXTE.
+  const NodeId t = m.create_text("x", SourceSpan{});
+  CHECK(!m.set_attr(t, "id", "non"));
+}
+
+TEST(web_dom_append_data_extends_the_span_and_never_moves_its_start) {
+  Document d;
+  Mutation m(d);
+  const NodeId t = m.create_text("", SourceSpan{});
+  CHECK(m.insert_before(d.root(), t, kNullNode));
+
+  // LE CAS CHAUD DU TOKENISEUR : un point de code par jeton, collés au même
+  // nœud Text. Sans l'extension de span.end, text_in_range() rendrait « b »
+  // pour la plage [10,13) au lieu de « bon ».
+  CHECK(m.append_data(t, "b", SourceSpan{10, 11}));
+  CHECK(m.append_data(t, "o", SourceSpan{11, 12}));
+  CHECK(m.append_data(t, "n", SourceSpan{12, 13}));
+  CHECK_EQ(std::string(*d.data(t)), std::string("bon"));
+  CHECK(*d.span(t) == (SourceSpan{10, 13}));
+
+  // set_data() REMPLACE, étendue comprise -- l'orpheline n° 5, exercée ici et
+  // nulle part ailleurs avant la tâche 10.
+  CHECK(m.set_data(t, "autre", SourceSpan{40, 45}));
+  CHECK_EQ(std::string(*d.data(t)), std::string("autre"));
+  CHECK(*d.span(t) == (SourceSpan{40, 45}));
+
+  const NodeId e = m.create_element("p", SourceSpan{});
+  CHECK(!m.append_data(e, "x", SourceSpan{}));   // pas de données sur un élément
+  CHECK(!m.set_data(e, "x", SourceSpan{}));
+}
+
+TEST(web_dom_removing_a_child_detaches_it_and_keeps_it_alive) {
+  Document d;
+  Mutation m(d);
+  const NodeId body = m.create_element("body", SourceSpan{});
+  const NodeId p1 = m.create_element("p", SourceSpan{});
+  const NodeId p2 = m.create_element("p", SourceSpan{});
+  const NodeId t = m.create_text("dedans", SourceSpan{});
+  CHECK(m.insert_before(d.root(), body, kNullNode));
+  CHECK(m.insert_before(body, p1, kNullNode));
+  CHECK(m.insert_before(body, p2, kNullNode));
+  CHECK(m.insert_before(p1, t, kNullNode));
+
+  CHECK(m.remove(p1));
+  CHECK_EQ(serialize_tree(d, d.root()), std::string("#document(<body>(<p>()))"));
+  // LE SOUS-ARBRE RETIRÉ EST DÉTACHÉ, PAS DÉTRUIT : c'est la sémantique du DOM
+  // et c'est ce qui permettra au J3 qu'un script garde une référence dessus.
+  CHECK(d.alive(p1));
+  CHECK(d.alive(t));
+  CHECK(*d.parent(t) == p1);
+  CHECK(!d.parent(p1).has_value());
+  CHECK_EQ(d.node_count_for_tests(), size_t(5));
+
+  CHECK(!m.remove(p1));        // déjà détaché : rien à faire, et il le dit
+  CHECK(!m.remove(kNullNode));
+  CHECK(!m.remove(d.root()));  // la racine n'a pas de parent
+
+  m.clear_children(body);
+  CHECK_EQ(serialize_tree(d, d.root()), std::string("#document(<body>())"));
+  CHECK(d.alive(p2));
+  m.clear_children(kNullNode);  // ne doit ni planter ni boucler
+}
