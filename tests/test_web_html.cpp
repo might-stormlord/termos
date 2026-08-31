@@ -1,4 +1,5 @@
 #include "web/html/input_stream.hpp"
+#include "web/html/parser.hpp"
 
 #include <algorithm>
 #include <string>
@@ -486,4 +487,76 @@ TEST(web_html_tree_builder_opens_a_new_text_node_after_a_closing_tag) {
   build_tree("<p>a<b>gras</b>suite</p>", d, m);
   CHECK_EQ(serialize_tree(d, d.root()),
            std::string("#document(<html>(<head>()<body>(<p>(\"a\"<b>(\"gras\")\"suite\"))))"));
+}
+
+TEST(web_html_parser_builds_a_tree_from_slices_and_says_when_it_needs_more) {
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  HtmlParser parser(m, d.root());
+  Interrupt in;
+
+  const std::string doc = "<p>un</p><p>deux</p>";
+  size_t fed = 0;
+  int tours = 0;
+  for (;;) {
+    const ParseStatus st = parser.pump(in);
+    if (st == ParseStatus::Done) break;
+    if (st == ParseStatus::Interrupted) { CHECK(false); break; }
+    // NeedInput : LA TRANCHE SUIVANTE, quatre octets à la fois -- c'est ce
+    // découpage-là qui rend la reprise au milieu d'un jeton exercée en
+    // PRODUCTION, sur chaque page.
+    if (fed >= doc.size()) {
+      parser.close();
+    } else {
+      const size_t n = std::min<size_t>(4, doc.size() - fed);
+      parser.append(std::string_view(doc).substr(fed, n));
+      fed += n;
+    }
+    if (++tours > 100) { CHECK(false); break; }   // jamais de boucle infinie
+  }
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"un\")<p>(\"deux\"))))"));
+
+  // APRÈS Done, pump() RESTE À Done : rien ne se rejoue, rien ne se duplique.
+  CHECK(parser.pump(in) == ParseStatus::Done);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"un\")<p>(\"deux\"))))"));
+}
+
+TEST(web_html_parser_hands_back_the_control_when_interrupted_and_resumes) {
+  // ⚠️ `Interrupted` EST UN ABANDON DE COURTOISIE, pas une suspension
+  // sémantique : l'analyseur POURRAIT continuer, on lui demande de rendre la
+  // main. Le moteur A LE DROIT DE BLOQUER (§3.3 du maître) : ce n'est JAMAIS
+  // un budget de trame qui le produit, seulement Interrupt::stopped().
+  std::string doc;
+  for (int i = 0; i < 100; ++i) doc += "<p>x</p>";
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  HtmlParser parser(m, d.root());
+  parser.append(doc);
+  parser.close();
+
+  int vues = 0;
+  Interrupt in([&] { return ++vues == 1; });
+  CHECK(parser.pump(in) == ParseStatus::Interrupted);
+  CHECK(in.stopped());
+  const std::string partiel = serialize_tree(d, d.root());
+  CHECK(partiel.find("<p>") != std::string::npos);   // il a commencé
+  CHECK(partiel.size() < 100 * 14);                  // et il n'a PAS fini
+
+  in.reset();
+  CHECK(parser.pump(in) == ParseStatus::Done);
+  const std::string complet = serialize_tree(d, d.root());
+  CHECK(complet.size() > partiel.size());
+
+  // LE MÊME DOCUMENT, D'UNE SEULE TRAITE : la reprise n'a ni perdu, ni
+  // dupliqué, ni décalé un seul nœud.
+  sshos::web::dom::Document d2;
+  sshos::web::dom::Mutation m2(d2);
+  HtmlParser p2(m2, d2.root());
+  p2.append(doc);
+  p2.close();
+  Interrupt libre;
+  CHECK(p2.pump(libre) == ParseStatus::Done);
+  CHECK_EQ(complet, serialize_tree(d2, d2.root()));
 }
