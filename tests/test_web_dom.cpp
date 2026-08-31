@@ -437,4 +437,62 @@ TEST(web_dom_renaming_an_id_forgets_the_old_key) {
   CHECK(m.set_attr(a, "id", "encore"));
   CHECK(d.element_by_id("vieux") == b);
   CHECK(d.element_by_id("neuf") == kNullNode);
+
+  // ⚠️ ET ON N'EFFACE QUE SA PROPRE ENTRÉE : `forget_id()` ne retire la clé que
+  // si elle désigne ENCORE ce nœud-ci. Sans ce contrôle, un élément qui a
+  // réclamé un identifiant DÉJÀ PRIS -- `emplace` a échoué, le premier arrivé
+  // garde la table -- effacerait l'entrée du VRAI propriétaire en changeant
+  // d'avis, et `element_by_id("vieux")` cesserait de trouver `b` alors que `b`
+  // porte toujours cet identifiant. Aucun cas ne discriminait ce contrôle avant
+  // celui-ci.
+  const NodeId c = m.create_element("c", SourceSpan{});
+  CHECK(m.insert_before(d.root(), c, kNullNode));
+  CHECK(m.set_attr(c, "id", "vieux"));       // refusé par la table : b garde
+  CHECK(d.element_by_id("vieux") == b);
+  CHECK(m.set_attr(c, "id", "autre"));       // c renonce : la table de b ne bouge pas
+  CHECK(d.element_by_id("vieux") == b);
+  CHECK(m.destroy(c));                       // et sa destruction non plus
+  CHECK(d.element_by_id("vieux") == b);
+}
+
+TEST(web_dom_a_detached_root_cannot_be_inserted_under_its_own_descendant) {
+  // ⚠️ CONSTAT N-C1 : CE CAS GARDE UN DÉFAUT QUE MON PROPRE CORRECTIF C3 AVAIT
+  // INTRODUIT. La première rédaction court-circuitait la vérification de cycle
+  // sur `child.parent.valid()`, sous la prémisse -- fausse -- qu'un nœud sans
+  // parent ne peut être l'ancêtre de personne. Or `remove()` DÉTACHE DU PARENT
+  // ET GARDE LES ENFANTS : une racine détachée conserve tout son sous-arbre.
+  // L'insérer sous l'un de ses propres descendants rouvrait exactement le cycle
+  // de C1 -- mesuré `=1` là où la version d'avant rendait `=0` -- et le cycle
+  // faisait ensuite boucler `is_ancestor_or_self()`, donc `insert_before()`
+  // elle-même : `timeout 5` -> rc=124, sans aucune consultation d'Interrupt.
+  // C'est la MÊME surface que la tâche 10 branchera à DomHost::insertBefore.
+  Document d;
+  Mutation m(d);
+  const NodeId body = m.create_element("body", SourceSpan{});
+  const NodeId racine = m.create_element("div", SourceSpan{});
+  const NodeId enfant = m.create_element("span", SourceSpan{});
+  const NodeId petit = m.create_element("i", SourceSpan{});
+  CHECK(m.insert_before(d.root(), body, kNullNode));
+  CHECK(m.insert_before(body, racine, kNullNode));
+  CHECK(m.insert_before(racine, enfant, kNullNode));
+  CHECK(m.insert_before(enfant, petit, kNullNode));
+
+  // DÉTACHÉE, MAIS ELLE GARDE SON SOUS-ARBRE : c'est la moitié de la prémisse
+  // que le défaut avait perdue de vue.
+  CHECK(m.remove(racine));
+  CHECK(!d.parent(racine).has_value());
+  CHECK(d.first_child(racine).has_value());
+
+  // ET C'EST TOUJOURS UN CYCLE, PARENT OU PAS.
+  CHECK(!m.insert_before(petit, racine, kNullNode));
+  CHECK(!d.parent(racine).has_value());          // le refus n'a rien changé
+  CHECK(*d.parent(petit) == enfant);
+  CHECK(!m.insert_before(enfant, racine, kNullNode));
+
+  // ET UN DÉPLACEMENT ORDINAIRE REND TOUJOURS LA MAIN -- sans cette ligne, le
+  // cas passerait au vert sur un arbre déjà bouclé.
+  const NodeId frais = m.create_element("p", SourceSpan{});
+  CHECK(m.insert_before(d.root(), frais, kNullNode));
+  CHECK(m.insert_before(petit, frais, kNullNode));
+  CHECK(*d.parent(frais) == petit);
 }

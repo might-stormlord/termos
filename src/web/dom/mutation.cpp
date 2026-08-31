@@ -91,13 +91,32 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   // PARENT : la remontée ne pouvait structurellement jamais rien trouver, et
   // c'était du travail pur perdu sur le chemin le plus chaud du jalon.
   // 240 Ko de `<b>` imbriqués : 51 200 ms avant, 80 ms après.
-  // Les deux moitiés sont NÉCESSAIRES et elles ne se recouvrent pas :
-  //   - `child == parent` est le cas « parent lui-même », qu'un nœud DÉTACHÉ
-  //     atteint aussi (il n'a pas de parent, mais il peut être son propre parent) ;
-  //   - un nœud SANS parent ne peut être l'ancêtre PROPRE de personne, donc la
-  //     remontée n'a de sens que s'il en a un.
+  // ⚠️ LA PRÉCONDITION PORTE SUR LES ENFANTS DE `child`, JAMAIS SUR SON PARENT,
+  // ET C'EST LA CORRECTION D'UN DÉFAUT QUE J'AI MOI-MÊME INTRODUIT (constat
+  // N-C1). La première rédaction court-circuitait sur
+  // `doc_.slots_[child.index].parent.valid()`, sous la prémisse -- FAUSSE --
+  // qu'« un nœud sans parent ne peut être l'ancêtre propre de personne ».
+  // Elle confond N'AVOIR PAS DE PARENT et N'AVOIR PAS DE DESCENDANTS : `remove()`
+  // détache du parent mais GARDE tout le sous-arbre (c'est la sémantique du DOM,
+  // et c'est ce que web_dom_removing_a_child_detaches_it_and_keeps_it_alive
+  // fige). Une racine DÉTACHÉE conserve donc ses descendants, et l'insérer SOUS
+  // l'un d'eux rouvrait exactement le cycle de C1 -- mesuré : `=1` là où
+  // f891d4d rendait `=0`, puis `timeout 5` -> rc=124 dans is_ancestor_or_self()
+  // elle-même, sans aucune consultation d'Interrupt.
+  //
+  // LA BONNE PRÉCONDITION EST EXACTE, pas seulement sûre : is_ancestor_or_self()
+  // ne peut rendre vrai que dans deux cas, et ils sont couverts un par un.
+  //   - `child == parent` : traité par la ligne du dessus, et il est le SEUL cas
+  //     qu'un nœud SANS ENFANT peut atteindre ;
+  //   - `child` ancêtre PROPRE de `parent` : la remontée doit alors passer par un
+  //     ENFANT de `child`, donc `child` en a au moins un.
+  // Sauter la remontée quand `child` n'a pas d'enfant ne change donc AUCUN
+  // verdict -- c'est une équivalence, pas une approximation --, et le
+  // constructeur d'arbre, qui n'insère que des nœuds fraîchement créés et donc
+  // sans enfant, ne la paie jamais : 240 Ko de `<b>` imbriqués passent de
+  // 51 200 ms à quelques dizaines de millisecondes.
   if (child == parent) return false;
-  if (doc_.slots_[child.index].parent.valid() &&
+  if (doc_.slots_[child.index].first.valid() &&
       is_ancestor_or_self(child, parent)) {
     return false;
   }

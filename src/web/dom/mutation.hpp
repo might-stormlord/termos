@@ -37,10 +37,15 @@ class Mutation {
   // production est `TreeBuilder::on(const CommentToken&)`, TÂCHE 6. Elle reste
   // livrée, à la différence du groupe doctype qui a été coupé (constat I4 de la
   // revue), parce qu'elle N'EST PAS FERMÉE SUR ELLE-MÊME : elle est le seul
-  // producteur de `NodeKind::Comment`, et ce qu'un nœud Comment doit faire est
-  // un comportement RÉEL que deux cas figent aujourd'hui -- `append_data()`
-  // l'accepte, et le mode lecture NE LE PEINT PAS. Sans elle, ces deux branches
-  // deviendraient à leur tour du code que rien n'atteint.
+  // producteur de `NodeKind::Comment`, et la branche `Comment` d'`append_data()`
+  // est un comportement RÉEL qu'un cas fige -- son mutant est TUÉ.
+  // ⚠️ ET LA JUSTIFICATION EST CORRIGÉE : j'avais d'abord invoqué AUSSI le saut
+  // des nœuds Comment dans `ReadingModeBuilder::gather()`. C'était FAUX -- son
+  // mutant SURVIT, parce que ce saut est redondant avec le `if (*k != Text)`
+  // trois lignes plus bas, qui écarte déjà tout ce qui n'est ni Element ni
+  // Text. Seule la branche d'`append_data()` porte l'argument. Un raisonnement
+  // faux qui aboutit à la bonne conclusion se retourne contre le lecteur
+  // suivant, donc il est réécrit plutôt que laissé.
   // CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6.
   [[nodiscard]] NodeId create_comment(std::string_view data, SourceSpan span);
 
