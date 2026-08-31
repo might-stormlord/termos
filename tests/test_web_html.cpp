@@ -8,8 +8,11 @@
 
 #include "common/utf8.hpp"
 #include "harness.hpp"
+#include "web/dom/document.hpp"
+#include "web/dom/mutation.hpp"
 #include "web/engine/interrupt.hpp"
 #include "web/html/tokenizer.hpp"
+#include "web/html/tree_builder.hpp"
 
 using namespace sshos::web;
 using namespace sshos::web::html;
@@ -316,4 +319,142 @@ TEST(web_html_tokenizer_stops_and_resumes_exactly_where_it_stopped) {
   // la reprise n'a ni perdu, ni dupliqué, ni décalé un seul jeton.
   const Flux droit = tokenize_all(doc);
   CHECK_EQ(joined(jetons), joined(droit.jetons));
+}
+
+namespace {
+
+// La MÊME sérialisation canonique que tests/test_web_dom.cpp -- recopiée
+// plutôt que partagée : un en-tête de test commun ferait qu'un défaut dans
+// l'oracle ferait tomber deux fichiers de la même façon, et masquerait lequel
+// des deux modules a bougé.
+//
+// ⚠️ CE NOM EST PRIS, ET LA TÂCHE 6 NE DOIT PAS LE REPRENDRE. Elle ajoute dans
+// CE MÊME FICHIER une seconde sérialisation, au format tree-construction de
+// html5lib (« | <html> », deux espaces par niveau, attributs triés) : elle
+// s'appellera `serialize_h5(doc)`. Deux fonctions homonymes d'arités
+// différentes formeraient une SURCHARGE, qui compile et qui rend illisible
+// laquelle des deux un cas appelle.
+std::string serialize_tree(const sshos::web::dom::Document& d, sshos::web::dom::NodeId n) {
+  using namespace sshos::web::dom;
+  if (!d.alive(n)) return "<mort>";
+  std::string out;
+  switch (*d.kind(n)) {
+    case NodeKind::Document: out += "#document"; break;
+    case NodeKind::DocumentType: out += "<!DOCTYPE " + std::string(*d.local_name(n)) + ">"; break;
+    case NodeKind::Element: out += "<" + std::string(*d.local_name(n)) + ">"; break;
+    case NodeKind::Text: out += "\"" + std::string(*d.data(n)) + "\""; break;
+    case NodeKind::Comment: out += "<!--" + std::string(*d.data(n)) + "-->"; break;
+  }
+  // ⚠️ MÊME CORRECTION QUE DANS tests/test_web_dom.cpp : les trois feuilles ne
+  // portent pas de parenthèses, sans quoi un nœud Text se lirait `"a"()` là où
+  // toutes les chaînes attendues écrivent `"a"`.
+  if (*d.kind(n) != NodeKind::Document && *d.kind(n) != NodeKind::Element) return out;
+  out += "(";
+  for (std::optional<NodeId> c = d.first_child(n); c; c = d.next_sibling(*c)) {
+    out += serialize_tree(d, *c);
+  }
+  return out + ")";
+}
+
+// Fait passer un document entier par tokeniseur + constructeur d'arbre.
+//
+// ⚠️ CE PILOTE EST NU : il n'honore aucune `Action` autre que `Stop`, parce que
+// `Action` n'en a que deux à cette tâche. LA TÂCHE 6 DOIT REVENIR ICI et lui
+// faire traiter `Action::SwitchTokenizer` (`tok.set_content_mode(tb.requested_mode(),
+// tb.requested_end_tag())`), sans quoi `<title>a<b>c</title>` se tokeniserait ici
+// autrement que dans `HtmlParser` -- deux autorités sur le même état, et les six
+// cas de cette section mentiraient sur ce que le moteur fait vraiment.
+void build_tree(const std::string& doc, sshos::web::dom::Document& d,
+                sshos::web::dom::Mutation& m) {
+  InputStream s;
+  s.append(doc);
+  s.close();
+  Tokenizer tok(s);
+  TreeBuilder tb(m, d.root());
+  Interrupt in;
+  bool arrete = false;
+  for (;;) {
+    Token t;
+    const Yield y = tok.next(t, in);
+    if (y != Yield::Token) break;
+    if (!arrete && tb.accept(t) == TreeBuilder::Action::Stop) arrete = true;
+    if (std::holds_alternative<EofToken>(t)) break;
+  }
+}
+
+}  // namespace
+
+TEST(web_html_tree_builder_synthesizes_html_head_and_body) {
+  // RÈGLE 1 DE LA RÉCUPÉRATION (§7.4) : <html>, <head>, <body> sont
+  // SYNTHÉTISÉS s'ils manquent, dans cet ordre, dès le premier jeton qui
+  // l'exige. C'est ce qui donne à Document::body() une valeur TOUJOURS définie,
+  // et donc au mode lecture un point de départ. Sans elle, une page sans
+  // <body> peint un ÉCRAN BLANC.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<p>a</p>", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"a\"))))"));
+  CHECK(d.body().valid());
+  CHECK(d.head().valid());
+}
+
+TEST(web_html_tree_builder_does_not_duplicate_an_explicit_html_head_body) {
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<html><head><title>Titre</title></head><body><p>a</p><p>b</p></body></html>",
+             d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>(<title>(\"Titre\"))"
+                       "<body>(<p>(\"a\")<p>(\"b\"))))"));
+  // ET LE PREMIER LECTEUR RÉEL DE Document::title() : le <title> passe par
+  // RCDATA à la tâche 5, mais il est DÉJÀ dans l'arbre, au bon endroit.
+  CHECK_EQ(std::string(d.title()), std::string("Titre"));
+}
+
+TEST(web_html_tree_builder_glues_characters_into_one_text_node) {
+  // LE CAS CHAUD : les caractères arrivent UN PAR JETON. Un nœud Text par
+  // point de code produirait quatre-vingt-dix mille nœuds pour un paragraphe
+  // ordinaire, et l'étendue source de chacun serait juste -- ce qui rendrait
+  // le défaut invisible à toute assertion de texte.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<p>abc</p>", d, m);
+  const sshos::web::dom::NodeId p = *d.first_child(d.body());
+  const sshos::web::dom::NodeId t = *d.first_child(p);
+  CHECK_EQ(std::string(*d.data(t)), std::string("abc"));
+  CHECK(!d.next_sibling(t).has_value());
+  // L'ÉTENDUE COUVRE LES TROIS : c'est elle que le mode lecture recopiera dans
+  // col_source, et text_in_range() rendrait « a » au lieu de « abc » sans elle.
+  CHECK(*d.span(t) == (sshos::web::dom::SourceSpan{3, 6}));
+}
+
+TEST(web_html_tree_builder_drops_an_end_tag_with_no_open_element) {
+  // RÈGLE 4, MOITIÉ HAUTE : balise fermante sans ouvrante correspondante,
+  // JETÉE SANS BRUIT. Les cinq autres règles de récupération sont la TÂCHE 6 :
+  // ce cas épingle celle-ci pour qu'un document mal formé ne PLANTE pas dès
+  // maintenant, pas pour prétendre que la récupération est écrite.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("</div><p>a</span></p>", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"a\"))))"));
+}
+
+TEST(web_html_tree_builder_unwinds_everything_at_end_of_file) {
+  // RÈGLE 6 : à EOF tout est dépilé, AUCUN nœud n'est jeté. Un <p> jamais
+  // refermé est un cas ORDINAIRE, pas une erreur.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<p>a<b>gras", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"a\"<b>(\"gras\")))))"));
+}
+
+TEST(web_html_tree_builder_stops_after_the_closing_html_tag) {
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<p>a</p></html><p>b</p>", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"a\"))))"));
 }
