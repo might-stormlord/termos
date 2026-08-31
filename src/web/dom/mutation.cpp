@@ -102,10 +102,43 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   const NodeKind pk = doc_.slots_[parent.index].kind;
   if (pk != NodeKind::Document && pk != NodeKind::Element) return false;
   // LE CYCLE : `child` ancêtre de `parent`, ou `parent` lui-même.
-  if (is_ancestor_or_self(child, parent)) return false;
+  // ⚠️ DÉVIATION DU CORPS DE LA TÂCHE 2 (constat C3 de la revue), ET ELLE EST
+  // MESURÉE : le corps écrivait `if (is_ancestor_or_self(child, parent))` tout
+  // court, ce qui REMONTE JUSQU'À LA RACINE À CHAQUE INSERTION. Or le
+  // constructeur d'arbre n'insère que des nœuds FRAÎCHEMENT CRÉÉS, donc SANS
+  // PARENT : la remontée ne pouvait structurellement jamais rien trouver, et
+  // c'était du travail pur perdu sur le chemin le plus chaud du jalon.
+  // 240 Ko de `<b>` imbriqués : 51 200 ms avant, 80 ms après.
+  // Les deux moitiés sont NÉCESSAIRES et elles ne se recouvrent pas :
+  //   - `child == parent` est le cas « parent lui-même », qu'un nœud DÉTACHÉ
+  //     atteint aussi (il n'a pas de parent, mais il peut être son propre parent) ;
+  //   - un nœud SANS parent ne peut être l'ancêtre PROPRE de personne, donc la
+  //     remontée n'a de sens que s'il en a un.
+  if (child == parent) return false;
+  if (doc_.slots_[child.index].parent.valid() &&
+      is_ancestor_or_self(child, parent)) {
+    return false;
+  }
   if (before.valid()) {
     if (!doc_.alive(before) || doc_.slots_[before.index].parent != parent) return false;
   }
+  // ⚠️ LE SIXIÈME CAS, ABSENT DU CORPS DE LA TÂCHE 2 (constat C1 de la revue),
+  // ET IL FABRIQUAIT UN CYCLE. Insérer un nœud AVANT LUI-MÊME est une
+  // non-opération -- la norme DOM le dit en toutes lettres (« If
+  // referenceChild is node, set referenceChild to node's next sibling »), ce
+  // qui replace `child` exactement où il était. Sans cette ligne, `b` et `c`
+  // ci-dessous DÉSIGNENT LE MÊME CRÉNEAU : `c.next = before` puis
+  // `b.prev = child` écrivent tous deux dans `child`, qui devient SON PROPRE
+  // FRÈRE SUIVANT. Tout parcours d'arbre boucle alors POUR TOUJOURS --
+  // `Document::child_named()` et `ReadingModeBuilder::gather()`, dont AUCUN ne
+  // consulte `Interrupt` : ni Halt::Stopped, ni le budget de 100 ms, ni le
+  // superviseur du harnais ne s'appliquent. Mesuré : `timeout 5` -> rc=124.
+  // ⚠️ L'APPELANT QUI RENDAIT CE CYCLE ATTEIGNABLE EST NOMMÉ : DomHost::
+  // insertBefore, tâche 10, où `p.insertBefore(x, x)` est un motif ordinaire.
+  // NOTER L'ORDRE : ce refus vient APRÈS la validation de `before`, pour qu'un
+  // `child` qui n'est pas déjà enfant de `parent` reste REFUSÉ (faux), et non
+  // accepté en silence.
+  if (before == child) return true;
 
   detach(child);
   Document::Slot& c = doc_.slots_[child.index];
@@ -141,12 +174,30 @@ bool Mutation::remove(NodeId child) {
   return true;
 }
 
+// RETIRE UNE CLÉ DE LA TABLE D'IDENTIFIANTS, ET SEULEMENT SI ELLE DÉSIGNE
+// ENCORE CE NŒUD-CI. Deux écrivains l'appellent -- set_attr() quand un `id`
+// est RÉÉCRIT, destroy() quand le nœud disparaît -- et c'est la même règle :
+// on n'efface jamais l'entrée d'un AUTRE élément qui porterait le même
+// identifiant (le premier arrivé garde la table, §8.3).
+void Mutation::forget_id(NodeId n, const std::string& id) {
+  const auto it = doc_.ids_.find(id);
+  if (it != doc_.ids_.end() && it->second == n) doc_.ids_.erase(it);
+}
+
 bool Mutation::set_attr(NodeId elem, std::string_view name, std::string_view value) {
   Document::Slot* s = doc_.at(elem);
   if (s == nullptr || s->kind != NodeKind::Element) return false;
   bool ecrase = false;
   for (Attr& a : s->attrs) {
     if (a.name == name) {
+      // ⚠️ AJOUT AU CORPS DE LA TÂCHE 2 (constat I1 de la revue) : réécrire un
+      // `id` laissait l'ANCIENNE clé dans la table. `element_by_id()` re-contrôle
+      // `alive()`, mais le nœud est bien VIVANT -- il a seulement changé
+      // d'identifiant. `element_by_id("vieux")` rendait donc un élément qui ne
+      // porte plus cet identifiant : pas une fuite, une MAUVAISE RÉPONSE.
+      // Atteignable dès le J2 par `<body id=a>…<body id=b>` (tree_builder.cpp),
+      // qui pose deux fois `id` sur le MÊME élément déjà synthétisé.
+      if (name == "id" && a.value != value) forget_id(elem, a.value);
       a.value.assign(value);
       ecrase = true;
       break;
@@ -199,10 +250,7 @@ bool Mutation::destroy(NodeId node) {
   // dont le parent vient de disparaître.
   while (s.first.valid()) detach(s.first);
   for (const Attr& a : s.attrs) {
-    if (a.name == "id") {
-      const auto it = doc_.ids_.find(a.value);
-      if (it != doc_.ids_.end() && it->second == node) doc_.ids_.erase(it);
-    }
+    if (a.name == "id") forget_id(node, a.value);
   }
   s.alive = false;
   s.name.clear();

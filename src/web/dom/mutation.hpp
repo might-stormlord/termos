@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
 #include "web/dom/document.hpp"
@@ -105,6 +106,7 @@ class Mutation {
  private:
   [[nodiscard]] NodeId alloc(NodeKind k, SourceSpan span);
   void detach(NodeId child);
+  void forget_id(NodeId n, const std::string& id);
   [[nodiscard]] bool is_ancestor_or_self(NodeId maybe_ancestor, NodeId n) const;
 
   Document& doc_;

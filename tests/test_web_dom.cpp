@@ -263,6 +263,20 @@ TEST(web_dom_a_stale_handle_never_resolves_to_a_recycled_node) {
   CHECK(!m.insert_before(d.root(), premier, kNullNode));
   CHECK(!m.set_attr(premier, "id", "encore"));
   CHECK(!m.append_data(premier, "x", SourceSpan{}));
+
+  // ⚠️ CONSTAT I2 DE LA REVUE : LE CAS QUI SÉPARE DEUX LIGNES MUTUELLEMENT
+  // MASQUANTES. Le nettoyage de la table dans `destroy()` et le re-contrôle
+  // `alive()` d'`element_by_id()` se couvraient l'un l'autre -- retirer L'UN
+  // OU L'AUTRE laissait la suite verte. Ici on réutilise l'identifiant du mort :
+  //   - avec le nettoyage : la clé a disparu, `emplace` réussit, on obtient `troisieme` ;
+  //   - sans lui : la clé périmée survit, `emplace` N'ÉCRASE PAS, `alive()` rend
+  //     faux, et `element_by_id("cible")` rend kNullNode au lieu du nœud neuf.
+  // Mon rapport de premier tour reportait cette interaction au J3 ; elle est
+  // séparable AUJOURD'HUI, et c'est un défaut de correction, pas une dette.
+  const NodeId troisieme = m.create_element("span", SourceSpan{});
+  CHECK(m.insert_before(d.root(), troisieme, kNullNode));
+  CHECK(m.set_attr(troisieme, "id", "cible"));
+  CHECK(d.element_by_id("cible") == troisieme);
 }
 
 TEST(web_dom_destroying_a_parent_leaves_its_children_alive_and_detached) {
@@ -326,4 +340,92 @@ TEST(web_dom_the_node_ceiling_turns_creation_into_a_refusal) {
   CHECK(!m.insert_before(body, refuse, kNullNode));
   CHECK(!m.set_attr(refuse, "id", "x"));
   CHECK_EQ(d.node_count_for_tests(), Document::kMaxNodes);
+}
+
+TEST(web_dom_inserting_a_child_before_itself_is_a_no_op_and_never_makes_a_cycle) {
+  // ⚠️ LE SIXIÈME REFUS, ABSENT DU CORPS DE LA TÂCHE 2 (constat C1 de la revue).
+  // Sans la garde, `b` et `c` désignent le MÊME créneau dans insert_before() :
+  // `c.next = before` puis `b.prev = child` font de `a` SON PROPRE FRÈRE
+  // SUIVANT. Ce cas ne rougit alors pas sur une assertion -- il ne rend JAMAIS
+  // la main : `serialize_tree()` ci-dessous et `Document::body()` bouclent tous
+  // deux à l'infini, et c'est le superviseur de délai du harnais qui le dit.
+  // Aucun des deux ne consulte `Interrupt` : en production ce serait le chien
+  // de garde du démon, ou rien.
+  Document d;
+  Mutation m(d);
+  const NodeId html = m.create_element("html", SourceSpan{});
+  const NodeId body = m.create_element("body", SourceSpan{});
+  const NodeId a = m.create_element("a", SourceSpan{});
+  CHECK(m.insert_before(d.root(), html, kNullNode));
+  CHECK(m.insert_before(html, a, kNullNode));
+  CHECK(m.insert_before(html, body, kNullNode));
+
+  // DEVANT LUI-MÊME : ACCEPTÉ, ET SANS AUCUN EFFET. C'est ce que dit la norme
+  // DOM (« If referenceChild is node, set referenceChild to node's next
+  // sibling »), qui replace le nœud exactement où il était.
+  CHECK(m.insert_before(html, a, a));
+  CHECK_EQ(serialize_tree(d, d.root()), std::string("#document(<html>(<a>()<body>()))"));
+  CHECK(*d.next_sibling(a) == body);
+  CHECK(d.body() == body);
+
+  // ET LE REFUS RESTE UN REFUS QUAND `before` N'EST PAS ENFANT DE `parent` :
+  // la garde vient APRÈS la validation de `before`, jamais avant.
+  const NodeId ailleurs = m.create_element("i", SourceSpan{});
+  CHECK(!m.insert_before(body, ailleurs, ailleurs));
+  CHECK(!d.parent(ailleurs).has_value());
+}
+
+TEST(web_dom_building_a_deep_tree_does_not_walk_the_ancestors_each_time) {
+  // ⚠️ CONSTAT C3 DE LA REVUE. Le corps de la tâche 2 appelait
+  // `is_ancestor_or_self()` à CHAQUE insertion, ce qui remonte jusqu'à la
+  // racine. Or le constructeur d'arbre n'insère que des nœuds fraîchement
+  // créés, SANS PARENT : la remontée ne trouvait jamais rien et coûtait O(n²).
+  // MESURÉ sur ce nombre exact de niveaux : 51 200 ms avant, 155 ms après.
+  // Ce cas ne rougit donc pas sur une assertion non plus -- il DÉPASSE LE DÉLAI
+  // du harnais (30 000 ms par défaut), et c'est le bon rouge.
+  // ⚠️ NE PAS APPELER serialize_tree() ICI : elle est récursive, et 80 000
+  // niveaux feraient sauter la pile du test lui-même.
+  Document d;
+  Mutation m(d);
+  NodeId courant = d.root();
+  for (int i = 0; i < 80000; ++i) {
+    const NodeId e = m.create_element("b", SourceSpan{});
+    CHECK(m.insert_before(courant, e, kNullNode));
+    courant = e;
+  }
+  CHECK_EQ(d.node_count_for_tests(), size_t(80001));
+
+  // ET LA GARDE DU CYCLE MORD TOUJOURS, AU FOND DE L'ARBRE : c'est la moitié
+  // de l'assertion qui manquerait si on ne mesurait que la durée.
+  CHECK(!m.insert_before(courant, *d.first_child(d.root()), kNullNode));
+  CHECK(!m.insert_before(courant, courant, kNullNode));
+}
+
+TEST(web_dom_renaming_an_id_forgets_the_old_key) {
+  // ⚠️ CONSTAT I1 DE LA REVUE. Réécrire un `id` laissait l'ANCIENNE clé dans la
+  // table. `element_by_id()` re-contrôle `alive()`, mais le nœud est bien
+  // VIVANT : il a seulement changé d'identifiant. `element_by_id("vieux")`
+  // rendait donc un élément qui ne porte plus cet identifiant -- pas une fuite,
+  // une MAUVAISE RÉPONSE. Atteignable dès le J2 par `<body id=a>…<body id=b>`,
+  // que la branche html/head/body de tree_builder.cpp fait passer deux fois sur
+  // le MÊME élément déjà synthétisé.
+  Document d;
+  Mutation m(d);
+  const NodeId a = m.create_element("a", SourceSpan{});
+  CHECK(m.insert_before(d.root(), a, kNullNode));
+  CHECK(m.set_attr(a, "id", "vieux"));
+  CHECK(d.element_by_id("vieux") == a);
+  CHECK(m.set_attr(a, "id", "neuf"));
+  CHECK(d.element_by_id("neuf") == a);
+  CHECK(d.element_by_id("vieux") == kNullNode);
+
+  // ET ON N'EFFACE JAMAIS L'ENTRÉE D'UN AUTRE ÉLÉMENT : `b` prend « vieux »,
+  // puis `a` renonce à « neuf » -- la table de `b` ne bouge pas.
+  const NodeId b = m.create_element("b", SourceSpan{});
+  CHECK(m.insert_before(d.root(), b, kNullNode));
+  CHECK(m.set_attr(b, "id", "vieux"));
+  CHECK(d.element_by_id("vieux") == b);
+  CHECK(m.set_attr(a, "id", "encore"));
+  CHECK(d.element_by_id("vieux") == b);
+  CHECK(d.element_by_id("neuf") == kNullNode);
 }

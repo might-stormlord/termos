@@ -1,7 +1,9 @@
 #include "web/paint/reading_mode.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "common/utf8.hpp"
 #include "render/width.hpp"
@@ -22,58 +24,92 @@ struct Glyph {
 };
 
 // RASSEMBLE LE TEXTE D'UN SOUS-ARBRE, ESPACES RÉDUITS.
+//
+// ⚠️ PILE EXPLICITE, JAMAIS LA PILE D'APPEL, ET C'EST UNE DÉVIATION DU CORPS DE
+// LA TÂCHE 2 (constat C2 de la revue). Le corps écrivait `gather()` RÉCURSIVE,
+// d'un niveau de pile par niveau d'imbrication, sans aucune borne de
+// profondeur. Rien en amont ne borne la profondeur : `Loader::kMaxFileBytes`
+// vaut 8 Mio et `Document::kMaxNodes` vaut 2²⁰, donc le constructeur d'arbre
+// bâtit sans broncher un arbre profond de centaines de milliers de niveaux.
+// MESURÉ, `ulimit -s` = 8192 : `"<html><body>" + "<b>"×45000` -- 135 018
+// octets, soit 1,6 % du plafond que le chargeur accepte -- tuait le moteur en
+// SIGSEGV. `apply_response()` construit un HtmlPage dès que `resp.mime` vaut
+// text/html : c'était un fichier local de 135 Ko contre le processus de rendu.
+//
+// ⚠️ UNE PILE EXPLICITE PLUTÔT QU'UN `kMaxDepth`, ET C'EST LE POINT : un
+// compteur de profondeur aurait TRONQUÉ le contenu au-delà de la borne, alors
+// que « le mode lecture NE PERD JAMAIS DE CONTENU » est un invariant que ce
+// fichier tient partout ailleurs (le glyphe plus large que la rangée passe
+// quand même). La pile explicite ne perd rien : elle déplace le coût de la
+// pile d'appel, bornée à 8 Mio par le noyau, vers le tas, déjà borné par
+// `kMaxNodes`.
+//
+// L'ORDRE DE DOCUMENT EST CONSERVÉ AU JETON PRÈS : les enfants sont empilés
+// EN ORDRE INVERSE pour être dépilés dans l'ordre du document. `enfants` est
+// réutilisé d'un élément à l'autre -- une allocation par sous-arbre, pas une
+// par élément.
 // ⚠️ LE DÉCALAGE D'UN OCTET DE DONNÉE EST `span.begin + i`, ET CET INVARIANT
 // EST CELUI DU CONSTRUCTEUR D'ARBRE : un nœud Text est bâti par append_data()
 // à partir de jetons CONTIGUS, et aucune transformation (référence de
 // caractère, normalisation de fin de ligne) n'existe encore -- elles arrivent
 // à la tâche 5, et c'est LÀ qu'il faudra porter le décalage jeton par jeton.
 // ⚠️ CE COMMENTAIRE EST UNE DETTE NOMMÉE, à relire à la tâche 5.
-void gather(const dom::Document& doc, dom::NodeId n, std::vector<Glyph>& out,
+void gather(const dom::Document& doc, dom::NodeId racine, std::vector<Glyph>& out,
             bool& espace_en_attente, Interrupt& in) {
-  if (in.stopped()) return;
-  const std::optional<dom::NodeKind> k = doc.kind(n);
-  if (!k) return;
-  if (*k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) return;
-  if (*k == dom::NodeKind::Element) {
-    // `style`, `title` et les enfants du <head> ne peignent RIEN (§10.3). Au
-    // J2 la liste est courte parce que le tokeniseur n'a pas encore de
-    // RAWTEXT ; la tâche 8 la reprend en même temps que les autres éléments.
-    const std::optional<std::string_view> nom = doc.local_name(n);
-    if (nom && (*nom == "style" || *nom == "title" || *nom == "script")) return;
-    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
-      gather(doc, *c, out, espace_en_attente, in);
-      if (in.stopped()) return;
-    }
-    return;
-  }
-  if (*k != dom::NodeKind::Text) return;
+  std::vector<dom::NodeId> pile;
+  std::vector<dom::NodeId> enfants;
+  pile.push_back(racine);
 
-  const std::string_view d = *doc.data(n);
-  const size_t base = doc.span(n)->begin;
-  size_t p = 0;
-  while (p < d.size()) {
-    char32_t cp = 0;
-    const size_t used = utf8_decode(d, p, cp);
-    const size_t off = base + p;
-    p += used;
-    if (is_space(cp)) {
-      // ESPACES RÉDUITS : une suite entière devient UN espace, et il porte le
-      // décalage du PREMIER -- c'est ce qui garde source_at() pointé sur le
-      // début de la suite plutôt qu'au milieu.
-      if (!espace_en_attente && !out.empty()) {
-        espace_en_attente = true;
-        out.push_back(Glyph{U' ', 1, off});
+  while (!pile.empty()) {
+    if (in.stopped()) return;
+    const dom::NodeId n = pile.back();
+    pile.pop_back();
+
+    const std::optional<dom::NodeKind> k = doc.kind(n);
+    if (!k) continue;
+    if (*k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) continue;
+    if (*k == dom::NodeKind::Element) {
+      // `style`, `title` et les enfants du <head> ne peignent RIEN (§10.3). Au
+      // J2 la liste est courte parce que le tokeniseur n'a pas encore de
+      // RAWTEXT ; la tâche 8 la reprend en même temps que les autres éléments.
+      const std::optional<std::string_view> nom = doc.local_name(n);
+      if (nom && (*nom == "style" || *nom == "title" || *nom == "script")) continue;
+      enfants.clear();
+      for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+        enfants.push_back(*c);
       }
+      for (size_t i = enfants.size(); i-- > 0;) pile.push_back(enfants[i]);
       continue;
     }
-    espace_en_attente = false;
-    if (is_control(cp)) cp = 0xFFFD;
-    out.push_back(Glyph{cp, char_width(cp), off});
-    // LE DÉCODAGE EST DÉJÀ UNE BOUCLE LONGUE : céder la main ici borne aussi
-    // tout ce qui suit, le repli ne travaillant que sur des glyphes déjà
-    // décodés. Même ruling que T7-R3 du J1.
-    in.poll();
-    if (in.stopped()) return;
+    if (*k != dom::NodeKind::Text) continue;
+
+    const std::string_view d = *doc.data(n);
+    const size_t base = doc.span(n)->begin;
+    size_t p = 0;
+    while (p < d.size()) {
+      char32_t cp = 0;
+      const size_t used = utf8_decode(d, p, cp);
+      const size_t off = base + p;
+      p += used;
+      if (is_space(cp)) {
+        // ESPACES RÉDUITS : une suite entière devient UN espace, et il porte le
+        // décalage du PREMIER -- c'est ce qui garde source_at() pointé sur le
+        // début de la suite plutôt qu'au milieu.
+        if (!espace_en_attente && !out.empty()) {
+          espace_en_attente = true;
+          out.push_back(Glyph{U' ', 1, off});
+        }
+        continue;
+      }
+      espace_en_attente = false;
+      if (is_control(cp)) cp = 0xFFFD;
+      out.push_back(Glyph{cp, char_width(cp), off});
+      // LE DÉCODAGE EST DÉJÀ UNE BOUCLE LONGUE : céder la main ici borne aussi
+      // tout ce qui suit, le repli ne travaillant que sur des glyphes déjà
+      // décodés. Même ruling que T7-R3 du J1.
+      in.poll();
+      if (in.stopped()) return;
+    }
   }
 }
 

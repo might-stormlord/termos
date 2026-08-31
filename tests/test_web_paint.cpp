@@ -286,3 +286,32 @@ TEST(web_paint_reading_mode_stops_when_interrupted) {
   CHECK_EQ(repris.height(), complet.height());
   CHECK_EQ(row_text(repris, 0), row_text(complet, 0));
 }
+
+TEST(web_paint_a_deeply_nested_document_does_not_blow_the_stack) {
+  // ⚠️ CONSTAT C2 DE LA REVUE. `gather()` était RÉCURSIVE, d'un niveau de pile
+  // par niveau d'imbrication, sans aucune borne. Rien en amont ne borne la
+  // profondeur : `Loader::kMaxFileBytes` vaut 8 Mio et `Document::kMaxNodes`
+  // vaut 2²⁰. MESURÉ, `ulimit -s` = 8192 : 45 000 niveaux -- 135 018 octets,
+  // soit 1,6 % du plafond que le chargeur accepte -- tuaient le processus par
+  // SIGSEGV. Ce cas ne rougit donc pas sur une assertion : le processus ouvrier
+  // DISPARAÎT, et le harnais le rapporte comme « processus ouvrier interrompu ».
+  //
+  // 60 000 NIVEAUX, ET PAS 45 000 : la profondeur de rupture dépend de la
+  // taille de trame, donc du compilateur et du niveau d'optimisation. Le cas
+  // doit rester au rouge sous les DEUX configurations, pas seulement en
+  // Release.
+  //
+  // ⚠️ LE CORRECTIF NE TRONQUE RIEN, et c'est la moitié de l'assertion : le
+  // texte du fond de l'arbre est bel et bien peint. Un `kMaxDepth` l'aurait
+  // perdu, alors que « le mode lecture ne perd jamais de contenu » est un
+  // invariant que ce fichier tient partout ailleurs.
+  std::string html = "<html><body>";
+  for (int i = 0; i < 60000; ++i) html += "<b>";
+  html += "coucou";
+  Analysee p(html);
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK_EQ(row_text(l, 0), std::string("coucou"));
+}
