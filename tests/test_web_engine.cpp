@@ -171,3 +171,20 @@ TEST(web_engine_html_page_flushes_a_truncated_utf8_tail_into_the_document) {
   page.paint(g, 0, 1);
   CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("fin\xEF\xBF\xBD"));
 }
+
+TEST(web_engine_html_page_never_paints_wider_than_the_viewport) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2. Le mode lecture NE PERD JAMAIS DE
+  // CONTENU : un glyphe plus large que la rangée y passe QUAND MÊME (`if (fin
+  // == i) ++fin;`). C'est donc la peinture, et elle seule, qui doit refuser de
+  // déborder -- sans `if (x + w > cols_) break;`, la rangée du fil porterait
+  // DEUX colonnes sur une grille d'UNE, et c'est le démon qui hériterait de
+  // l'incohérence. Aucune fixture de la tâche ne peignait un glyphe pleine
+  // chasse à une largeur qui ne le contient pas.
+  HtmlPage page("<p>日x</p>", Url{});
+  Interrupt in;
+  CHECK(page.layout(1, in) == Halt::Done);
+  Grid g;
+  page.paint(g, 0, 2);
+  CHECK_EQ(row_text(g, 0), std::string(" "));   // le 日 ne tient pas : omis, pas débordé
+  CHECK_EQ(row_text(g, 1), std::string("x"));
+}
