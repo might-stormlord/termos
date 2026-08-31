@@ -30,6 +30,16 @@ class Mutation {
   // d'Internet ; une limite de ressource est un REFUS, pas une mort.
   [[nodiscard]] NodeId create_element(std::string_view local_name, SourceSpan span);
   [[nodiscard]] NodeId create_text(std::string_view data, SourceSpan span);
+  // ⚠️ CES DEUX-LÀ SONT DES ORPHELINES DÉCLARÉES, ET LE CORPS DE LA TÂCHE 2 NE
+  // LES LISTAIT PAS : `tools/atteignabilite.py` les sort toutes deux. Leur
+  // écrivain est le TOKENISEUR, qui ne produit ni `CommentToken` ni
+  // `DoctypeToken` avant la TÂCHE 5 -- l'état BogusComment AVALE `<!--x-->` et
+  // `<!DOCTYPE html>` sans émettre de jeton. Leur appelant de production est
+  // donc `TreeBuilder::on(const CommentToken&)` et
+  // `TreeBuilder::on(const DoctypeToken&)`, TÂCHE 6. Elles sont livrées ici et
+  // pas là-bas parce que le §8.3 fixe les QUATRE verbes de création d'un seul
+  // tenant : les ajouter un par un ferait de la porte une interface qui bouge.
+  // CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6.
   [[nodiscard]] NodeId create_comment(std::string_view data, SourceSpan span);
   [[nodiscard]] NodeId create_doctype(std::string_view name, std::string_view public_id,
                                       std::string_view system_id, SourceSpan span);

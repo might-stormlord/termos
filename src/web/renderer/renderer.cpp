@@ -1,6 +1,7 @@
 #include "web/renderer/renderer.hpp"
 
 #include "web/engine/halt.hpp"
+#include "web/engine/make_page.hpp"
 
 #include <sys/socket.h>
 #include <unistd.h>
@@ -223,7 +224,11 @@ void apply_response(std::map<TabId, TabState>& tabs, const Response& resp) {
     if (!st.pending_request || *st.pending_request != resp.id) continue;
     (void)tab;
     st.pending_request.reset();
-    st.page = std::make_unique<PlainTextPage>(resp.ok ? resp.body : ("Erreur : " + resp.error));
+    // LE BRANCHEMENT. `st.current_url` est l'URL DEMANDÉE, et c'est la base du
+    // document : les deux sont égales au J2 (aucune redirection) et divergeront
+    // au J5a, où `Response` gagnera `final_url`.
+    const Url base = st.current_url.value_or(Url{});
+    st.page = make_page(resp, base);
     st.scroll = 0;
     st.needs_layout = true;
     return;

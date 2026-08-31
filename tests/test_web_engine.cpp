@@ -7,6 +7,7 @@
 #include "common/utf8.hpp"
 #include "harness.hpp"
 #include "web/engine/interrupt.hpp"
+#include "web/engine/make_page.hpp"
 #include "web/wire/wire.hpp"
 
 using namespace sshos;
@@ -210,4 +211,81 @@ TEST(web_engine_html_page_never_paints_wider_than_the_viewport) {
   page.paint(g, 0, 2);
   CHECK_EQ(row_text(g, 0), std::string(" "));   // le 日 ne tient pas : omis, pas débordé
   CHECK_EQ(row_text(g, 1), std::string("x"));
+}
+
+namespace {
+
+Response reponse(const std::string& mime, const std::string& corps) {
+  Response r;
+  r.id = 1;
+  r.ok = true;
+  r.mime = mime;
+  r.body = corps;
+  return r;
+}
+
+// Le premier caractère peint : c'est le SEUL oracle qui distingue vraiment les
+// deux types de page, parce qu'un HtmlPage sur du HTML ne peint pas les
+// balises et qu'un PlainTextPage les peint TOUTES.
+std::string premiere_rangee(Page& p, uint16_t cols) {
+  Interrupt in;
+  CHECK(p.layout(cols, in) == Halt::Done);
+  Grid g;
+  p.paint(g, 0, 1);
+  return trim_trailing_spaces(row_text(g, 0));
+}
+
+}  // namespace
+
+TEST(web_engine_make_page_reads_the_mime_type) {
+  // ⚠️ AVANT CETTE TÂCHE, `resp.mime` N'AVAIT AUCUN LECTEUR DANS TOUT LE DÉPÔT
+  // -- écrit à loader.cpp:229 et :264, lu nulle part. C'est ce cas-ci, et le
+  // suivant, qui le lui donnent.
+  const Url base;
+  const std::string corps = "<p>bonjour</p>";
+  std::unique_ptr<Page> html = make_page(reponse("text/html", corps), base);
+  REQUIRE(html != nullptr);
+  CHECK_EQ(premiere_rangee(*html, 40), std::string("bonjour"));
+
+  std::unique_ptr<Page> texte = make_page(reponse("text/plain", corps), base);
+  REQUIRE(texte != nullptr);
+  CHECK_EQ(premiere_rangee(*texte, 40), std::string("<p>bonjour</p>"));
+
+  // TOUT LE RESTE EST DU TEXTE BRUT, comme au J1 -- jamais une page vide,
+  // jamais un refus.
+  std::unique_ptr<Page> inconnu = make_page(reponse("application/x-truc", corps), base);
+  REQUIRE(inconnu != nullptr);
+  CHECK_EQ(premiere_rangee(*inconnu, 40), std::string("<p>bonjour</p>"));
+}
+
+TEST(web_engine_make_page_ignores_the_mime_parameters_and_the_case) {
+  // ⚠️ load_data_url() MET TOUT L'EN-TÊTE DANS `mime` (loader.cpp:264), donc
+  // `data:text/html;charset=utf-8,...` arrive comme « text/html;charset=utf-8 ».
+  // Comparer la chaîne entière ferait qu'une data: url en HTML s'afficherait
+  // en TEXTE BRUT -- et c'est exactement la forme que les cas de
+  // test_web_renderer.cpp emploient le plus.
+  const Url base;
+  const std::string corps = "<p>ici</p>";
+  for (const char* type : {"text/html;charset=utf-8", "TEXT/HTML", " text/html ",
+                           "Text/Html; charset=UTF-8"}) {
+    std::unique_ptr<Page> p = make_page(reponse(type, corps), base);
+    REQUIRE(p != nullptr);
+    CHECK_EQ(premiere_rangee(*p, 40), std::string("ici"));
+  }
+}
+
+TEST(web_engine_make_page_keeps_the_named_error_page) {
+  // LA BRANCHE D'ERREUR DU J1, INCHANGÉE AU CARACTÈRE PRÈS : `resp.error` EST
+  // peinte, jamais avalée -- une page qui échoue DOIT dire pourquoi. Elle vit
+  // ICI plutôt que chez l'appelant parce que make_page() est LE point de
+  // branchement, et le seul : deux endroits qui décident quelle page
+  // construire, c'est le second qu'on oublie de brancher.
+  Response r;
+  r.id = 2;
+  r.ok = false;
+  r.mime = "text/html";
+  r.error = "fichier introuvable";
+  std::unique_ptr<Page> p = make_page(r, Url{});
+  REQUIRE(p != nullptr);
+  CHECK_EQ(premiere_rangee(*p, 40), std::string("Erreur : fichier introuvable"));
 }

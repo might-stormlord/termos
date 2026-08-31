@@ -1494,3 +1494,38 @@ TEST(web_renderer_pump_drains_a_message_larger_than_one_read_in_a_single_poll) {
   // tube), pas la première.
   CHECK(row_text(*g, 0).find("MARQUEUR COURT") != std::string::npos);
 }
+
+// ⚠️ LE CAS QUI DÉFINIT LA TÂCHE 2 : un .html sur le disque, ouvert par le VRAI
+// moteur, et ses paragraphes à l'écran. Il passe par Navigate -> parse_url ->
+// Loader::start -> Loader::poll -> apply_response -> make_page -> HtmlPage ->
+// layout -> paint -> encode. Aucun maillon simulé.
+TEST(web_renderer_opens_an_html_file_and_shows_its_paragraphs) {
+  TempFile fichier("termos_j2_page.html",
+                   "<!DOCTYPE html>\n<html><head><title>T</title></head>\n"
+                   "<body>\n  <p>Premier paragraphe</p>\n  <p>Second</p>\n</body></html>\n");
+  RendererCore core;
+  const std::string sortie = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 40, 10}},
+      ToEngine{Navigate{0, "file://" + fichier.path}},
+  }));
+  const auto msgs = decode_back(sortie);
+  const Grid* g = first_grid(msgs);
+  REQUIRE(g != nullptr);
+  // ⚠️ CORRECTION DU CORPS DE LA TÂCHE 2 : il écrivait
+  // `CHECK_EQ(non_space(row_text(*g, 0)), std::string("Premierparagraphe"))`.
+  // `non_space()` (l. 593) COMPTE les caractères non blancs et rend un
+  // `size_t` -- elle ne retire pas les blancs et ne rend pas de chaîne. La
+  // ligne ne compilait pas (« no match for operator== (long unsigned int,
+  // std::string) »). La forme retenue est celle de la ligne suivante, qui
+  // est PLUS forte : le texte exact, en tête de rangée, et la rangée pleine.
+  CHECK_EQ(row_text(*g, 0).find("Premier paragraphe"), size_t(0));
+  CHECK_EQ(row_text(*g, 0).size(), size_t(40));
+  CHECK_EQ(row_text(*g, 2).find("Second"), size_t(0));
+
+  // ET LES BALISES NE SONT NULLE PART À L'ÉCRAN : c'est ce qui distingue une
+  // page ANALYSÉE d'un fichier affiché tel quel, et c'est la moitié de
+  // l'assertion qu'un plan oublie.
+  for (uint16_t y = 0; y < 10; ++y) {
+    CHECK(row_text(*g, y).find('<') == std::string::npos);
+  }
+}
