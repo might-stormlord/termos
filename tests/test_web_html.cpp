@@ -188,3 +188,122 @@ TEST(web_html_tokenizer_treats_a_lone_less_than_as_text) {
   const Flux f = tokenize_all("a < b");
   CHECK_EQ(joined(f.jetons), std::string("'a'|' '|'<'|' '|'b'|EOF|"));
 }
+
+namespace {
+
+// TIRE LE FLUX EN ALIMENTANT PAR TRANCHES DE `taille`, exactement comme
+// HtmlPage le fera avec kFeedSlice. C'est la forme la plus pauvre de l'oracle
+// d'ordonnancement (O1) -- la tâche 4 l'écrit pour de bon, avec ses trois axes
+// croisés. Elle est ici parce qu'un tokeniseur suspendable INVENTE le défaut
+// qu'elle attrape : de l'état laissé dans une variable locale à travers un
+// `return`.
+std::vector<std::string> tokenize_by_slices(const std::string& doc, size_t taille) {
+  InputStream s;
+  Tokenizer tok(s);
+  Interrupt in;
+  std::vector<std::string> out;
+  size_t fed = 0;
+  for (;;) {
+    Token t;
+    const Yield y = tok.next(t, in);
+    if (y == Yield::Done) break;
+    if (y == Yield::Interrupted) { out.push_back("!INTERRUPTED"); break; }
+    if (y == Yield::NeedInput) {
+      if (fed >= doc.size()) {
+        s.close();
+      } else {
+        const size_t n = std::min(taille, doc.size() - fed);
+        s.append(std::string_view(doc).substr(fed, n));
+        fed += n;
+      }
+      continue;
+    }
+    out.push_back(show_token(t));
+    if (std::holds_alternative<EofToken>(t)) break;
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST(web_html_tokenizer_yields_the_same_tokens_whatever_the_slicing) {
+  // LE DOCUMENT EST CHOISI POUR QUE CHAQUE FRONTIÈRE MORDE : un nom de balise,
+  // un nom d'attribut, une valeur entre guillemets, une séquence UTF-8 de deux
+  // octets et une balise fermante tombent tour à tour à cheval selon la
+  // tranche.
+  const std::string doc =
+      "<article data-id=\"42\" class='long nom'>Café très chaud</article><br/>";
+  const std::vector<std::string> reference = tokenize_by_slices(doc, doc.size());
+  CHECK(!reference.empty());
+  for (size_t taille = 1; taille <= doc.size(); ++taille) {
+    const std::vector<std::string> autre = tokenize_by_slices(doc, taille);
+    CHECK_EQ(joined(autre), joined(reference));
+  }
+}
+
+TEST(web_html_tokenizer_needs_input_instead_of_inventing_the_end_of_a_tag) {
+  // ⚠️ LE DÉFAUT QUE CE CAS TUE : un tokeniseur qui lit `peek() == -1` comme
+  // « fin du document » ferme la balise sur `<div cla` et produit un élément
+  // `<cla>`. Il ne se voit QUE si la tranche coupe à l'intérieur d'une balise
+  // -- donc jamais si le corps arrive d'un seul bloc, donc jamais au J1.
+  InputStream s;
+  Tokenizer tok(s);
+  Interrupt in;
+  s.append("<div cla");
+  Token t;
+  CHECK(tok.next(t, in) == Yield::NeedInput);
+  CHECK(tok.state_for_tests() == TokState::AttributeName);
+  s.append("ss=x>fin");
+  CHECK(tok.next(t, in) == Yield::Token);
+  CHECK_EQ(show_token(t), std::string("<div class=x>"));
+  CHECK(tok.next(t, in) == Yield::Token);
+  CHECK_EQ(show_token(t), std::string("'f'"));
+}
+
+TEST(web_html_tokenizer_stops_and_resumes_exactly_where_it_stopped) {
+  // ⚠️ POURQUOI 300 CARACTÈRES : Interrupt::poll() ne consulte sa source qu'UN
+  // PASSAGE SUR 256 (kPollInterval). Sur un document court, la source ne serait
+  // JAMAIS consultée et le cas passerait au vert sans rien exercer -- le test
+  // complaisant type. La source ne rend vrai QU'UNE FOIS : sans cela, la
+  // reprise serait interrompue à son tour et le cas ne prouverait rien.
+  std::string doc;
+  for (int i = 0; i < 100; ++i) doc += "<b>x</b>";
+  int vues = 0;
+  Interrupt in([&] { return ++vues == 1; });
+
+  InputStream s;
+  s.append(doc);
+  s.close();
+  Tokenizer tok(s);
+
+  std::vector<std::string> jetons;
+  Token t;
+  for (;;) {
+    const Yield y = tok.next(t, in);
+    if (y == Yield::Done) break;
+    if (y == Yield::Interrupted) break;
+    jetons.push_back(show_token(t));
+    if (std::holds_alternative<EofToken>(t)) break;
+  }
+  CHECK(in.stopped());
+  CHECK(!jetons.empty());
+  const size_t avant = jetons.size();
+  CHECK(avant < 301);   // il s'est arrêté AVANT la fin : sinon rien n'est prouvé
+
+  // LA REPRISE : le moteur fait exactement cela (interrupt_->reset() avant
+  // chaque passe de mise en page, renderer.cpp:435).
+  in.reset();
+  for (;;) {
+    const Yield y = tok.next(t, in);
+    if (y == Yield::Done) break;
+    if (y == Yield::Interrupted) { jetons.push_back("!INTERRUPTED"); break; }
+    jetons.push_back(show_token(t));
+    if (std::holds_alternative<EofToken>(t)) break;
+  }
+  CHECK(jetons.size() > avant);
+
+  // ET LE FLUX COMPLET EST IDENTIQUE À CELUI D'UNE PASSE SANS INTERRUPTION :
+  // la reprise n'a ni perdu, ni dupliqué, ni décalé un seul jeton.
+  const Flux droit = tokenize_all(doc);
+  CHECK_EQ(joined(jetons), joined(droit.jetons));
+}
