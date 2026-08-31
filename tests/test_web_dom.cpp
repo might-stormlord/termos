@@ -233,3 +233,97 @@ TEST(web_dom_removing_a_child_detaches_it_and_keeps_it_alive) {
   CHECK(d.alive(p2));
   m.clear_children(kNullNode);  // ne doit ni planter ni boucler
 }
+
+TEST(web_dom_a_stale_handle_never_resolves_to_a_recycled_node) {
+  Document d;
+  Mutation m(d);
+  const NodeId premier = m.create_element("p", SourceSpan{1, 2});
+  CHECK(m.insert_before(d.root(), premier, kNullNode));
+  CHECK(m.set_attr(premier, "id", "cible"));
+  CHECK_EQ(premier.gen, uint32_t(1));
+
+  CHECK(m.destroy(premier));
+  CHECK(!d.alive(premier));
+  CHECK(!d.kind(premier).has_value());
+  CHECK(d.element_by_id("cible") == kNullNode);   // la table oublie le mort
+  CHECK_EQ(serialize_tree(d, d.root()), std::string("#document()"));
+  CHECK(!m.destroy(premier));                       // deux fois : refusé
+
+  // LE CRÉNEAU EST RECYCLÉ, ET C'EST LE SEUL MOMENT DE TOUT LE JALON OÙ IL
+  // L'EST. Sans la génération, `premier` désignerait maintenant `second` :
+  // une poignée VALIDE ET FAUSSE, que ni le compilateur, ni ASan, ni aucun
+  // test structurel ne verrait.
+  const NodeId second = m.create_element("div", SourceSpan{7, 8});
+  CHECK_EQ(second.index, premier.index);
+  CHECK(second.gen != premier.gen);
+  CHECK(d.alive(second));
+  CHECK(!d.alive(premier));
+  CHECK(!d.local_name(premier).has_value());
+  CHECK_EQ(std::string(*d.local_name(second)), std::string("div"));
+  CHECK(!m.insert_before(d.root(), premier, kNullNode));
+  CHECK(!m.set_attr(premier, "id", "encore"));
+  CHECK(!m.append_data(premier, "x", SourceSpan{}));
+}
+
+TEST(web_dom_destroying_a_parent_leaves_its_children_alive_and_detached) {
+  Document d;
+  Mutation m(d);
+  const NodeId p = m.create_element("p", SourceSpan{});
+  const NodeId t = m.create_text("survivant", SourceSpan{3, 12});
+  CHECK(m.insert_before(d.root(), p, kNullNode));
+  CHECK(m.insert_before(p, t, kNullNode));
+  CHECK(m.destroy(p));
+  CHECK(!d.alive(p));
+  CHECK(d.alive(t));
+  CHECK(!d.parent(t).has_value());
+  CHECK_EQ(std::string(*d.data(t)), std::string("survivant"));
+  CHECK_EQ(d.node_count_for_tests(), size_t(2));   // la racine et le texte
+}
+
+TEST(web_dom_a_text_view_survives_ten_thousand_insertions) {
+  // ⚠️ CE CAS EXISTE POUR LE std::deque, ET POUR RIEN D'AUTRE. Avec un
+  // std::vector<Slot>, la réallocation déplace le créneau, la chaîne SSO
+  // voyage avec lui, et `vue` PEND : rien en Release, un crash ASan ici. Ne
+  // JAMAIS le convertir en comparaison de std::string -- ce serait exactement
+  // le test complaisant qui laisse passer le défaut qu'il prétend couvrir.
+  Document d;
+  Mutation m(d);
+  const NodeId t = m.create_text("ancre", SourceSpan{0, 5});
+  CHECK(m.insert_before(d.root(), t, kNullNode));
+  const std::string_view vue = *d.data(t);
+  const NodeId body = m.create_element("body", SourceSpan{});
+  CHECK(m.insert_before(d.root(), body, kNullNode));
+  for (int i = 0; i < 10000; ++i) {
+    const NodeId n = m.create_element("b", SourceSpan{});
+    CHECK(m.insert_before(body, n, kNullNode));
+  }
+  CHECK_EQ(vue, std::string_view("ancre"));
+  CHECK_EQ(d.node_count_for_tests(), size_t(10003));
+}
+
+TEST(web_dom_the_node_ceiling_turns_creation_into_a_refusal) {
+  // ⚠️ CE CAS ALLOUE ~1 048 576 CRÉNEAUX. Mesurer sa durée et sa mémoire à
+  // l'étape 14 ; si elle dépasse le délai du harnais (TERMOS_TEST_TIMEOUT_MS)
+  // ou l'enveloppe d'ASan, LE RAPPORTER dans le rapport de tâche -- jamais
+  // abaisser la garde ni retirer le cas.
+  Document d;
+  Mutation m(d);
+  const NodeId body = m.create_element("body", SourceSpan{});
+  CHECK(m.insert_before(d.root(), body, kNullNode));
+  NodeId dernier = kNullNode;
+  while (d.node_count_for_tests() < Document::kMaxNodes) {
+    dernier = m.create_text("", SourceSpan{});
+    if (!dernier.valid()) break;
+  }
+  CHECK_EQ(d.node_count_for_tests(), Document::kMaxNodes);
+
+  // AU PLAFOND : create_* rend kNullNode, insert_before le REFUSE, et le
+  // sous-arbre devient une suite de non-opérations. L'analyse se termine
+  // PROPREMENT sur un document tronqué au lieu de planter -- et c'est ce qui
+  // donne à Document::alive() son producteur de « faux » RÉEL au J2.
+  const NodeId refuse = m.create_element("p", SourceSpan{});
+  CHECK(refuse == kNullNode);
+  CHECK(!m.insert_before(body, refuse, kNullNode));
+  CHECK(!m.set_attr(refuse, "id", "x"));
+  CHECK_EQ(d.node_count_for_tests(), Document::kMaxNodes);
+}
