@@ -6,6 +6,7 @@
 #include "common/utf8.hpp"
 #include "harness.hpp"
 #include "render/width.hpp"
+#include "web/engine/halt.hpp"
 #include "web/engine/interrupt.hpp"
 #include "web/wire/wire.hpp"
 
@@ -61,7 +62,7 @@ TEST(web_page_wraps_at_the_viewport_width) {
   PlainTextPage page("the quick brown fox jumps over the lazy dog");
   Interrupt in;
 
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(5));
   Grid g10 = paint_grid(page, 0, 5);
   CHECK_EQ(trim_trailing_spaces(row_text(g10, 0)), std::string("the quick"));
@@ -72,7 +73,7 @@ TEST(web_page_wraps_at_the_viewport_width) {
 
   // REPLIÉ AUTREMENT à une autre largeur -- ce n'est pas la même mise en
   // page qu'on relit, c'en est une nouvelle.
-  page.layout(20, in);
+  CHECK(page.layout(20, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(3));
   Grid g20 = paint_grid(page, 0, 3);
   CHECK_EQ(trim_trailing_spaces(row_text(g20, 0)), std::string("the quick brown fox"));
@@ -88,7 +89,7 @@ TEST(web_page_breaks_on_a_space_rather_than_mid_word) {
   // rangée.
   PlainTextPage page("abcde fg");
   Interrupt in;
-  page.layout(7, in);
+  CHECK(page.layout(7, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(2));
 
   Grid g = paint_grid(page, 0, 2);
@@ -101,7 +102,7 @@ TEST(web_page_breaks_mid_word_when_a_word_is_wider_than_the_viewport) {
   // en rangées de 4, AUCUN caractère ne doit disparaître.
   PlainTextPage page("abcdefghij");
   Interrupt in;
-  page.layout(4, in);
+  CHECK(page.layout(4, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(3));
 
   Grid g = paint_grid(page, 0, 3);
@@ -123,7 +124,7 @@ TEST(web_page_counts_a_wide_glyph_as_two_columns) {
   Interrupt in;
 
   // 4 colonnes : les deux tiennent sur UNE rangée (2 + 2 == 4).
-  wide.layout(4, in);
+  CHECK(wide.layout(4, in) == Halt::Done);
   CHECK_EQ(wide.height(), uint32_t(1));
   Grid g4 = paint_grid(wide, 0, 1);
   const auto cps4 = row_codepoints(g4, 0);
@@ -134,7 +135,7 @@ TEST(web_page_counts_a_wide_glyph_as_two_columns) {
   // 3 colonnes : si la largeur était comptée à 1 par glyphe (comme size()
   // le suggérerait pour des caractères ASCII), les deux tiendraient encore.
   // À 2 colonnes chacun, le second déborde et passe à la rangée suivante.
-  wide.layout(3, in);
+  CHECK(wide.layout(3, in) == Halt::Done);
   CHECK_EQ(wide.height(), uint32_t(2));
   Grid g3 = paint_grid(wide, 0, 2);
   const auto row0 = row_codepoints(g3, 0);
@@ -170,7 +171,7 @@ TEST(web_page_paints_the_right_rows_past_the_sixteen_bit_boundary) {
   constexpr size_t kLignes = 70000;
   PlainTextPage page(tall_document(kLignes));
   Interrupt in;
-  page.layout(40, in);
+  CHECK(page.layout(40, in) == Halt::Done);
   REQUIRE_EQ(page.height(), static_cast<uint32_t>(kLignes));
 
   // En deçà de la frontière : déjà juste avant le correctif.
@@ -195,7 +196,7 @@ TEST(web_page_source_at_stays_exact_past_the_sixteen_bit_boundary) {
   const std::string source = tall_document(kLignes);
   PlainTextPage page(source);
   Interrupt in;
-  page.layout(40, in);
+  CHECK(page.layout(40, in) == Halt::Done);
 
   // ⚠️ LE DÉFILEMENT VIENT D'UNE VALEUR CALCULÉE À L'EXÉCUTION, jamais d'un
   // littéral -- c'est la forme de la production (`compose()` verse
@@ -222,7 +223,7 @@ TEST(web_page_scrolling_does_not_relayout) {
   PlainTextPage page(source);
   Interrupt in;
 
-  page.layout(40, in);
+  CHECK(page.layout(40, in) == Halt::Done);
   CHECK_EQ(page.layout_count_for_tests(), uint32_t(1));
   const uint32_t total = page.height();
   REQUIRE(total > 100);
@@ -240,7 +241,7 @@ TEST(web_page_paints_nothing_above_the_scroll_origin) {
   for (int i = 0; i < 10; ++i) source += "ligne" + std::to_string(i) + "\n";
   PlainTextPage page(source);
   Interrupt in;
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(10));
 
   Grid g = paint_grid(page, 3, 4);
@@ -269,7 +270,7 @@ TEST(web_page_text_in_range_returns_the_source_not_the_grid) {
   const std::string source = "the quick brown fox";
   PlainTextPage page(source);
   Interrupt in;
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(2));
 
   Grid g = paint_grid(page, 0, 2);
@@ -294,14 +295,14 @@ TEST(web_page_source_at_survives_a_resize) {
   // bouger avec la géométrie.
   PlainTextPage page("hello world");
   Interrupt in;
-  page.layout(5, in);
+  CHECK(page.layout(5, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(2));
 
   const auto pos = page.source_at(0, 1, 0);
   REQUIRE(pos.has_value());
   CHECK_EQ(pos->offset, size_t(6));
 
-  page.layout(40, in);
+  CHECK(page.layout(40, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(1));  // tient maintenant sur une seule rangée
 
   const std::string toujours = page.text_in_range(*pos, SourcePos{pos->offset + 5});
@@ -316,7 +317,7 @@ TEST(web_page_layout_stops_when_interrupted) {
   {
     PlainTextPage page(source);
     Interrupt in;
-    page.layout(20, in);
+    CHECK(page.layout(20, in) == Halt::Done);
     CHECK_EQ(page.height(), uint32_t(50));
   }
 
@@ -335,7 +336,7 @@ TEST(web_page_layout_stops_when_interrupted) {
     PlainTextPage page(source);
     Interrupt in;
     in.request_stop();
-    page.layout(20, in);
+    CHECK(page.layout(20, in) == Halt::Stopped);
     CHECK_EQ(page.height(), uint32_t(1));
   }
 }
@@ -345,7 +346,7 @@ TEST(web_page_handles_crlf_and_a_missing_final_newline) {
   // formes de fichier réel dans le même texte.
   PlainTextPage page("line1\r\nline2\r\nline3");
   Interrupt in;
-  page.layout(20, in);
+  CHECK(page.layout(20, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(3));
 
   Grid g = paint_grid(page, 0, 3);
@@ -370,7 +371,7 @@ TEST(web_page_replaces_control_characters_it_cannot_render) {
   source += "D";
   PlainTextPage page(source);
   Interrupt in;
-  page.layout(20, in);
+  CHECK(page.layout(20, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(1));
 
   Grid g = paint_grid(page, 0, 1);
@@ -412,7 +413,7 @@ TEST(web_page_replaces_the_control_character_at_the_exact_boundary) {
   source += "B";
   PlainTextPage page(source);
   Interrupt in;
-  page.layout(20, in);
+  CHECK(page.layout(20, in) == Halt::Done);
 
   Grid g = paint_grid(page, 0, 1);
   const auto cps = row_codepoints(g, 0);
@@ -433,7 +434,7 @@ TEST(web_page_wrap_space_exactly_filling_the_row_still_maps_to_its_source) {
   // rangée de 6.
   PlainTextPage page("abcde f");
   Interrupt in;
-  page.layout(6, in);
+  CHECK(page.layout(6, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(2));
 
   const auto pos = page.source_at(5, 0, 0);
@@ -466,7 +467,7 @@ TEST(web_page_paint_pads_a_short_row_to_the_full_width) {
   // sans trim : « toujours pleine », comme full_row() dans renderer.cpp.
   PlainTextPage page("hi");
   Interrupt in;
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Done);
 
   Grid g = paint_grid(page, 0, 1);
   const std::string brut = row_text(g, 0);
@@ -492,7 +493,7 @@ TEST(web_page_paint_truncates_safely_when_a_glyphs_width_grows_after_layout) {
   set_ambiguous_wide(false);
   PlainTextPage page("ab\xC2\xB0");  // 'a' 'b' '°' (U+00B0 en UTF-8)
   Interrupt in;
-  page.layout(3, in);
+  CHECK(page.layout(3, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(1));
 
   // Le degré devient LARGE après la mise en page, sans nouveau layout() --
@@ -526,7 +527,7 @@ TEST(web_page_layout_never_inserts_a_blank_row_for_a_glyph_wider_than_the_viewpo
   // avant le glyphe lui-même.
   PlainTextPage page("\xe4\xb8\xad");  // "中", largeur 2
   Interrupt in;
-  page.layout(1, in);
+  CHECK(page.layout(1, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(1));  // PAS 2 : aucune rangée fantôme
 }
 
@@ -546,7 +547,7 @@ TEST(web_page_keeps_a_blank_line_as_its_own_row) {
   // désigner le mauvais texte.
   PlainTextPage page("a\n\nb\n");
   Interrupt in;
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(3));  // « a », la ligne VIDE, « b »
 
   Grid g = paint_grid(page, 0, 3);
@@ -584,7 +585,7 @@ TEST(web_page_layout_stops_inside_a_single_enormous_line) {
   // la mesure ne dépend d'AUCUNE horloge.
   Interrupt in([] { return true; });
   PlainTextPage page(source);
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Stopped);
 
   // L'arrêt a été VU : sans poll dans la boucle de repli, layout() ne
   // consulte la source qu'une fois par ligne -- ici une seule fois pour tout
@@ -606,7 +607,7 @@ TEST(web_page_layout_stops_inside_a_single_enormous_line) {
   // repli cassé rendrait le cas vert pour la mauvaise raison.
   PlainTextPage complete(source);
   Interrupt libre;
-  complete.layout(10, libre);
+  CHECK(complete.layout(10, libre) == Halt::Done);
   CHECK_EQ(complete.height(), uint32_t(2000));
 }
 
@@ -621,7 +622,7 @@ TEST(web_page_a_glyph_too_wide_for_the_viewport_maps_to_no_column) {
   // méthodes existent pour garantir.
   PlainTextPage page("\xe4\xb8\xad");  // "中", largeur 2
   Interrupt in;
-  page.layout(1, in);
+  CHECK(page.layout(1, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(1));
 
   // paint() renonce (`x + w > cols_`) : la rangée est un blanc.
@@ -657,13 +658,13 @@ TEST(web_page_layout_stops_inside_a_single_line_of_many_short_words) {
   Interrupt in([&] { return ++vues >= au_decodage + 2; });
 
   PlainTextPage page(source);
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Stopped);
   CHECK(in.stopped());
 
   // Le témoin : la même source, sans arrêt, va jusqu'au bout.
   PlainTextPage complete(source);
   Interrupt libre;
-  complete.layout(10, libre);
+  CHECK(complete.layout(10, libre) == Halt::Done);
   REQUIRE(complete.height() > uint32_t(1000));
   CHECK(page.height() < complete.height() / 2);
 }
@@ -680,7 +681,7 @@ TEST(web_page_layout_stops_inside_a_single_gigantic_word) {
   Interrupt in([&] { return ++vues >= au_decodage + 2; });
 
   PlainTextPage page(source);
-  page.layout(10, in);
+  CHECK(page.layout(10, in) == Halt::Stopped);
   CHECK(in.stopped());
   // 2000 rangées si rien ne l'interrompt ; l'arrêt tombe quelques centaines
   // de glyphes après le début de la coupe.

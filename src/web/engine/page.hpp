@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "web/engine/halt.hpp"
 #include "web/engine/interrupt.hpp"
 #include "web/wire/wire.hpp"
 
@@ -15,7 +16,7 @@ namespace sshos::web {
 // Une position dans le TEXTE SOURCE, jamais dans la grille.
 struct SourcePos { size_t offset = 0; };
 
-// Le contrat que toute page rendra : celle-ci, puis le document HTML au J4.
+// Le contrat que toute page rendra : celle-ci, puis le document HTML au J2.
 class Page {
  public:
   virtual ~Page() = default;
@@ -43,7 +44,13 @@ class Page {
   // jamais candidat. Le balayage est aveugle à toute méthode sans appelant
   // dont un HOMONYME est appelé ailleurs dans src/. Signalé au rapport de
   // la tâche 7 ; l'outil n'a PAS été touché ici.
-  virtual void layout(uint16_t cols, Interrupt& in) = 0;
+  // ⚠️ ELLE REND `Halt` DEPUIS LE J2, ET LE `[[nodiscard]]` N'EST PAS
+  // DÉCORATIF : une valeur de retour IGNORÉE est indiscernable d'une valeur
+  // de retour ABSENTE, et c'est exactement ainsi que le défaut s'était
+  // perdu. Elle ne doit jamais être `(void)`-ée -- y compris dans les cas
+  // de tests, où chacun des 29 sites d'appel de tests/test_web_page.cpp est
+  // devenu une assertion.
+  [[nodiscard]] virtual Halt layout(uint16_t cols, Interrupt& in) = 0;
 
   // Peint la fenêtre [scroll, scroll + rows) dans la grille. NE RELAYOUTE
   // JAMAIS : c'est la propriété qui rend le défilement fluide.
@@ -116,13 +123,13 @@ class Page {
 };
 
 // Un document texte brut : replié mot par mot à la largeur du viewport,
-// jamais relayouté par un défilement. Le futur document HTML (J4) partagera
+// jamais relayouté par un défilement. Le futur document HTML (J2) partagera
 // l'interface Page mais pas cette classe.
 class PlainTextPage : public Page {
  public:
   explicit PlainTextPage(std::string source);
 
-  void layout(uint16_t cols, Interrupt& in) override;
+  [[nodiscard]] Halt layout(uint16_t cols, Interrupt& in) override;
   void paint(Grid& out, uint32_t scroll, uint16_t rows) const override;
   [[nodiscard]] uint32_t height() const override;
   [[nodiscard]] std::string text_in_range(SourcePos a, SourcePos b) const override;

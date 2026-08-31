@@ -853,10 +853,70 @@ TEST(web_renderer_stop_aborts_a_long_layout) {
   const auto it = core.tabs_for_tests().find(0);
   REQUIRE(it != core.tabs_for_tests().end());
   REQUIRE(it->second.page != nullptr);
-  // 2 000 000 caractères sur 80 colonnes demanderaient environ 25 000
-  // rangées si la mise en page était allée jusqu'au bout : très en-deçà,
-  // c'est la preuve de l'arrêt prématuré.
-  CHECK(it->second.page->height() < 1000u);
+  // DEUX PASSES : la premiere est bien interrompue -- c'est ce que ce cas a
+  // toujours prouve -- et la seconde va au bout, ce que le J1 ne savait pas
+  // faire. La hauteur seule ne distinguerait plus « interrompue puis
+  // reprise » de « jamais interrompue » : il faut le compteur.
+  CHECK_EQ(layout_count(core, 0), uint32_t(2));
+  CHECK_EQ(it->second.page->height(), uint32_t(25000));
+}
+
+// LA MOITIE MANQUANTE DU CONTRAT D'INTERRUPTION, VUE DE BOUT EN BOUT.
+//
+// Au J1, `layout()` rendait `void` et `run()` posait `st.needs_layout =
+// false` INCONDITIONNELLEMENT (renderer.cpp:442) : une mise en page
+// interrompue par un `Stop` etait traitee comme TERMINEE. L'utilisateur qui
+// appuyait sur Echap pendant la mise en page d'un gros fichier gardait un
+// document tronque JUSQU'A CE QU'IL REDIMENSIONNE SA FENETRE -- c'est la
+// seule autre facon dont `needs_layout` redevenait vrai (renderer.cpp:322).
+//
+// LE `Stop` EST DEJA DANS LE TUBE AVANT LA NAVIGATION : `pump()`, appelee
+// depuis la Source de l'Interrupt PENDANT le balayage de la ligne, le lit
+// et l'empile dans `inbox_` sans le traiter. Rien ici ne depend d'une
+// horloge : le balayage cede la main par blocs de kScanChunk (4096) et
+// Interrupt::poll() consulte sa source un passage sur kPollInterval (256),
+// donc l'arret tombe au 1 048 576e octet -- tres en deca des 2 000 000.
+TEST(web_renderer_an_interrupted_layout_is_resumed_within_the_same_feed) {
+  // UN FICHIER, PAS UN data: GEANT : Navigate.url est plafonne a kMaxUrlBytes
+  // (64 Kio, web/wire/wire.cpp) -- meme raison que
+  // web_renderer_stop_aborts_a_long_layout, juste au-dessus.
+  const std::string enorme(2'000'000, 'x');
+  TempFile fichier("termos_j2_reprise.txt", enorme);
+
+  int fds[2];
+  REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  struct FdGuard {
+    int a, b;
+    ~FdGuard() {
+      ::close(a);
+      ::close(b);
+    }
+  } guard{fds[0], fds[1]};
+
+  RendererCore core;
+  Interrupt interrupt([&] { return core.pump(fds[0]); });
+  core.set_interrupt(interrupt);
+  (void)core.feed(request_bytes({ToEngine{Open{0}}, ToEngine{Viewport{0, 80, 20}}}));
+
+  const std::string stop_bytes = encode(ToEngine{Stop{0}});
+  REQUIRE(::write(fds[1], stop_bytes.data(), stop_bytes.size()) ==
+          static_cast<ssize_t>(stop_bytes.size()));
+
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, "file://" + fichier.path}}}));
+
+  const auto it = core.tabs_for_tests().find(0);
+  REQUIRE(it != core.tabs_for_tests().end());
+  REQUIRE(it->second.page != nullptr);
+
+  // DEUX PASSES, PAS UNE. Un compteur a 1 dirait « jamais interrompue » --
+  // le cas ne prouverait alors rien du tout, et c'est exactement ainsi qu'un
+  // cas de reprise devient complaisant.
+  CHECK_EQ(layout_count(core, 0), uint32_t(2));
+  // ET LE DOCUMENT EST COMPLET QUAND feed() REND LA MAIN. 2 000 000
+  // caracteres sans la moindre espace, sur 80 colonnes : 25 000 rangees
+  // pleines, exactement. Une hauteur partielle dirait « interrompue et
+  // jamais reprise », c'est-a-dire le defaut que ce cas existe pour tuer.
+  CHECK_EQ(it->second.page->height(), uint32_t(25000));
 }
 
 // `pump()` ALIMENTE, IL NE TRAITE PAS : un `Navigate` arrivé PENDANT une
@@ -1231,7 +1291,8 @@ TEST(web_renderer_a_resize_after_a_stop_is_not_itself_aborted) {
   const auto it_avant = core.tabs_for_tests().find(0);
   REQUIRE(it_avant != core.tabs_for_tests().end());
   REQUIRE(it_avant->second.page != nullptr);
-  CHECK(it_avant->second.page->height() < 1000u);  // bien interrompue
+  CHECK_EQ(layout_count(core, 0), uint32_t(2));      // interrompue PUIS reprise
+  CHECK_EQ(it_avant->second.page->height(), uint32_t(25000));
 
   // AUCUN Stop CETTE FOIS : le redimensionnement seul doit réussir sa mise
   // en page JUSQU'AU BOUT, même si l'interrupt est resté armé.
@@ -1239,7 +1300,7 @@ TEST(web_renderer_a_resize_after_a_stop_is_not_itself_aborted) {
   const auto it_apres = core.tabs_for_tests().find(0);
   REQUIRE(it_apres != core.tabs_for_tests().end());
   REQUIRE(it_apres->second.page != nullptr);
-  CHECK(it_apres->second.page->height() > 1000u);
+  CHECK_EQ(it_apres->second.page->height(), uint32_t(50000));
 }
 
 // TUE M17 (« Navigate ne suit plus la base pour la prochaine résolution »)

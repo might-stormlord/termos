@@ -104,10 +104,9 @@ namespace {
 // Devine un type MIME depuis l'extension du chemin, JAMAIS depuis le
 // contenu -- un repli EXPLICITE sur "text/plain" pour tout ce que la
 // table ne connaît pas, plutôt qu'une chaîne vide ou un silence. La table
-// reste minuscule à dessein : rien au-delà du texte brut ne se rend
-// encore au jalon 1 (le document HTML arrive au jalon 4, cf.
-// web/engine/page.hpp), et chaque entrée ajoutée ici sans un cas qui
-// l'exerce redeviendrait une survivante de mutation invisible.
+// reste minuscule à dessein : chaque entrée ajoutée ici sans un cas qui
+// l'exerce redeviendrait une survivante de mutation invisible. « text/html »
+// a désormais un LECTEUR -- make_page(), web/engine/make_page.hpp (J2).
 [[nodiscard]] std::string guess_mime_from_extension(const std::string& path) {
   struct Entry {
     std::string_view ext;

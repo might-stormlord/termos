@@ -1,5 +1,7 @@
 #include "web/renderer/renderer.hpp"
 
+#include "web/engine/halt.hpp"
+
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -244,7 +246,10 @@ bool RendererCore::pump(int fd) {
       if (dec_.failed()) return true;  // protocole félon : autant s'arrêter vite
       continue;                        // peut-être encore quelque chose à lire
     }
-    if (n == 0) return true;  // le démon a fermé : rien d'utile ne peut plus arriver
+    if (n == 0) {
+      pair_ferme_ = true;  // DÉFINITIF : recv() rendra zéro pour toujours
+      return true;         // le démon a fermé : rien d'utile ne peut plus arriver
+    }
     if (n < 0 && errno == EINTR) continue;
     return vu_stop;  // EAGAIN/EWOULDBLOCK, ou une autre erreur : rien de plus à lire
   }
@@ -433,13 +438,29 @@ std::string RendererCore::run() {
         // arrivée depuis -- un simple redimensionnement de viewport ne
         // doit pas hériter d'un arrêt qui ne le concernait pas.
         interrupt_->reset();
-        st.page->layout(st.cols, *interrupt_);
+        const Halt h = st.page->layout(st.cols, *interrupt_);
         // APRÈS LA MISE EN PAGE, JAMAIS AVANT : height() vient de changer,
         // et un st.scroll hérité de l'ancienne hauteur peint un ÉCRAN
         // BLANC dès que le document RACCOURCIT (élargir la fenêtre replie
         // moins). Voir clamp_scroll() plus haut pour la mesure.
         clamp_scroll(st);
-        st.needs_layout = false;
+        // IL N'Y A PAS DE ROND, IL Y A UNE REPRISE -- et le garde dit
+        // lesquelles des trois causes d'arrêt sont reprenables (voir
+        // arret_definitif(), renderer.hpp). `une_mise_en_page = true` DANS
+        // LES DEUX CAS renvoie au sommet de for(;;), qui dépile d'abord le
+        // `Stop` que pump() y a empilé, puis rejoue la passe après un
+        // interrupt_->reset().
+        //
+        // ⚠️ ET CE QUE CETTE REPRISE COÛTE AU J2 : PlainTextPage::layout()
+        // fait `rows_.clear()` à sa première ligne, donc la seconde
+        // tentative RECOMMENCE, elle ne CONTINUE pas. Un démon félon qui
+        // enverrait des `Stop` en rafale ferait donc piétiner le document
+        // -- sans jamais figer le moteur, qui lit son socket à chaque tour.
+        // C'est la reprise INCRÉMENTALE du §10.2 (tâche 7, `built_at_cols`
+        // et la marque monotone) qui fera qu'un `Stop` ne coûte qu'un tour
+        // ET que le document avance. À ne pas confondre avec le rond que
+        // arret_definitif() ferme, qui est d'une autre nature.
+        st.needs_layout = (h != Halt::Done) && !arret_definitif();
         st.dirty = true;
         une_mise_en_page = true;
       }

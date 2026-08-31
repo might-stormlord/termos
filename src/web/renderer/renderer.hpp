@@ -49,7 +49,7 @@ struct TabState {
   bool dirty = false;
 
   // LE DOCUMENT CHARGÉ, OU nullptr TANT QU'AUCUNE NAVIGATION N'A ENCORE
-  // ABOUTI. `PlainTextPage` aujourd'hui, le document HTML au J4 -- c'est
+  // ABOUTI. `PlainTextPage` aujourd'hui, le document HTML au J2 -- c'est
   // pour cela que ce champ porte l'interface `Page`, jamais le type concret.
   std::unique_ptr<Page> page;
 
@@ -163,6 +163,25 @@ class RendererCore {
   // point.
   [[nodiscard]] std::string run();
 
+  // L'ARRÊT EST-IL DÉFINITIF ? `pump()` rend `true` pour TROIS raisons, et
+  // elles ne se ressemblent pas :
+  //   - un `Stop` décodé : il a AUSSI été empilé dans `inbox_`, le sommet de
+  //     `run()` le dépile, `interrupt_->reset()` le solde, et la seconde
+  //     tentative va au bout. C'est une REPRISE ;
+  //   - le pair a fermé (`recv` rend 0) : `recv` rendra 0 POUR TOUJOURS ;
+  //   - protocole félon : `FrameReader::failed_` n'est jamais remis à faux
+  //     (common/framing.cpp:11).
+  // Sur les deux dernières, redemander une passe de mise en page est un ROND
+  // et pas une reprise : `run()` ne rend plus jamais la main.
+  //
+  // ⚠️ MESURÉ, PAS DÉDUIT. Sans ce garde,
+  // web_renderer_the_engine_socket_closing_during_a_long_layout_aborts_it_too
+  // dépasse son délai et le superviseur du harnais le tue, et
+  // web_renderer_a_felon_message_during_a_long_layout_aborts_it_too échoue.
+  // La trace de terminaison du §5.3 de la spec ne vaut que pour un `Stop` ;
+  // elle est complétée ici, pas contredite.
+  [[nodiscard]] bool arret_definitif() const { return pair_ferme_ || dec_.failed(); }
+
   ToEngineDecoder dec_;
   std::map<TabId, TabState> tabs_;
   std::deque<ToEngine> inbox_;
@@ -198,6 +217,11 @@ class RendererCore {
   // (`kTab = 0`) ; à corriger avant le J7 en donnant à chaque `TabState`
   // sa PROPRE `Interrupt`.
   Interrupt* interrupt_ = &default_interrupt_;
+
+  // LE PAIR A FERMÉ SON BOUT DU TUBE. Posé par `pump()` sur un `recv()` à
+  // zéro, jamais remis à faux : c'est le sens même du mot. Lu par
+  // arret_definitif() seulement.
+  bool pair_ferme_ = false;
 };
 
 }  // namespace sshos::web

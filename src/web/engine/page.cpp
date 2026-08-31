@@ -247,7 +247,7 @@ void PlainTextPage::wrap_line(std::string_view line, size_t line_offset, uint16_
   }
 }
 
-void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
+Halt PlainTextPage::layout(uint16_t cols, Interrupt& in) {
   cols_ = cols;
   rows_.clear();
   ++layout_count_;
@@ -279,7 +279,7 @@ void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
       // ligne logique », cas web_page_layout_stops_when_interrupted).
       if (line_end >= n || source_[line_end] == '\n') break;
       in.poll();
-      if (in.stopped()) return;
+      if (in.stopped()) return Halt::Stopped;
     }
     size_t content_end = line_end;
     if (content_end > i && source_[content_end - 1] == '\r') --content_end;
@@ -293,12 +293,13 @@ void PlainTextPage::layout(uint16_t cols, Interrupt& in) {
     // cas inverse, une ligne unique très longue. Il faut LES DEUX : ni l'un
     // ni l'autre ne couvre la forme que l'autre attrape.
     in.poll();
-    if (in.stopped()) return;
+    if (in.stopped()) return Halt::Stopped;
 
     if (line_end >= n) break;  // pas de \n final : la dernière ligne est déjà traitée
     i = line_end + 1;
     if (i >= n) break;  // \n final : pas de ligne vide fantôme après lui
   }
+  return Halt::Done;
 }
 
 void PlainTextPage::paint(Grid& out, uint32_t scroll, uint16_t rows) const {
