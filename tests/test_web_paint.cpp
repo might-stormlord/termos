@@ -178,6 +178,64 @@ TEST(web_paint_a_wide_glyph_owns_two_columns_with_the_same_offset) {
   CHECK(l.source_at(1, 0) == std::optional<size_t>(3));
   CHECK(l.source_at(2, 0) == std::optional<size_t>(6));
   CHECK(!l.source_at(3, 0).has_value());
+
+  // ⚠️ ET text_in_range() SUR LE MÊME SEGMENT, AJOUT AU CORPS DE LA TÂCHE 2 :
+  // le corps annonçait que remplacer `col += char_width(cp)` par `++col`
+  // ferait tomber CE cas. Il ne le faisait pas -- `col` n'existe que dans
+  // text_in_range(), et le cas n'appelait que source_at(). Avec `++col`, le
+  // 'x' relit col_source[1], qui vaut 3 (la seconde colonne du 日), et la
+  // plage [3,6) rend « 日x » au lieu de « 日 ».
+  CHECK_EQ(l.text_in_range(3, 6), std::string("日"));
+  CHECK_EQ(l.text_in_range(6, 7), std::string("x"));
+}
+
+TEST(web_paint_reading_mode_never_loses_a_glyph_wider_than_the_row) {
+  // UN GLYPHE PLUS LARGE QUE LA RANGÉE PASSE QUAND MÊME : le mode lecture ne
+  // perd JAMAIS de contenu. Sans `if (fin == i) ++fin;` la boucle de repli
+  // n'avance pas d'un seul glyphe et le moteur TOURNE POUR TOUJOURS -- c'est
+  // le superviseur de délai du harnais qui le dirait, et c'est le bon rouge.
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2 : aucune fixture n'avait de glyphe
+  // plus large que sa rangée, donc la seule garde de PROGRÈS de la boucle
+  // n'était exercée nulle part.
+  Analysee p("<p>日x</p>");
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 1, in, l) == Halt::Done);
+  CHECK_EQ(row_text(l, 0), std::string("日"));
+  CHECK_EQ(row_text(l, 1), std::string("x"));
+
+  // ET UNE LARGEUR NULLE NE BOUCLE PAS DAVANTAGE. ⚠️ CETTE SECONDE MOITIÉ NE
+  // DISCRIMINE PAS `sc = (cols == 0) ? 1 : cols` : mesuré, ce garde est un
+  // MUTANT ÉQUIVALENT au J2, parce que c'est `if (fin == i) ++fin;` qui
+  // garantit le progrès, à sc = 0 comme à sc = 1. Elle est ici pour que la
+  // largeur nulle reste un cas TRAVERSÉ, pas pour prétendre le couvrir.
+  DisplayList zero;
+  CHECK(b.rebuild(p.doc, 0, in, zero) == Halt::Done);
+  CHECK_EQ(zero.height(), l.height());
+}
+
+TEST(web_paint_reading_mode_stops_inside_the_wrapping_loop_too) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, ET IL FERME UN TROU MESURÉ. Dans
+  // `..._stops_when_interrupted`, la source rend vrai dès la 256ᵉ opération,
+  // c'est-à-dire PENDANT gather() -- donc c'est le `if (in.stopped())` qui
+  // SUIT gather() qui rend Halt::Stopped, et celui de la boucle de repli
+  // n'est jamais atteint. Ici le bloc fait 150 glyphes (gather en consomme
+  // 150 des 256) et le repli à une colonne en produit 150 de plus : la 256ᵉ
+  // opération tombe DANS le repli. Sans sa garde, le bloc va jusqu'au bout,
+  // gagne sa rangée vide, et la liste rend 151 rangées au lieu de s'arrêter.
+  std::string html = "<p>";
+  html += std::string(150, 'a');
+  html += "</p><p>second</p>";
+  Analysee p(html);
+  DisplayList partiel;
+  ReadingModeBuilder b;
+  Interrupt arrete([] { return true; });
+  CHECK(b.rebuild(p.doc, 1, arrete, partiel) == Halt::Stopped);
+  // IL A COMMENCÉ LE BLOC -- donc l'arrêt est bien tombé dans le repli...
+  CHECK(partiel.height() > 0);
+  // ...ET IL NE L'A PAS FINI : 150 rangées de texte plus la rangée vide.
+  CHECK(partiel.height() < 151);
 }
 
 TEST(web_paint_reading_mode_stops_when_interrupted) {
