@@ -117,3 +117,93 @@ TEST(web_paint_reading_mode_never_emits_an_empty_block_for_stray_whitespace) {
   CHECK_EQ(row_text(l, 2), std::string("deux"));
   CHECK_EQ(l.height(), uint32_t(4));
 }
+
+TEST(web_paint_text_in_range_skips_the_tags) {
+  // ⚠️ CE N'EST PAS source.substr(a, b - a). Sur `<b>gras</b>` la liste rend
+  // « gras », JAMAIS la balise -- c'est toute la raison pour laquelle la
+  // sélection lira la LISTE et non la source ni la grille. Sur un îlot pixel
+  // la grille rendrait un mur de ▀, et sur un « é » décomposé un « e » nu.
+  const std::string html = "<p>a<b>gras</b>b</p>";
+  Analysee p(html);
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK_EQ(row_text(l, 0), std::string("agrasb"));
+
+  // La plage [0, taille) rend TOUT le texte peint, et rien d'autre.
+  CHECK_EQ(l.text_in_range(0, html.size()), std::string("agrasb"));
+  // « gras » commence à l'octet 6 de la source (`<p>a<b>` = 7 octets, donc
+  // 'g' est à 7) et finit à 11. La balise n'y est pas.
+  CHECK_EQ(l.text_in_range(7, 11), std::string("gras"));
+  CHECK_EQ(l.text_in_range(11, 7), std::string("gras"));   // bornes échangées : idem
+  CHECK_EQ(l.text_in_range(3, 4), std::string("a"));
+  CHECK_EQ(l.text_in_range(4, 7), std::string(""));        // que du balisage
+  CHECK_EQ(l.text_in_range(0, 0), std::string(""));
+}
+
+TEST(web_paint_source_at_is_the_exact_reciprocal_of_the_painted_columns) {
+  Analysee p("<p>abc def</p>");
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  // « abc def » commence à l'octet 3.
+  CHECK(l.source_at(0, 0) == std::optional<size_t>(3));
+  CHECK(l.source_at(2, 0) == std::optional<size_t>(5));
+  CHECK(l.source_at(4, 0) == std::optional<size_t>(7));
+  // UNE ENTRÉE PAR COLONNE RÉELLEMENT PEINTE, NI PLUS NI MOINS : au-delà du
+  // texte il n'y a AUCUNE cellule sélectionnable, sinon on pourrait
+  // sélectionner de l'invisible.
+  CHECK(!l.source_at(7, 0).has_value());
+  CHECK(!l.source_at(0, 99).has_value());
+
+  // ET LE NŒUD, pour le clic de la tâche 11 : c'est le <p>, pas le Document.
+  CHECK(l.node_at(0, 0) == *p.doc.first_child(p.doc.body()));
+  CHECK(l.node_at(7, 0) == sshos::web::dom::kNullNode);
+  CHECK(l.node_at(0, 99) == sshos::web::dom::kNullNode);
+}
+
+TEST(web_paint_a_wide_glyph_owns_two_columns_with_the_same_offset) {
+  // « 日 » fait DEUX colonnes et TROIS octets. Une entrée de col_source par
+  // colonne peinte, les deux portant le même décalage : sans cela,
+  // source_at(1, 0) désignerait le caractère SUIVANT, et la sélection du J4
+  // copierait un caractère de trop à chaque idéogramme.
+  Analysee p("<p>日x</p>");
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK(l.source_at(0, 0) == std::optional<size_t>(3));
+  CHECK(l.source_at(1, 0) == std::optional<size_t>(3));
+  CHECK(l.source_at(2, 0) == std::optional<size_t>(6));
+  CHECK(!l.source_at(3, 0).has_value());
+}
+
+TEST(web_paint_reading_mode_stops_when_interrupted) {
+  // ⚠️ LE DOCUMENT DOIT DÉPASSER 256 GLYPHES : Interrupt::poll() ne consulte
+  // sa source qu'un passage sur kPollInterval. Sous ce seuil, le cas passerait
+  // au vert sans avoir rien exercé.
+  std::string html = "<p>";
+  for (int i = 0; i < 200; ++i) html += "mot ";
+  html += "</p><p>second</p>";
+  Analysee p(html);
+  DisplayList complet;
+  ReadingModeBuilder b;
+  Interrupt libre;
+  CHECK(b.rebuild(p.doc, 20, libre, complet) == Halt::Done);
+
+  DisplayList partiel;
+  Interrupt arrete([] { return true; });
+  CHECK(b.rebuild(p.doc, 20, arrete, partiel) == Halt::Stopped);
+  CHECK(partiel.height() < complet.height());
+
+  // ET LA PASSE SUIVANTE, ARRÊT LEVÉ, DONNE EXACTEMENT LA MÊME CHOSE QU'UNE
+  // PASSE JAMAIS INTERROMPUE : c'est ce que le moteur fait (needs_layout reste
+  // vrai, interrupt_->reset() avant l'appel, renderer.cpp:435).
+  DisplayList repris;
+  Interrupt relance;
+  CHECK(b.rebuild(p.doc, 20, relance, repris) == Halt::Done);
+  CHECK_EQ(repris.height(), complet.height());
+  CHECK_EQ(row_text(repris, 0), row_text(complet, 0));
+}
