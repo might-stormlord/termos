@@ -150,3 +150,24 @@ TEST(web_engine_html_page_source_at_survives_a_resize) {
   CHECK_EQ(large->offset, size_t(3));
   CHECK(etroit->offset > large->offset);
 }
+
+TEST(web_engine_html_page_flushes_a_truncated_utf8_tail_into_the_document) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, ET LE CORPS LE PRÉVOYAIT : « retirer
+  // `parser_.append(dec_.finish());` fait tomber
+  // ..._feeds_the_parser_by_slices... sur un document se terminant par un
+  // caractère accentué (l'ajouter à la fixture si le retrait ne mord pas) ».
+  // Il ne mordait pas, et il ne POUVAIT pas : `pending_` n'est non vide en fin
+  // de source que si la SOURCE ELLE-MÊME se termine au milieu d'une séquence
+  // -- une frontière de tranche, elle, est toujours recollée par la tranche
+  // suivante. C'est donc un document TRONQUÉ qu'il faut, pas un document
+  // accentué : une page coupée par un réseau qui lâche.
+  //
+  // Sans le vidage, le 0xC3 final reste retenu pour toujours et le dernier
+  // caractère de la page DISPARAÎT en silence.
+  HtmlPage page(std::string("<p>fin\xC3"), Url{});
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  Grid g;
+  page.paint(g, 0, 1);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("fin\xEF\xBF\xBD"));
+}
