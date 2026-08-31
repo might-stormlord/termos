@@ -1,9 +1,17 @@
 #include "web/html/input_stream.hpp"
 
+#include <algorithm>
 #include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
+#include "common/utf8.hpp"
 #include "harness.hpp"
+#include "web/engine/interrupt.hpp"
+#include "web/html/tokenizer.hpp"
 
+using namespace sshos::web;
 using namespace sshos::web::html;
 
 TEST(web_html_input_stream_reads_bytes_and_tracks_the_document_offset) {
@@ -49,4 +57,134 @@ TEST(web_html_input_stream_unconsume_walks_back_and_never_past_zero) {
   CHECK_EQ(s.peek(4), '>');
   CHECK_EQ(s.peek(5), -1);
   CHECK_EQ(s.peek(100000), -1);   // ni lecture hors bornes, ni débordement
+}
+
+namespace {
+
+// UNE FORME LISIBLE D'UN JETON, et c'est l'oracle de tout ce fichier : elle
+// écrit le flux tel qu'un humain le lit, donc une différence de découpage se
+// voit sur une chaîne, pas sur une structure.
+std::string show_token(const Token& t) {
+  if (const auto* s = std::get_if<StartTagToken>(&t)) {
+    std::string out = "<" + s->name;
+    for (const Attribute& a : s->attrs) out += " " + a.name + "=" + a.value;
+    return out + (s->self_closing ? "/>" : ">");
+  }
+  if (const auto* e = std::get_if<EndTagToken>(&t)) return "</" + e->name + ">";
+  if (const auto* c = std::get_if<CharacterToken>(&t)) {
+    return "'" + sshos::encode_utf8(c->ch) + "'";
+  }
+  return "EOF";
+}
+
+// TIRE TOUT LE FLUX D'UN DOCUMENT DÉJÀ CLOS, EN UN SEUL BLOC. Rend les jetons
+// mis en forme ET leurs étendues, séparément : l'oracle de partition (O3, à
+// écrire pour de bon à la tâche 4) a besoin des secondes.
+struct Flux {
+  std::vector<std::string> jetons;
+  std::vector<std::pair<size_t, size_t>> etendues;
+};
+
+Flux tokenize_all(const std::string& doc) {
+  InputStream s;
+  s.append(doc);
+  s.close();
+  Tokenizer tok(s);
+  Interrupt in;
+  Flux f;
+  for (;;) {
+    Token t;
+    const Yield y = tok.next(t, in);
+    if (y == Yield::Done) break;
+    if (y == Yield::NeedInput) {
+      f.jetons.push_back("!NEEDINPUT");   // impossible sur un flux clos
+      break;
+    }
+    if (y == Yield::Interrupted) {
+      f.jetons.push_back("!INTERRUPTED");
+      break;
+    }
+    f.jetons.push_back(show_token(t));
+    const auto bornes = std::visit([](const auto& x) { return std::make_pair(x.offset, x.end); }, t);
+    f.etendues.push_back(bornes);
+    if (std::holds_alternative<EofToken>(t)) break;
+  }
+  return f;
+}
+
+std::string joined(const std::vector<std::string>& v) {
+  std::string out;
+  for (const std::string& s : v) out += s + "|";
+  return out;
+}
+
+}  // namespace
+
+TEST(web_html_tokenizer_reads_tags_attributes_and_text) {
+  const Flux f = tokenize_all("<p class=\"a b\" id=x data-v>Bon</p>");
+  CHECK_EQ(joined(f.jetons),
+           std::string("<p class=a b id=x data-v=>|'B'|'o'|'n'|</p>|EOF|"));
+}
+
+TEST(web_html_tokenizer_lowercases_names_and_keeps_the_first_duplicate) {
+  // LA RÈGLE DU DOUBLON WHATWG : le PREMIER gagne. Elle est ici, dans le
+  // tokeniseur, et pas dans le constructeur d'arbre -- c'est la norme, et
+  // c'est aussi ce qui rend l'ordre des attributs observable et stable pour
+  // element.attributes au J3.
+  const Flux f = tokenize_all("<DIV Id=Un id=deux CLASS=g>x</DIV>");
+  CHECK_EQ(joined(f.jetons), std::string("<div id=Un class=g>|'x'|</div>|EOF|"));
+}
+
+TEST(web_html_tokenizer_handles_the_four_shapes_of_attribute_value) {
+  const Flux f = tokenize_all("<a href='/x' t=\"y\" u=z v />");
+  CHECK_EQ(joined(f.jetons), std::string("<a href=/x t=y u=z v=/>|EOF|"));
+}
+
+TEST(web_html_tokenizer_emits_one_token_per_code_point_not_per_byte) {
+  // UN POINT DE CODE PAR JETON, comme le dit le WHATWG, JAMAIS une plage. Une
+  // plage rendrait le flux SENSIBLE AU DÉCOUPAGE des append() et tuerait
+  // l'oracle d'ordonnancement, qui est le plus précieux des cinq. Et « é »
+  // fait DEUX octets : un tokeniseur qui compte les octets émettrait deux
+  // jetons de remplacement.
+  const Flux f = tokenize_all("é€");
+  CHECK_EQ(joined(f.jetons), std::string("'é'|'€'|EOF|"));
+  CHECK_EQ(f.etendues.size(), size_t(3));
+  // ⚠️ CHAMP PAR CHAMP, ET PAS `CHECK_EQ(f.etendues[0], std::make_pair(...))` :
+  // `show()` fait `os << v` et std::pair n'a pas d'operator<< -- même défaut
+  // que sur un `enum class`, et même règle (« Décisions transverses », point 1).
+  // Sur des size_t, CHECK_EQ imprime les deux valeurs, ce qui est tout l'intérêt.
+  CHECK_EQ(f.etendues[0].first, size_t(0));
+  CHECK_EQ(f.etendues[0].second, size_t(2));
+  CHECK_EQ(f.etendues[1].first, size_t(2));
+  CHECK_EQ(f.etendues[1].second, size_t(5));
+}
+
+TEST(web_html_tokenizer_partitions_the_source_exactly) {
+  // L'ORACLE DE PARTITION (O3), DANS SA FORME LA PLUS PAUVRE -- la tâche 4
+  // l'écrit pour de bon, avec la compaction et l'insertion. Ici il tient déjà,
+  // et c'est LUI qui rend les décalages dignes de confiance pour
+  // text_in_range() : la concaténation des étendues est exactement [0, taille).
+  const std::string doc = "<p id=x>Salut é</p><b>2</b>";
+  const Flux f = tokenize_all(doc);
+  REQUIRE(!f.etendues.empty());
+  CHECK_EQ(f.etendues.front().first, size_t(0));
+  for (size_t i = 0; i + 1 < f.etendues.size(); ++i) {
+    CHECK_EQ(f.etendues[i].second, f.etendues[i + 1].first);
+  }
+  CHECK_EQ(f.etendues.back().second, doc.size());
+}
+
+TEST(web_html_tokenizer_swallows_a_doctype_and_never_paints_it) {
+  // ⚠️ PAS DE CommentToken NI DE DoctypeToken À CETTE TÂCHE (tâches 5 et 6,
+  // avec leurs sept transitions de récupération et les champs public/system).
+  // `<!…>` est AVALÉ : un fichier .html ordinaire commence par un DOCTYPE, et
+  // sans cet état il sortirait à l'écran comme du texte. L'avaler n'est PAS un
+  // bouchon -- c'est l'état BogusComment de la norme, privé de son jeton.
+  const Flux f = tokenize_all("<!DOCTYPE html>\n<p>a</p>");
+  CHECK_EQ(joined(f.jetons), std::string("'\n'|<p>|'a'|</p>|EOF|"));
+}
+
+TEST(web_html_tokenizer_treats_a_lone_less_than_as_text) {
+  const Flux f = tokenize_all("a < b");
+  CHECK_EQ(joined(f.jetons), std::string("'a'|' '|'<'|' '|'b'|EOF|"));
 }
