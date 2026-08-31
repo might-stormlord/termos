@@ -103,6 +103,27 @@ TEST(web_paint_reading_mode_ignores_the_head_and_paints_only_the_body) {
   CHECK_EQ(l.height(), uint32_t(2));
 }
 
+TEST(web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, ET IL FERME UN TROU MESURÉ. Le corps
+  // annonçait que `..._ignores_the_head_and_paints_only_the_body` discriminait
+  // la liste `style`/`title`/`script` de gather(). Il ne le fait PAS :
+  // rebuild() ne parcourt que les enfants de <body>, donc le <head> et son
+  // <title> ne sont JAMAIS visités -- ce cas-là tient par la RACINE du
+  // parcours, pas par la liste de noms. La liste ne sert que lorsque l'un des
+  // trois est DANS le corps, ce qui est le cas ordinaire d'une vraie page :
+  // sans elle, la feuille de style s'imprime comme un paragraphe.
+  Analysee p("<body><p>avant</p><style>x{}</style><script>var a=1;</script>"
+             "<title>T</title><p>apres</p></body>");
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK_EQ(row_text(l, 0), std::string("avant"));
+  CHECK_EQ(row_text(l, 2), std::string("apres"));
+  CHECK_EQ(l.height(), uint32_t(4));
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
+}
+
 TEST(web_paint_reading_mode_never_emits_an_empty_block_for_stray_whitespace) {
   // LE RETOUR À LA LIGNE ENTRE DEUX BALISES EST UN NŒUD TEXTE, et il est
   // DIRECTEMENT sous <body>. Sans la coupe des blocs vides, un fichier .html
