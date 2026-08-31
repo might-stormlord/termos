@@ -71,6 +71,13 @@ TEST(web_engine_html_page_paints_its_paragraphs) {
   CHECK_EQ(row_text(g, 0).size(), size_t(30));
   CHECK_EQ(attrs_at(g, 0, 0), uint16_t(0));   // aucun style au J2 : la tâche 8 les pose
 
+  // ET L'ARBRE PLUTÔT QUE L'ÉCRAN. ⚠️ CETTE LIGNE EST UN AJOUT AU CORPS DE LA
+  // TÂCHE 2, ET ELLE FERME UN DÉFAUT SIGNATURE DE CE DÉPÔT :
+  // `document_for_tests()` était livrée avec ZÉRO appelant, ni de production
+  // ni de TEST -- exactement l'API `_for_tests` que plus personne n'appelle
+  // et que le second passage de balayage.py existe pour signaler.
+  CHECK_EQ(std::string(page.document_for_tests().title()), std::string("T"));
+
   // ET AU-DELÀ DE LA FIN DU DOCUMENT : des rangées PLEINES de blancs, jamais
   // un plantage ni une rangée courte. C'est DisplayList::row() qui le porte,
   // en rendant une RowLine vide hors bornes.

@@ -20,6 +20,11 @@ class Decoder {
  public:
   explicit Decoder(Encoding e) : enc_(e) {}
 
+  // ⚠️ ORPHELINE DÉCLARÉE, ABSENTE ELLE AUSSI DES LISTES DU CORPS : rien en
+  // production ne demande son encodage à un décodeur qui n'en a qu'un. Son
+  // appelant est `HtmlPage::maybe_restart_encoding()`, TÂCHE 3, qui compare
+  // l'encodage COURANT à celui que le <meta charset> vient de révéler pour
+  // décider s'il faut tout rejouer. CE COMMENTAIRE DOIT ÊTRE RETIRÉ alors.
   [[nodiscard]] Encoding encoding() const { return enc_; }
 
   // Décode ce qu'il peut, GARDE la séquence incomplète de fin pour le prochain

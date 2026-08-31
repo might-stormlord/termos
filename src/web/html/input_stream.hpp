@@ -52,6 +52,15 @@ class InputStream {
     return static_cast<unsigned char>(buf_[pos_ + k]);
   }
 
+  // ⚠️ ORPHELINE DÉCLARÉE, ET ELLE N'ÉTAIT DANS AUCUNE LISTE : le tokeniseur
+  // de cette tâche ne l'appelle JAMAIS. Il « reconsomme » comme la norme le
+  // dit -- en NE consommant pas : il lit par `peek()` et n'avance qu'une fois
+  // l'état choisi, donc il n'a jamais à revenir en arrière. Le premier
+  // appelant de production est la RÉFÉRENCE DE CARACTÈRE (`&amp` sans point-
+  // virgule oblige à rendre les octets déjà lus), TÂCHE 5. Elle est livrée ici
+  // parce que `pos_` est le seul état du flux et que le sens de « revenir en
+  // arrière » se décide avec lui, pas après. CE COMMENTAIRE DOIT ÊTRE RETIRÉ à
+  // la tâche 5.
   void unconsume(size_t n = 1) { pos_ -= (n < pos_ ? n : pos_); }
 
   [[nodiscard]] size_t pos() const { return pos_; }  // décalage DOCUMENT
