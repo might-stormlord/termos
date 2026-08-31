@@ -69,6 +69,29 @@ TEST(web_engine_html_page_paints_its_paragraphs) {
   CHECK_EQ(row_text(g, 3).size(), size_t(30));
   CHECK_EQ(row_text(g, 0).size(), size_t(30));
   CHECK_EQ(attrs_at(g, 0, 0), uint16_t(0));   // aucun style au J2 : la tâche 8 les pose
+
+  // ET AU-DELÀ DE LA FIN DU DOCUMENT : des rangées PLEINES de blancs, jamais
+  // un plantage ni une rangée courte. C'est DisplayList::row() qui le porte,
+  // en rendant une RowLine vide hors bornes.
+  Grid trop;
+  page.paint(trop, 0, 6);
+  CHECK_EQ(trim_trailing_spaces(row_text(trop, 5)), std::string(""));
+  CHECK_EQ(row_text(trop, 5).size(), size_t(30));
+}
+
+TEST(web_engine_html_page_gives_no_cell_to_a_zero_width_mark) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2. « e » suivi de U+0301 (accent aigu
+  // combinant) : DEUX points de code, UNE colonne. `col_source` n'a AUCUNE
+  // entrée pour un glyphe de largeur 0, donc la peinture ne doit lui donner
+  // AUCUNE cellule -- sinon la grille du fil compte une colonne de plus que
+  // col_source, et source_at() cesse d'être la réciproque exacte de paint().
+  // render/cell.hpp ne représente pas les graphèmes composés (§9 du maître).
+  HtmlPage page(std::string("<p>e\xCC\x81x</p>"), Url{});
+  Interrupt in;
+  CHECK(page.layout(10, in) == Halt::Done);
+  Grid g;
+  page.paint(g, 0, 1);
+  CHECK_EQ(trim_trailing_spaces(row_text(g, 0)), std::string("ex"));
 }
 
 TEST(web_engine_html_page_does_not_relayout_when_only_the_scroll_moves) {
