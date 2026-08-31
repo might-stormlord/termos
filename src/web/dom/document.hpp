@@ -83,17 +83,25 @@ class Document {
   [[nodiscard]] std::string_view title() const;
   [[nodiscard]] const Url& base_url() const { return base_; }
 
-  // LE DOCTYPE, POSÉ ET LISIBLE. Ses champs exotiques n'ont pas de lecteur
-  // avant le mode quirks (J4) -- mais un champ ÉCRIT ET NON LISIBLE serait
-  // pire qu'une méthode sans appelant : de la mémoire en écriture seule.
-  // ⚠️ `force_quirks()` N'EST PAS ICI : son écrivain est DoctypeToken, que le
-  // tokeniseur ne produit qu'à la tâche 6. L'accesseur y arrive AVEC lui, ET
-  // AVEC LE CINQUIÈME PARAMÈTRE DE `Mutation::create_doctype()` -- le poser
-  // sans ce paramètre ferait de l'accesseur un lecteur de mémoire que rien
-  // n'écrit, et le §15.1 n° 11 juge ça PIRE qu'une méthode sans appelant.
-  [[nodiscard]] std::optional<NodeId> doctype() const;
-  [[nodiscard]] std::optional<std::string_view> doctype_public_id() const;
-  [[nodiscard]] std::optional<std::string_view> doctype_system_id() const;
+  // ⚠️ LE GROUPE DOCTYPE A ÉTÉ COUPÉ (constat I4 de la revue), ET C'EST UNE
+  // DÉVIATION ASSUMÉE DU BLOC *Produit* DU CORPS DE LA TÂCHE 2. `doctype()`,
+  // `doctype_public_id()`, `doctype_system_id()` et leur unique écrivain
+  // `Mutation::create_doctype()` formaient un groupe FERMÉ SUR LUI-MÊME : zéro
+  // appelant de production ET zéro appelant de test, dans les deux sens. Le
+  // corps les défendait par « un champ ÉCRIT ET NON LISIBLE serait pire qu'une
+  // méthode sans appelant » -- mais l'argument est CIRCULAIRE quand le champ
+  // n'est écrit par personne non plus : le tokeniseur avale `<!…>` dans
+  // BogusComment et ne produit aucun DoctypeToken avant la tâche 6.
+  //
+  // ⚠️ ET LE CORPS PORTAIT DÉJÀ L'ARGUMENT QUI LES CONDAMNE, trois lignes plus
+  // haut, à propos de `force_quirks()` : « son écrivain est DoctypeToken, que
+  // le tokeniseur ne produit qu'à la tâche 6. L'accesseur y arrive AVEC lui ».
+  // C'est mot pour mot le raisonnement qui s'applique aux trois accesseurs
+  // écrits juste en dessous.
+  //
+  // LA TÂCHE 6 LES REPOSE TOUS LES QUATRE D'UN SEUL TENANT, avec
+  // `force_quirks()` et le CINQUIÈME PARAMÈTRE de `create_doctype()` -- c'est
+  // le paquet que le §15.1 n° 11 décrit, et il n'a de sens qu'entier.
 
   [[nodiscard]] size_t node_count_for_tests() const { return live_; }
 
@@ -131,8 +139,6 @@ class Document {
   std::unordered_map<std::string, NodeId> ids_;
   Url base_;
   NodeId root_;
-  NodeId doctype_ = kNullNode;
-  std::string doctype_public_, doctype_system_;
   size_t live_ = 0;
 
   [[nodiscard]] const Slot* at(NodeId n) const;

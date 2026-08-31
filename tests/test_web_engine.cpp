@@ -85,6 +85,31 @@ TEST(web_engine_html_page_paints_its_paragraphs) {
   page.paint(trop, 0, 6);
   CHECK_EQ(trim_trailing_spaces(row_text(trop, 5)), std::string(""));
   CHECK_EQ(row_text(trop, 5).size(), size_t(30));
+
+  // ⚠️ ET REPEINDRE DANS LA MÊME GRILLE NE L'EMPILE PAS (constat I3 de la
+  // revue : `out.rows_data.clear()` n'était discriminée par aucun cas). Le
+  // moteur réutilise la grille d'un onglet d'une trame à l'autre ; sans le
+  // vidage elle doublerait à chaque passe, et le décodeur du démon recevrait
+  // deux rangées pour chaque `y`.
+  page.paint(trop, 0, 6);
+  CHECK_EQ(trop.rows_data.size(), size_t(6));
+}
+
+TEST(web_engine_html_page_carries_its_base_url_into_the_document) {
+  // ⚠️ CE CAS DONNE À `Document::base_url()` SON UNIQUE APPELANT (constat I4 de
+  // la revue). Il n'est pas là pour faire nombre : il fige LE CHEMIN COMPLET de
+  // la base, qui est de la plomberie de PRODUCTION VIVANTE --
+  // `RendererCore::apply_response()` prend `st.current_url`, la passe à
+  // `make_page()`, qui la passe à `HtmlPage`, qui la déplace dans `Document`.
+  // C'est ce qui distingue `base_url()` du groupe doctype, coupé lui : ici le
+  // champ EST écrit par la production, seul son LECTEUR manque, et il arrive
+  // avec la résolution d'un `a[href]` cliqué, TÂCHE 11.
+  const std::optional<Url> base = parse_url("file:///var/tmp/j2/dossier/page.html");
+  REQUIRE(base.has_value());
+  HtmlPage page("<p>x</p>", *base);
+  CHECK_EQ(page.document_for_tests().base_url().serialize(), base->serialize());
+  CHECK_EQ(page.document_for_tests().base_url().path,
+           std::string("/var/tmp/j2/dossier/page.html"));
 }
 
 TEST(web_engine_html_page_gives_no_cell_to_a_zero_width_mark) {

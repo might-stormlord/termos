@@ -31,19 +31,18 @@ class Mutation {
   // d'Internet ; une limite de ressource est un REFUS, pas une mort.
   [[nodiscard]] NodeId create_element(std::string_view local_name, SourceSpan span);
   [[nodiscard]] NodeId create_text(std::string_view data, SourceSpan span);
-  // ⚠️ CES DEUX-LÀ SONT DES ORPHELINES DÉCLARÉES, ET LE CORPS DE LA TÂCHE 2 NE
-  // LES LISTAIT PAS : `tools/atteignabilite.py` les sort toutes deux. Leur
-  // écrivain est le TOKENISEUR, qui ne produit ni `CommentToken` ni
-  // `DoctypeToken` avant la TÂCHE 5 -- l'état BogusComment AVALE `<!--x-->` et
-  // `<!DOCTYPE html>` sans émettre de jeton. Leur appelant de production est
-  // donc `TreeBuilder::on(const CommentToken&)` et
-  // `TreeBuilder::on(const DoctypeToken&)`, TÂCHE 6. Elles sont livrées ici et
-  // pas là-bas parce que le §8.3 fixe les QUATRE verbes de création d'un seul
-  // tenant : les ajouter un par un ferait de la porte une interface qui bouge.
+  // ⚠️ ORPHELINE DÉCLARÉE DE PRODUCTION, MAIS EXERCÉE PAR UN CAS. Le tokeniseur
+  // de cette tâche ne produit pas de `CommentToken` -- l'état BogusComment
+  // avale `<!--x-->` --, donc `TreeBuilder` ne l'appelle pas ; son appelant de
+  // production est `TreeBuilder::on(const CommentToken&)`, TÂCHE 6. Elle reste
+  // livrée, à la différence du groupe doctype qui a été coupé (constat I4 de la
+  // revue), parce qu'elle N'EST PAS FERMÉE SUR ELLE-MÊME : elle est le seul
+  // producteur de `NodeKind::Comment`, et ce qu'un nœud Comment doit faire est
+  // un comportement RÉEL que deux cas figent aujourd'hui -- `append_data()`
+  // l'accepte, et le mode lecture NE LE PEINT PAS. Sans elle, ces deux branches
+  // deviendraient à leur tour du code que rien n'atteint.
   // CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6.
   [[nodiscard]] NodeId create_comment(std::string_view data, SourceSpan span);
-  [[nodiscard]] NodeId create_doctype(std::string_view name, std::string_view public_id,
-                                      std::string_view system_id, SourceSpan span);
 
   // ---- STRUCTURE : UNE SEULE PRIMITIVE D'INSERTION, et c'est délibéré.
   // appendChild, insertBefore et replaceChild du DOM sont TOUTES celle-ci ;

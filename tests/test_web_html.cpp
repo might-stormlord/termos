@@ -144,6 +144,25 @@ TEST(web_html_tokenizer_handles_the_four_shapes_of_attribute_value) {
   CHECK_EQ(joined(f.jetons), std::string("<a href=/x t=y u=z v=/>|EOF|"));
 }
 
+TEST(web_html_tokenizer_drops_an_attribute_with_no_name_and_reads_a_form_feed) {
+  // ⚠️ DEUX GARDES QUE LE CONSTAT I3 DE LA REVUE A TROUVÉES À DÉCOUVERT.
+  //
+  // 1. UN ATTRIBUT SANS NOM EST JETÉ. `<p ="x">` est du balisage réel et mal
+  //    formé : `BeforeAttributeName` voit `=`, ouvre un `Attribute` vide, puis
+  //    `AttributeName` bascule aussitôt sur la valeur. Sans `if (a.name.empty())
+  //    continue;` dans dedupe(), `set_attr(e, "", "x")` pose dans le DOM un
+  //    attribut SANS NOM, que rien ne peut plus ni lire ni écraser.
+  const Flux f = tokenize_all("<p =\"x\" id=vrai>t</p>");
+  CHECK_EQ(joined(f.jetons), std::string("<p id=vrai>|'t'|</p>|EOF|"));
+
+  // 2. LE SAUT DE PAGE EST UN BLANC POUR LA NORME, au même titre que l'espace
+  //    et la tabulation. Sans `'\f'` dans `is_space()`, il est avalé DANS le nom
+  //    de l'attribut qui suit, et `<a\fhref=x>` produit un attribut nommé
+  //    « \fhref » -- illisible et invisible.
+  const Flux g = tokenize_all("<a\fhref=x\fy=1>z</a>");
+  CHECK_EQ(joined(g.jetons), std::string("<a href=x y=1>|'z'|</a>|EOF|"));
+}
+
 TEST(web_html_tokenizer_emits_one_token_per_code_point_not_per_byte) {
   // UN POINT DE CODE PAR JETON, comme le dit le WHATWG, JAMAIS une plage. Une
   // plage rendrait le flux SENSIBLE AU DÉCOUPAGE des append() et tuerait
@@ -428,6 +447,24 @@ TEST(web_html_tree_builder_glues_characters_into_one_text_node) {
   // L'ÉTENDUE COUVRE LES TROIS : c'est elle que le mode lecture recopiera dans
   // col_source, et text_in_range() rendrait « a » au lieu de « abc » sans elle.
   CHECK(*d.span(t) == (sshos::web::dom::SourceSpan{3, 6}));
+}
+
+TEST(web_html_tree_builder_an_explicit_body_tag_unwinds_the_open_elements) {
+  // ⚠️ CONSTAT I3 DE LA REVUE : la branche html/head/body est bien discriminée
+  // dans son ENSEMBLE, mais sa moitié « repli de pile »
+  // (`open_.assign({html_})`) ne l'était par AUCUN cas -- toutes les fixtures
+  // rencontraient `<body>` alors que la pile ne portait rien au-dessus de lui.
+  //
+  // Ici `<i>` et `<u>` sont ouverts quand `<body>` arrive. Avec le repli, la
+  // pile redevient {html, body} et le `</u>` qui suit ne trouve plus rien à
+  // dépiler : il est jeté, et « c » reste dans le corps. Sans le repli, la pile
+  // garde {html, body, i, u, body}, `</u>` dépile jusqu'à `<i>`, et « c »
+  // atterrit DANS le `<i>` -- à trois niveaux de son vrai parent.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<i><u>a<body>b</u>c", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<i>(<u>(\"a\"))\"b\"\"c\")))"));
 }
 
 TEST(web_html_tree_builder_drops_an_end_tag_with_no_open_element) {

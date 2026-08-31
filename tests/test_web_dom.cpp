@@ -228,6 +228,15 @@ TEST(web_dom_removing_a_child_detaches_it_and_keeps_it_alive) {
   CHECK(!m.remove(kNullNode));
   CHECK(!m.remove(d.root()));  // la racine n'a pas de parent
 
+  // ⚠️ ET LA RACINE NE SE DÉTRUIT PAS NON PLUS (constat I3 de la revue : cette
+  // garde-là n'était discriminée par aucun cas). Sans elle, `destroy()` marque
+  // le nœud Document lui-même comme mort, détache tous ses enfants, et TOUT
+  // l'arbre devient invisible au moteur -- `root()` rend une poignée périmée et
+  // le mode lecture peint un écran blanc, sans qu'aucune assertion ne bouge.
+  CHECK(!m.destroy(d.root()));
+  CHECK(d.alive(d.root()));
+  CHECK_EQ(serialize_tree(d, d.root()), std::string("#document(<body>(<p>()))"));
+
   m.clear_children(body);
   CHECK_EQ(serialize_tree(d, d.root()), std::string("#document(<body>())"));
   CHECK(d.alive(p2));

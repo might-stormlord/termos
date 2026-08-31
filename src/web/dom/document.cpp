@@ -111,19 +111,4 @@ std::string_view Document::title() const {
   return {};
 }
 
-std::optional<NodeId> Document::doctype() const {
-  if (!alive(doctype_)) return std::nullopt;
-  return doctype_;
-}
-
-std::optional<std::string_view> Document::doctype_public_id() const {
-  if (!alive(doctype_)) return std::nullopt;
-  return std::string_view(doctype_public_);
-}
-
-std::optional<std::string_view> Document::doctype_system_id() const {
-  if (!alive(doctype_)) return std::nullopt;
-  return std::string_view(doctype_system_);
-}
-
 }  // namespace sshos::web::dom

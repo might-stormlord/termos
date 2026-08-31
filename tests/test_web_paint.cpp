@@ -11,6 +11,7 @@
 #include "web/paint/display_list.hpp"
 
 using namespace sshos::web;
+using namespace sshos::web::dom;
 using namespace sshos::web::paint;
 
 namespace {
@@ -314,4 +315,31 @@ TEST(web_paint_a_deeply_nested_document_does_not_blow_the_stack) {
   Interrupt in;
   CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
   CHECK_EQ(row_text(l, 0), std::string("coucou"));
+}
+
+TEST(web_paint_a_comment_in_the_body_paints_nothing) {
+  // ⚠️ CE CAS DONNE À `Mutation::create_comment()` SON UNIQUE APPELANT (constat
+  // I4 de la revue : elle n'en avait AUCUN, ni production ni test). Le
+  // tokeniseur du J2 avale `<!--…-->` dans BogusComment, donc le nœud Comment
+  // est posé ICI par la porte unique -- exactement ce que
+  // `TreeBuilder::on(const CommentToken&)` fera à la tâche 6. Le cas fige deux
+  // comportements RÉELS que rien n'exerçait : `append_data()` accepte un nœud
+  // Comment, et le mode lecture NE LE PEINT PAS.
+  Analysee p("<body><p>avant</p><p>apres</p></body>");
+  const sshos::web::dom::NodeId c =
+      p.mut.create_comment("cache", sshos::web::dom::SourceSpan{5, 10});
+  CHECK(c.valid());
+  CHECK(p.mut.append_data(c, " encore", sshos::web::dom::SourceSpan{10, 17}));
+  CHECK_EQ(std::string(*p.doc.data(c)), std::string("cache encore"));
+  CHECK(p.mut.insert_before(p.doc.body(), c, kNullNode));
+
+  DisplayList l;
+  ReadingModeBuilder b;
+  Interrupt in;
+  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK_EQ(row_text(l, 0), std::string("avant"));
+  CHECK_EQ(row_text(l, 2), std::string("apres"));
+  // LE COMMENTAIRE N'A PRODUIT AUCUN BLOC : deux blocs, quatre rangées.
+  CHECK_EQ(l.height(), uint32_t(4));
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
 }
