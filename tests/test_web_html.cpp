@@ -458,3 +458,32 @@ TEST(web_html_tree_builder_stops_after_the_closing_html_tag) {
   CHECK_EQ(serialize_tree(d, d.root()),
            std::string("#document(<html>(<head>()<body>(<p>(\"a\"))))"));
 }
+
+TEST(web_html_tree_builder_synthesizes_a_body_for_a_document_that_starts_with_text) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, ET IL FERME UN TROU MESURÉ : le
+  // corps annonçait que retirer `ensure_skeleton()` de la branche
+  // CharacterToken ferait tomber `..._synthesizes_html_head_and_body`. Il ne
+  // le fait PAS -- cette fixture-là commence par `<p>`, donc c'est la branche
+  // StartTagToken qui a déjà bâti le squelette. AUCUNE fixture de la tâche ne
+  // commençait par du TEXTE. Sans la garde, « bonjour » s'insère directement
+  // sous le #document et Document::body() reste une ABSENCE : écran blanc.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("bonjour<p>a</p>", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(\"bonjour\"<p>(\"a\"))))"));
+  CHECK(d.body().valid());
+}
+
+TEST(web_html_tree_builder_opens_a_new_text_node_after_a_closing_tag) {
+  // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, MÊME RAISON : `text_ = kNullNode`
+  // de la branche EndTagToken n'était discriminée par AUCUNE fixture -- aucune
+  // n'avait de texte JUSTE APRÈS une balise fermante. Sans elle, « suite » se
+  // colle au nœud Text de <b>, qui vient pourtant d'être dépilé : le texte
+  // atterrit dans le mauvais élément, et l'étendue source suit.
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  build_tree("<p>a<b>gras</b>suite</p>", d, m);
+  CHECK_EQ(serialize_tree(d, d.root()),
+           std::string("#document(<html>(<head>()<body>(<p>(\"a\"<b>(\"gras\")\"suite\"))))"));
+}
