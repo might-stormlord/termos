@@ -1031,14 +1031,87 @@ TEST(web_html_tokenizer_rawtext_keeps_a_foreign_tag_as_text) {
 TEST(web_html_tokenizer_script_data_survives_a_nested_script_tag) {
   // Les six états « double escaped » existent pour cette seule forme, et elle
   // est RÉELLE : c'est le motif de tous les scripts qui écrivent du HTML.
-  const std::string doc = "<script><!--<script>x</script>--></script>fin";
-  const std::vector<oracles::Flat> t = jetons(doc);
+  // ⚠️ set_content_mode(ScriptData, "script") EST POSÉ À LA MAIN, COMME LE CAS
+  // RAWTEXT CI-DESSUS -- ET C'EST CE QUI MANQUAIT ICI. Une première version de
+  // ce cas pilotait par `jetons()` (donc par `oracles::drive()`, qui ne
+  // bascule JAMAIS le mode de contenu -- il n'a aucun constructeur d'arbre
+  // pour le faire) : `<script>` y restait une balise ORDINAIRE en Data, et
+  // `<!--…-->` un COMMENTAIRE banal qui avale tout tel quel. Le cas passait
+  // quand même, PAR COÏNCIDENCE -- dans un commentaire ordinaire, le
+  // « <script>x</script> » imbriqué est de toute façon avalé comme du TEXTE
+  // DE COMMENTAIRE, laissant UNE SEULE vraie fermante, le même résultat que
+  // la forme correcte pour une raison totalement différente. Mesuré
+  // (instrumentation de couverture, tâche 5) : cette version ne visitait
+  // ALORS AUCUN des 29 états RCDATA/RAWTEXT/ScriptData -- le fuzz d'
+  // `oracles::drive()` non plus, pour la même raison structurelle (voir le
+  // rapport de tâche). Le texte du `<script>` ouvrant précède TOUJOURS le
+  // changement de mode (c'est la balise ouvrante elle-même qui le déclenche,
+  // en Data) : il n'entre donc pas dans le document soumis ici.
+  // ⚠️ « </fake> » ET « x--y » NE SONT PAS DU REMPLISSAGE : sans eux, ce cas
+  // ne visite ni ScriptDataEscapedEndTagOpen/EndTagName (une fermante qui NE
+  // MATCHE PAS, rencontrée en simple échappement -- `</fake>` reste du texte
+  // et NE fait PAS sortir de ScriptDataEscaped) ni
+  // ScriptDataDoubleEscapedDash/DashDash (un `-` puis un second, en DOUBLE
+  // échappement cette fois). Mesuré : sans eux, 5 des 29 états
+  // RCDATA/RAWTEXT/ScriptData restaient hors de portée de toute la suite.
+  html::InputStream in;
+  in.append("<!--</fake><script>x--y</script>--></script>fin");
+  in.close();
+  html::Tokenizer tok(in);
+  tok.set_content_mode(html::ContentMode::ScriptData, "script");
+  Interrupt intr;
   size_t fermantes_script = 0;
-  for (const oracles::Flat& f : t) {
-    if (f.kind == oracles::Kind::EndTag && f.name == "script") ++fermantes_script;
+  std::string texte_lu;
+  for (;;) {
+    html::Token t;
+    const html::Yield y = tok.next(t, intr);
+    if (y != html::Yield::Token) break;
+    if (const auto* e = std::get_if<html::EndTagToken>(&t)) {
+      if (e->name == "script") ++fermantes_script;
+    } else if (const auto* c = std::get_if<html::CharacterToken>(&t)) {
+      texte_lu += static_cast<char>(c->ch);
+    }
   }
-  CHECK_EQ(fermantes_script, size_t{1});   // UNE seule, la seconde
-  CHECK_EQ(oracles::check_partition(oracles::drive(doc, {})), std::string());
+  CHECK_EQ(fermantes_script, size_t{1});   // UNE seule, la vraie -- pas la nichee
+  // Tout le reste ressort en TEXTE : `</fake>`, le `<script>` imbriqué et sa
+  // propre fermante ne (dé)clenchent rien -- c'est exactement ce que le
+  // double échappement existe pour garantir.
+  CHECK_EQ(texte_lu, std::string("<!--</fake><script>x--y</script>-->fin"));
+}
+
+TEST(web_html_tokenizer_rcdata_resolves_entities_but_not_tags) {
+  // ⚠️ RCDATA, PAS RAWTEXT : LA SEULE DIFFÉRENCE OBSERVABLE EST QUE LES
+  // RÉFÉRENCES DE CARACTÈRES Y SONT RÉSOLUES (title, textarea) ALORS QU'ELLES
+  // NE LE SONT PAS EN RAWTEXT (style, xmp, iframe, noscript…) -- la norme
+  // route les deux par LE MÊME return_state_ mécanisme, mais seul RCDATA
+  // atteint `CharacterReference`. Couverture (tâche 5) : Rcdata,
+  // RcdataLessThanSign, RcdataEndTagOpen, RcdataEndTagName n'étaient visités
+  // par AUCUN cas ni par le fuzz avant celui-ci.
+  html::InputStream in;
+  in.append("a &amp; </titl>b</title>c");
+  in.close();
+  html::Tokenizer tok(in);
+  tok.set_content_mode(html::ContentMode::Rcdata, "title");
+  Interrupt intr;
+  std::string txt;
+  std::string fermante;
+  for (;;) {
+    html::Token t;
+    const html::Yield y = tok.next(t, intr);
+    if (y != html::Yield::Token) break;
+    if (const auto* c = std::get_if<html::CharacterToken>(&t)) {
+      txt += sshos::encode_utf8(c->ch);
+    } else if (const auto* e = std::get_if<html::EndTagToken>(&t)) {
+      fermante = e->name;
+    }
+  }
+  // « …bc », PAS SEULEMENT « …b » : comme pour RAWTEXT ci-dessus, la vraie
+  // fermante `</title>` fait TOUJOURS repasser l'état en Data (norme WHATWG,
+  // jamais un retour au mode RCDATA), donc le `c` qui suit est lu en Data,
+  // comme tout texte ordinaire après un élément fermé.
+  CHECK_EQ(txt, std::string("a & </titl>bc"));   // &amp; RÉSOLUE, </titl> pas fermante
+  CHECK_EQ(fermante, std::string("title"));
+  CHECK(tok.state_for_tests() == html::TokState::Data);   // repasse en Data
 }
 
 TEST(web_html_tokenizer_plaintext_never_leaves_its_state) {

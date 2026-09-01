@@ -364,6 +364,11 @@ inline const std::vector<std::string>& corpus() {
         "<!DOCTYPE html><p>a</p>",
         "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://x/y.dtd\">",
         "<!doctype>", "<!DOCTYPE html SYSTEM 'x'>",
+        // « GARBAGE » APRÈS LE NOM, NI PUBLIC NI SYSTEM : LE SEUL CHEMIN VERS
+        // BogusDoctype. Ajouté après mesure de couverture (instrumentation
+        // de la tâche 5) : sans lui, aucun cas -- ni la suite ordinaire, ni
+        // le fuzz -- ne visitait cet état.
+        "<!DOCTYPE html GARBAGE>",
         "<!-- un commentaire -->texte<!--->", "<!-->", "<!--<!-->", "<!--a--!>b",
         "<? bogus comment ?>", "</>", "</ >",
         "<style>a { x: '</styl' }</style>fin",
