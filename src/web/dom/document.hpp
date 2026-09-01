@@ -83,25 +83,55 @@ class Document {
   [[nodiscard]] std::string_view title() const;
   [[nodiscard]] const Url& base_url() const { return base_; }
 
-  // ⚠️ LE GROUPE DOCTYPE A ÉTÉ COUPÉ (constat I4 de la revue), ET C'EST UNE
-  // DÉVIATION ASSUMÉE DU BLOC *Produit* DU CORPS DE LA TÂCHE 2. `doctype()`,
-  // `doctype_public_id()`, `doctype_system_id()` et leur unique écrivain
-  // `Mutation::create_doctype()` formaient un groupe FERMÉ SUR LUI-MÊME : zéro
-  // appelant de production ET zéro appelant de test, dans les deux sens. Le
-  // corps les défendait par « un champ ÉCRIT ET NON LISIBLE serait pire qu'une
-  // méthode sans appelant » -- mais l'argument est CIRCULAIRE quand le champ
-  // n'est écrit par personne non plus : le tokeniseur avale `<!…>` dans
-  // BogusComment et ne produit aucun DoctypeToken avant la tâche 6.
+  // ⚠️ LE GROUPE DOCTYPE A ÉTÉ COUPÉ (constat I4 de la revue de la tâche 2),
+  // PARCE QU'IL ÉTAIT FERMÉ SUR LUI-MÊME : zéro appelant de production ET zéro
+  // appelant de test, dans les deux sens -- le tokeniseur avalait `<!…>` dans
+  // BogusComment et ne produisait aucun DoctypeToken. LA TÂCHE 6 EN ROUVRE
+  // DEUX DES QUATRE, PAS LES QUATRE : `doctype()` et `force_quirks()`
+  // ci-dessous ont désormais un lecteur -- ce cas-ci, et le mode quirks de la
+  // cascade au J4. `doctype_public_id()` et `doctype_system_id()` N'EN ONT
+  // TOUJOURS AUCUN : ils restent coupés, et c'est un arbitrage explicite du
+  // rapport de tâche, pas un oubli.
   //
-  // ⚠️ ET LE CORPS PORTAIT DÉJÀ L'ARGUMENT QUI LES CONDAMNE, trois lignes plus
-  // haut, à propos de `force_quirks()` : « son écrivain est DoctypeToken, que
-  // le tokeniseur ne produit qu'à la tâche 6. L'accesseur y arrive AVEC lui ».
-  // C'est mot pour mot le raisonnement qui s'applique aux trois accesseurs
-  // écrits juste en dessous.
+  // ⚠️ CECI EST LE POINT DE REPRISE : quand le mode quirks (J4) ou un futur
+  // lecteur des identifiants publics/système les réclame, C'EST À CE MOMENT
+  // qu'ils reviennent -- avec leur appelant, jamais avant.
+  [[nodiscard]] std::optional<NodeId> doctype() const;
+
+  // POSÉ PAR `DoctypeToken::force_quirks` (tokeniseur, tâche 5, sept
+  // transitions), ÉCRIT PAR LE CINQUIÈME PARAMÈTRE DE `Mutation::
+  // create_doctype()` (tâche 6), ET LU ICI. §15.1 n° 11 : « Document DOIT
+  // exposer leurs accesseurs, sinon c'est de la mémoire en écriture seule --
+  // un défaut pire qu'une méthode sans appelant ».
   //
-  // LA TÂCHE 6 LES REPOSE TOUS LES QUATRE D'UN SEUL TENANT, avec
-  // `force_quirks()` et le CINQUIÈME PARAMÈTRE de `create_doctype()` -- c'est
-  // le paquet que le §15.1 n° 11 décrit, et il n'a de sens qu'entier.
+  // ⚠️ ORPHELINE DÉCLARÉE : son lecteur de production est le MODE QUIRKS de
+  // la cascade, au J4. Elle est VÉRIFIÉE sans être lue -- par
+  // web_html_tree_carries_the_force_quirks_flag_to_the_document. CE
+  // COMMENTAIRE DOIT ÊTRE RETIRÉ le jour où web/css la lit.
+  //
+  // ⚠️ `false` QUAND IL N'Y A PAS DE DOCTYPE, et c'est une DÉVIATION
+  // DÉCLARÉE : un navigateur conforme met alors la page en quirks. Rien ne le
+  // lit avant le J4, et inventer un `true` que personne ne vérifie serait un
+  // fait affiché sans producteur.
+  [[nodiscard]] bool force_quirks() const { return doctype_force_quirks_; }
+
+  // LES NOMS D'ATTRIBUTS, DANS L'ORDRE DE DOCUMENT.
+  //
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN LECTEUR DE PRODUCTION, et
+  // la convention du dépôt est massive (state_for_tests, layout_count_for_tests,
+  // node_count_for_tests, propagation_steps_for_tests...). Le §8.4 range
+  // `attrs()` parmi ce qui N'EST PAS ÉCRIT au J2 faute de lecteur ; son lecteur
+  // de production est `element.attributes`, dans web/bind, au J3. Celui-ci
+  // existe pour une raison distincte et bornée : SANS LUI, LA SÉRIALISATION
+  // CANONIQUE DE LA FAMILLE html5lib NE PEUT PAS COMPARER LES ATTRIBUTS DU
+  // TOUT, et des milliers de cas amont deviendraient des cas de structure
+  // seule. Le suffixe fait aussi que le second passage de tools/balayage.py
+  // le signalera le jour où plus aucun test ne l'appellera -- ce qu'un
+  // `attr_names()` nu ne ferait pas.
+  //
+  // Contrat de durée de vie, celui du §8.2 : les vues sont valides jusqu'à la
+  // prochaine mutation de CE nœud.
+  [[nodiscard]] std::vector<std::string_view> attr_names_for_tests(NodeId n) const;
 
   [[nodiscard]] size_t node_count_for_tests() const { return live_; }
 
@@ -139,6 +169,19 @@ class Document {
   std::unordered_map<std::string, NodeId> ids_;
   Url base_;
   NodeId root_;
+  // LE DOCTYPE, ET SES DEUX IDENTIFIANTS EXOTIQUES -- SUR LE Document, PAS
+  // DANS LE CRÉNEAU : un doctype est unique par document, deux std::string
+  // par NŒUD pour un seul par document seraient du gâchis au plafond
+  // kMaxNodes. `doctype_public_` et `doctype_system_` sont ÉCRITS par
+  // `Mutation::create_doctype()` (tâche 6, qui reçoit déjà ces deux chaînes
+  // du DoctypeToken) mais N'ONT TOUJOURS AUCUN ACCESSEUR : exactement le
+  // même arbitrage « vérifié sans être lu » que `DoctypeToken::public_id`/
+  // `::system_id` au tokeniseur (tokenizer.hpp) -- poser les deux chaînes
+  // maintenant, c'est ne pas avoir à retoucher `create_doctype()` le jour où
+  // `doctype_public_id()`/`doctype_system_id()` reviennent avec leur lecteur.
+  NodeId doctype_ = kNullNode;
+  std::string doctype_public_, doctype_system_;
+  bool doctype_force_quirks_ = false;
   size_t live_ = 0;
 
   [[nodiscard]] const Slot* at(NodeId n) const;

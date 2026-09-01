@@ -402,12 +402,11 @@ std::string serialize_tree(const sshos::web::dom::Document& d, sshos::web::dom::
 
 // Fait passer un document entier par tokeniseur + constructeur d'arbre.
 //
-// ⚠️ CE PILOTE EST NU : il n'honore aucune `Action` autre que `Stop`, parce que
-// `Action` n'en a que deux à cette tâche. LA TÂCHE 6 DOIT REVENIR ICI et lui
-// faire traiter `Action::SwitchTokenizer` (`tok.set_content_mode(tb.requested_mode(),
-// tb.requested_end_tag())`), sans quoi `<title>a<b>c</title>` se tokeniserait ici
-// autrement que dans `HtmlParser` -- deux autorités sur le même état, et les six
-// cas de cette section mentiraient sur ce que le moteur fait vraiment.
+// ⚠️ LE PILOTE N'EST PLUS NU : `Action` porte trois valeurs depuis cette
+// tâche, et un pilote qui n'honorerait que `Stop` tokeniserait
+// `<title>a<b>c</title>` AUTREMENT que `HtmlParser` -- deux autorités sur le
+// même état, et les six cas de cette section mentiraient sur ce que le
+// moteur fait vraiment.
 void build_tree(const std::string& doc, sshos::web::dom::Document& d,
                 sshos::web::dom::Mutation& m) {
   InputStream s;
@@ -421,9 +420,115 @@ void build_tree(const std::string& doc, sshos::web::dom::Document& d,
     Token t;
     const Yield y = tok.next(t, in);
     if (y != Yield::Token) break;
-    if (!arrete && tb.accept(t) == TreeBuilder::Action::Stop) arrete = true;
+    // ⚠️ `tb.accept(t)` NE DOIT PLUS ÊTRE APPELÉ UNE FOIS `arrete` À VRAI --
+    // exactement le court-circuit `!arrete && tb.accept(t) == …` du pilote
+    // d'origine (tâche 2), et la même garde que `HtmlParser::pump()`
+    // (`if (!tb_stopped_) { … }`) en production. Un appel inconditionnel
+    // laisse passer `<p>b</p>` après `</html>` sous #document, directement :
+    // web_html_tree_builder_stops_after_the_closing_html_tag le mesure.
+    if (!arrete) {
+      const TreeBuilder::Action a = tb.accept(t);
+      if (a == TreeBuilder::Action::SwitchTokenizer) {
+        tok.set_content_mode(tb.requested_mode(), tb.requested_end_tag());
+      } else if (a == TreeBuilder::Action::Stop) {
+        arrete = true;
+      }
+    }
     if (std::holds_alternative<EofToken>(t)) break;
   }
+}
+
+// LA SÉRIALISATION CANONIQUE, au format tree-construction de html5lib : « | »,
+// deux espaces par niveau, les attributs TRIÉS PAR NOM.
+//
+// ⚠️ ELLE S'APPELLE `serialize_h5`, ET SURTOUT PAS `serialize_tree` : ce
+// fichier en porte DÉJÀ une, posée par la tâche 2, au format à parenthèses
+// (`#document(<html>(<head>()<body>(<p>("a"))))`), et huit cas s'y appuient.
+// Deux fonctions homonymes d'arités différentes formeraient une SURCHARGE, qui
+// compile et qui rend illisible laquelle des deux un cas appelle.
+//
+// ⚠️ LE TRI N'EST PAS UN AVEU. L'ordre de document des attributs reste dans le
+// DOM (§8.2, `attrs` est un vector), il n'est simplement pas ce que CE format
+// compare : le format amont trie, et un comparateur qui ne trierait pas
+// rejetterait des milliers de cas amont pour rien. L'ordre de document est
+// couvert ailleurs, par web_dom_attributes_keep_their_document_order.
+//
+// ⚠️ L'ORDRE DE DÉFINITION EST CHARGE-PORTANT : `parse_to_tree()` appelle
+// `serialize_h5()`, qui appelle `serialize_node_h5()`. En C++, à portée
+// d'espace de noms, un nom doit être déclaré avant d'être utilisé -- d'où la
+// déclaration anticipée, puis les deux corps, puis le pilote.
+void serialize_node_h5(const dom::Document& doc, dom::NodeId n, int depth, std::string& out);
+
+std::string serialize_h5(const dom::Document& doc) {
+  std::string out;
+  // ⚠️ PROFONDEUR 0, PAS 1, POUR LES ENFANTS DE LA RACINE : c'est ce qui fait
+  // que <html>, un <!DOCTYPE> ou un commentaire de tête n'ont NULLE indentation
+  // au-delà du « | » -- « | <html>\n », un seul espace -- et que ses propres
+  // enfants (<head>, <body>) tombent à deux espaces. Une correction locale au
+  // corps donné par la tâche : celui-ci appelait `serialize_node_h5(doc, *c, 1,
+  // out)`, ce qui décale TOUT l'arbre d'un niveau et fait échouer chacun des
+  // dix-huit cas qui comparent contre le format html5lib -- vérifié en
+  // retirant cette correction et en observant l'échec uniforme (« obtenu »
+  // porte partout deux espaces de plus que « attendu »).
+  for (std::optional<dom::NodeId> c = doc.first_child(doc.root()); c;
+       c = doc.next_sibling(*c)) {
+    serialize_node_h5(doc, *c, 0, out);
+  }
+  return out;
+}
+
+void serialize_node_h5(const dom::Document& doc, dom::NodeId n, int depth, std::string& out) {
+  const std::optional<dom::NodeKind> k = doc.kind(n);
+  if (!k) return;
+  const std::string pad(static_cast<size_t>(depth) * 2, ' ');
+  switch (*k) {
+    case dom::NodeKind::Element: {
+      out += "| " + pad + "<" + std::string(*doc.local_name(n)) + ">\n";
+      std::vector<std::string_view> names = doc.attr_names_for_tests(n);
+      std::sort(names.begin(), names.end());
+      for (std::string_view a : names) {
+        out += "| " + pad + "  " + std::string(a) + "=\"" +
+               std::string(*doc.attr(n, a)) + "\"\n";
+      }
+      break;
+    }
+    case dom::NodeKind::Text:
+      out += "| " + pad + "\"" + std::string(*doc.data(n)) + "\"\n";
+      break;
+    case dom::NodeKind::Comment:
+      out += "| " + pad + "<!-- " + std::string(*doc.data(n)) + " -->\n";
+      break;
+    case dom::NodeKind::DocumentType:
+      out += "| " + pad + "<!DOCTYPE " + std::string(*doc.local_name(n)) + ">\n";
+      break;
+    case dom::NodeKind::Document:
+      break;
+  }
+  for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+    serialize_node_h5(doc, *c, depth + 1, out);
+  }
+}
+
+// Analyse `src` EN ENTIER et rend l'arbre sérialisé au format html5lib.
+// ⚠️ `Document` n'est ni copiable ni déplaçable (document.hpp) : ce helper ne
+// peut pas en RENDRE un, il rend la sérialisation.
+//
+// ⚠️ DEUX ISSUES SEULEMENT, et c'est ce que `ParseStatus` permet à cette
+// tâche : le document est alimenté EN ENTIER puis CLOS, donc `NeedInput` ne
+// peut plus revenir, et l'Interrupt est libre. `ParseStatus::AwaitingScript`
+// n'existe PAS encore -- il naît à la tâche 9, avec `Action::RunScript` qui le
+// produit -- et l'écrire ici serait une erreur de compilation. ⚠️ **LA TÂCHE 9
+// DOIT REVENIR SUR CE HELPER** et y ajouter sa branche : sans elle, un
+// document à `<script>` fait tourner cette boucle pour toujours.
+std::string parse_to_tree(std::string_view src) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  p.append(src);
+  p.close();
+  Interrupt none;
+  CHECK(p.pump(none) == html::ParseStatus::Done);
+  return serialize_h5(doc);
 }
 
 }  // namespace
@@ -484,11 +589,26 @@ TEST(web_html_tree_builder_an_explicit_body_tag_unwinds_the_open_elements) {
   // dépiler : il est jeté, et « c » reste dans le corps. Sans le repli, la pile
   // garde {html, body, i, u, body}, `</u>` dépile jusqu'à `<i>`, et « c »
   // atterrit DANS le `<i>` -- à trois niveaux de son vrai parent.
+  //
+  // ⚠️ « "bc" », UN SEUL NŒUD, ET C'EST UNE CORRECTION FAITE PAR LA TÂCHE 6,
+  // PAS UNE RÉGRESSION : ce cas date de la tâche 2 et attendait alors deux
+  // nœuds Text adjacents, "b" puis "c", parce que le corps de la tâche 2
+  // remettait `text_run_` à zéro sur CHAQUE balise fermante, jetée ou non. La
+  // tâche 6 corrige exactement cette approximation (voir close_open() /
+  // on(EndTagToken) dans tree_builder.cpp) : une balise fermante SANS EFFET
+  // sur l'arbre -- ici `</u>`, jetée sans bruit -- ne doit PAS couper le nœud
+  // Text en cours, exactement comme le fait « insert a character » de la
+  // norme (WHATWG §13.2.6.1), qui ne regarde que le DERNIER ENFANT du point
+  // d'insertion, jamais les jetons traités entretemps. La structure que ce
+  // cas protège -- « c » retombe dans <body>, PAS dans <i> -- est INCHANGÉE ;
+  // seul le découpage en nœuds d'un texte strictement équivalent bouge, et
+  // web/paint/reading_mode.cpp::gather() (§10.3) ne distingue de toute façon
+  // pas un nœud Text fusionné de deux nœuds adjacents -- aucun effet visible.
   sshos::web::dom::Document d;
   sshos::web::dom::Mutation m(d);
   build_tree("<i><u>a<body>b</u>c", d, m);
   CHECK_EQ(serialize_tree(d, d.root()),
-           std::string("#document(<html>(<head>()<body>(<i>(<u>(\"a\"))\"b\"\"c\")))"));
+           std::string("#document(<html>(<head>()<body>(<i>(<u>(\"a\"))\"bc\")))"));
 }
 
 TEST(web_html_tree_builder_drops_an_end_tag_with_no_open_element) {
@@ -648,6 +768,330 @@ TEST(web_html_tree_builder_reports_a_meta_charset_beyond_the_prescan) {
   const auto e = p.tree_builder().discovered_encoding();
   REQUIRE(e.has_value());
   CHECK(*e == text::Encoding::Windows1252);
+}
+
+// ----------------------------------------------------------------------------
+// LES SIX RÈGLES DE RÉCUPÉRATION (§7.4, tâche 6), UNE PAR CAS, PLUS LA
+// DÉCOUVERTE D'ENCODAGE ET LA REVALIDATION DE LA PILE.
+// ----------------------------------------------------------------------------
+
+// RÈGLE 1 -- les trois synthèses. C'est elle qui donne à Document::body() une
+// valeur TOUJOURS définie, donc au mode lecture un point de départ.
+TEST(web_html_tree_synthesises_html_head_and_body) {
+  CHECK_EQ(parse_to_tree("hello"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"
+                       "|     \"hello\"\n"));
+
+  // Un élément de <head> N'OUVRE PAS <body> ; le texte qui suit, si.
+  CHECK_EQ(parse_to_tree("<title>t</title>hello"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|     <title>\n"
+                       "|       \"t\"\n"
+                       "|   <body>\n"
+                       "|     \"hello\"\n"));
+
+  // Les BLANCS avant <body> ne l'ouvrent pas, et ils sont jetés.
+  CHECK_EQ(parse_to_tree("  \n<p>x"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"
+                       "|     <p>\n"
+                       "|       \"x\"\n"));
+
+  // ET LE DOCUMENT VIDE : la règle 6 synthétise quand même les trois, sinon
+  // Document::body() serait nul et ReadingModeBuilder::rebuild() n'aurait
+  // aucun point de départ.
+  CHECK_EQ(parse_to_tree(""),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"));
+}
+
+// RÈGLE 2 -- les quatorze éléments vides n'ouvrent JAMAIS, et le `/` est ignoré.
+TEST(web_html_tree_a_void_element_never_opens) {
+  CHECK_EQ(parse_to_tree("<p>a<br>b"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"
+                       "|     <p>\n"
+                       "|       \"a\"\n"
+                       "|       <br>\n"
+                       "|       \"b\"\n"));
+
+  // Le `/` final d'un <hr/> est ignoré -- et <hr> ne se referme pas non plus
+  // sur la balise fermante d'un autre élément.
+  CHECK_EQ(parse_to_tree("<hr/>"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"
+                       "|     <hr>\n"));
+
+  // ET LE `/` SUR UN ÉLÉMENT NON VIDE EST IGNORÉ AUSSI : <div/> ouvre.
+  CHECK_EQ(parse_to_tree("<div/>a</div>b"),
+           std::string("| <html>\n"
+                       "|   <head>\n"
+                       "|   <body>\n"
+                       "|     <div>\n"
+                       "|       \"a\"\n"
+                       "|     \"b\"\n"));
+}
+
+// RÈGLE 3 -- les TROIS auto-fermetures, et la borne de portée qui sauve les
+// listes imbriquées.
+TEST(web_html_tree_the_three_auto_closures) {
+  CHECK_EQ(parse_to_tree("<p>One<p>Two"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <p>\n|       \"One\"\n"
+                       "|     <p>\n|       \"Two\"\n"));
+
+  CHECK_EQ(parse_to_tree("<ul><li>a<li>b</ul>"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <ul>\n"
+                       "|       <li>\n|         \"a\"\n"
+                       "|       <li>\n|         \"b\"\n"));
+
+  CHECK_EQ(parse_to_tree("<h1>a<h2>b"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <h1>\n|       \"a\"\n"
+                       "|     <h2>\n|       \"b\"\n"));
+
+  // ⚠️ LA BORNE DE PORTÉE, ET C'EST ELLE QUI DÉCIDE DU MODE LECTURE : un <li>
+  // ouvert dans une liste IMBRIQUÉE ne doit PAS fermer le <li> du dessus,
+  // sinon la liste extérieure se referme au premier élément de l'intérieure et
+  // toute la suite du document remonte d'un niveau.
+  CHECK_EQ(parse_to_tree("<ul><li>a<ul><li>b"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <ul>\n"
+                       "|       <li>\n|         \"a\"\n"
+                       "|         <ul>\n"
+                       "|           <li>\n|             \"b\"\n"));
+
+  // </p> SANS <p> OUVERT CRÉE UN <p> VIDE -- c'est la norme, et c'est ce que
+  // font tous les navigateurs.
+  CHECK_EQ(parse_to_tree("</p>"),
+           std::string("| <html>\n|   <head>\n|   <body>\n|     <p>\n"));
+}
+
+// RÈGLE 4 -- la fermante sans ouvrante est jetée SANS BRUIT ; la fermante qui
+// correspond plus bas dépile jusqu'à elle INCLUS.
+TEST(web_html_tree_end_tags_are_dropped_or_pop_through) {
+  CHECK_EQ(parse_to_tree("<p>a</div>b"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <p>\n|       \"ab\"\n"));
+
+  CHECK_EQ(parse_to_tree("</b>x"),
+           std::string("| <html>\n|   <head>\n|   <body>\n|     \"x\"\n"));
+
+  // </div> ferme AUSSI le <span> resté ouvert au-dessus de lui.
+  CHECK_EQ(parse_to_tree("<div><span>x</div>y"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <div>\n|       <span>\n|         \"x\"\n"
+                       "|     \"y\"\n"));
+}
+
+// RÈGLE 5 -- l'élément inconnu est un conteneur générique, ses enfants
+// s'imbriquent normalement.
+TEST(web_html_tree_an_unknown_element_is_a_generic_container) {
+  CHECK_EQ(parse_to_tree("<foo>a<bar>b</bar></foo>c"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <foo>\n|       \"a\"\n"
+                       "|       <bar>\n|         \"b\"\n"
+                       "|     \"c\"\n"));
+}
+
+// RÈGLE 6 -- EOF dépile tout et NE JETTE AUCUN NŒUD.
+TEST(web_html_tree_eof_unwinds_without_dropping_a_node) {
+  CHECK_EQ(parse_to_tree("<div><p>a"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <div>\n|       <p>\n|         \"a\"\n"));
+}
+
+// LE DOCTYPE, LES COMMENTAIRES, ET LES ATTRIBUTS DÉDUPLIQUÉS.
+//
+// ⚠️ « <!--  c  -->», DEUX ESPACES DE CHAQUE CÔTÉ, ET C'EST VOULU. Le
+// tokeniseur stocke la donnée d'un commentaire VERBATIM (tokenizer.cpp, état
+// Comment : aucun rognage) ; pour la source `<!-- c -->`, la donnée est donc
+// " c " avec ses deux espaces d'origine. `serialize_node_h5()` enveloppe
+// ensuite INCONDITIONNELLEMENT avec « <!-- » et « -->», comme le fait le vrai
+// format html5lib amont -- il n'existe AUCUN rognage nulle part dans la
+// chaîne. Le premier jet de ce cas écrivait « <!-- c --> » à un seul espace :
+// FAUX, vérifié en traçant les deux corps (tokeniseur et sérialiseur) donnés
+// tels quels -- aucun des deux n'ôte jamais un caractère de bord.
+TEST(web_html_tree_doctype_comment_and_attributes) {
+  CHECK_EQ(parse_to_tree("<!DOCTYPE html><!-- c --><p id=\"a\" class=\"b\">x"),
+           std::string("| <!DOCTYPE html>\n"
+                       "| <!--  c  -->\n"
+                       "| <html>\n|   <head>\n|   <body>\n"
+                       "|     <p>\n"
+                       "|       class=\"b\"\n"
+                       "|       id=\"a\"\n"
+                       "|       \"x\"\n"));
+
+  // LE PREMIER DOUBLON GAGNE -- règle WHATWG, appliquée par le tokeniseur.
+  CHECK_EQ(parse_to_tree("<p id=\"a\" id=\"b\">x"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <p>\n|       id=\"a\"\n|       \"x\"\n"));
+}
+
+// LES CINQ MODES DE CONTENU, POSÉS PAR LE CONSTRUCTEUR D'ARBRE.
+TEST(web_html_tree_switches_the_tokenizer_content_mode) {
+  // RCDATA : le <b> intérieur est du TEXTE, pas un élément.
+  CHECK_EQ(parse_to_tree("<title>a<b>c</title>"),
+           std::string("| <html>\n|   <head>\n"
+                       "|     <title>\n|       \"a<b>c\"\n"
+                       "|   <body>\n"));
+
+  // RAWTEXT : <style> reste dans <head>, et « z » ouvre <body>.
+  CHECK_EQ(parse_to_tree("<style>x<y</style>z"),
+           std::string("| <html>\n|   <head>\n"
+                       "|     <style>\n|       \"x<y\"\n"
+                       "|   <body>\n|     \"z\"\n"));
+}
+
+// discovered_encoding() -- LES DEUX FORMES, LE PREMIER GAGNANT, ET L'ÉTIQUETTE
+// INCONNUE QUI NE CONSOMME PAS LE TOUR.
+//
+// ⚠️ TOUS LES <meta> DE CE CAS SONT POUSSÉS AU-DELÀ DE `kSniffBytes`, ET CE
+// N'EST PAS UNE PRÉCAUTION : `discovered_encoding()` ne signale QUE le <meta>
+// tardif (§6, et le contrat écrit dans tree_builder.hpp). Dans les 1024
+// premiers octets, `text::decide()` l'a DÉJÀ lu et le décodeur est déjà le bon
+// -- le signaler ferait redémarrer le moteur pour arriver au même encodage, une
+// reconstruction complète de l'arbre pour rien, sur CHAQUE page ordinaire, qui
+// porte justement son <meta> en tête. Une première rédaction de ce cas passait
+// des fixtures nues (`found("<meta charset=\"windows-1252\">")`) : elles
+// rendaient toutes `std::nullopt`, en contradiction directe avec
+// `web_html_tree_builder_reports_only_a_late_meta_charset` (tâche 3).
+TEST(web_html_tree_discovers_a_meta_charset) {
+  // Du bourrage qui pousse ce qui suit derrière le pré-balayage.
+  auto tardif = [](std::string_view suite) {
+    std::string s = "<p>";
+    s.append(text::kSniffBytes, 'x');
+    s += "</p>";
+    s.append(suite);
+    return s;
+  };
+  auto found = [&](std::string_view suite) -> std::optional<text::Encoding> {
+    dom::Document doc;
+    dom::Mutation mut(doc);
+    html::HtmlParser p(mut, doc.root());
+    p.append(tardif(suite));
+    p.close();
+    Interrupt none;
+    // Alimenté en entier puis clos, Interrupt libre : la seule issue est Done.
+    // ⚠️ `AwaitingScript` n'existe pas avant la tâche 9 ; **LA TÂCHE 9 DOIT
+    // REVENIR SUR CE HELPER**, comme sur `parse_to_tree()`.
+    CHECK(p.pump(none) == html::ParseStatus::Done);
+    return p.tree_builder().discovered_encoding();
+  };
+
+  CHECK(found("<meta charset=\"windows-1252\">") == text::Encoding::Windows1252);
+
+  // La forme http-equiv, avec son paramètre noyé dans le type de média.
+  CHECK(found("<meta http-equiv=\"Content-Type\" "
+              "content=\"text/html; charset=iso-8859-1\">") == text::Encoding::Windows1252);
+
+  // LE PREMIER GAGNE : le second <meta> ne l'écrase pas.
+  CHECK(found("<meta charset=\"utf-8\"><meta charset=\"windows-1252\">") ==
+        text::Encoding::Utf8);
+
+  // ⚠️ MAIS UNE ÉTIQUETTE INCONNUE NE CONSOMME PAS LE TOUR : sinon un
+  // <meta charset="unicode"> en tête d'une page latin-1 masquerait le vrai
+  // <meta> qui suit, et la page sortirait en mojibake sur chaque accent.
+  CHECK(found("<meta charset=\"chinois\"><meta charset=\"windows-1252\">") ==
+        text::Encoding::Windows1252);
+
+  CHECK(found("<p>rien</p>") == std::nullopt);
+  // ET LE <meta> DU PRÉ-BALAYAGE NE SIGNALE RIEN, c'est l'autre moitié du
+  // contrat -- celle que la tâche 3 a déjà épinglée.
+  CHECK(found("") == std::nullopt);
+}
+
+// LA POIGNÉE MORTE DÉPILÉE -- revalidate_open_elements(), et son SEUL cas.
+// ⚠️ ORPHELINE DÉCLARÉE N° 8 DU §15.1, ET ELLE NAÎT ICI. Son appelant de
+// production est `HtmlParser::resume_after_script()`, TÂCHE 9 ; sa branche
+// discriminante -- dépiler un nœud MORT -- n'a AUCUN producteur au J2, parce
+// que seul un script peut retirer un élément que la pile tient encore. Ce cas
+// la produit À LA MAIN, par la porte, ce qui est le seul moyen d'exercer la
+// branche avant le J3. CE PARAGRAPHE DOIT ÊTRE RETIRÉ quand web/js arrive.
+TEST(web_html_tree_revalidate_pops_the_dead_handles_only) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::TreeBuilder tb(mut, doc.root());
+
+  // <html><body><div><span> : quatre éléments ouverts.
+  for (const char* nom : {"html", "body", "div", "span"}) {
+    html::StartTagToken t;
+    t.name = nom;
+    CHECK(tb.accept(html::Token{t}) == html::TreeBuilder::Action::Continue);
+  }
+  const size_t avant = tb.open_elements_for_tests();
+  CHECK(avant >= 4);
+
+  // Rien de mort : la pile ne bouge PAS. Sans cette moitié, une méthode qui
+  // viderait tout passerait la seconde -- le test complaisant type.
+  tb.revalidate_open_elements();
+  CHECK_EQ(tb.open_elements_for_tests(), avant);
+
+  // On tue le SOMMET par la porte, comme un script le fera au J3.
+  const dom::NodeId div = *doc.first_child(doc.body());
+  const dom::NodeId span = *doc.first_child(div);
+  CHECK(mut.destroy(span));
+  tb.revalidate_open_elements();
+  CHECK_EQ(tb.open_elements_for_tests(), avant - 1);
+
+  // ET ELLE S'ARRÊTE AU PREMIER VIVANT : `div` est encore là.
+  tb.revalidate_open_elements();
+  CHECK_EQ(tb.open_elements_for_tests(), avant - 1);
+  CHECK(doc.alive(div));
+}
+
+// force_quirks -- POSÉ PAR LE TOKENISEUR, PORTÉ PAR LA PORTE, LU SUR LE
+// DOCUMENT. ⚠️ §15.1 n° 11 : « Document DOIT exposer leurs accesseurs, sinon
+// c'est de la mémoire en écriture seule ». Sans le cinquième paramètre de
+// create_doctype(), AUCUN verbe de Mutation ne pouvait l'écrire.
+TEST(web_html_tree_carries_the_force_quirks_flag_to_the_document) {
+  {
+    dom::Document doc;
+    dom::Mutation mut(doc);
+    html::HtmlParser p(mut, doc.root());
+    p.append("<!DOCTYPE html><p>x");
+    p.close();
+    Interrupt none;
+    CHECK(p.pump(none) == html::ParseStatus::Done);
+    REQUIRE(doc.doctype().has_value());
+    CHECK(!doc.force_quirks());
+  }
+  {
+    // Un DOCTYPE SANS NOM force le mode quirks (tâche 5, état BeforeDoctypeName).
+    dom::Document doc;
+    dom::Mutation mut(doc);
+    html::HtmlParser p(mut, doc.root());
+    p.append("<!DOCTYPE><p>x");
+    p.close();
+    Interrupt none;
+    CHECK(p.pump(none) == html::ParseStatus::Done);
+    REQUIRE(doc.doctype().has_value());
+    CHECK(doc.force_quirks());
+  }
+  {
+    // AUCUN DOCTYPE : false, et c'est une DÉVIATION DÉCLARÉE. Un navigateur
+    // conforme met une page sans DOCTYPE en quirks ; ce moteur rend `false`
+    // parce que rien ne le lit avant le J4 et qu'inventer un `true` que
+    // personne ne vérifie serait un fait affiché sans producteur. Le J4, avec
+    // la cascade, tranche pour de bon.
+    dom::Document doc;
+    dom::Mutation mut(doc);
+    html::HtmlParser p(mut, doc.root());
+    p.append("<p>x");
+    p.close();
+    Interrupt none;
+    CHECK(p.pump(none) == html::ParseStatus::Done);
+    CHECK(!doc.doctype().has_value());
+    CHECK(!doc.force_quirks());
+  }
 }
 
 // ----------------------------------------------------------------------------

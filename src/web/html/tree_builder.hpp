@@ -26,34 +26,37 @@ namespace sshos::web::html {
 // Document, Mutation, InputStream OU HostObject, C'EST QUE LA COUTURE ÉTAIT
 // MAUVAISE.
 //
-// ⚠️ ET DE SES SIX RÈGLES DE RÉCUPÉRATION, CETTE TÂCHE N'EN ÉCRIT QUE TROIS :
-// la 1 (synthèse de html/head/body), la 4 haute (balise fermante orpheline
-// jetée) et la 6 (dépilement à EOF). Les éléments VIDES (règle 2), les
-// AUTO-FERMETURES `<li>`/`<p>`/`<h1>` (règle 3), le dépilement jusqu'à un
-// élément plus bas dans la pile (règle 4 basse) et le traitement documenté de
-// l'élément inconnu (règle 5) sont la TÂCHE 6. Conséquence à connaître :
-// **aucun élément vide dans les fixtures de cette tâche** -- un `<br>` ouvrirait
-// et ne se refermerait jamais.
+// ⚠️ IL PORTE DÉSORMAIS LES SIX RÈGLES DE RÉCUPÉRATION DU §7.4, EN ENTIER :
+// la 1 (synthèse de html/head/body), la 2 (les quatorze éléments vides), la 3
+// (les trois auto-fermetures -- <li>, <p>, <h1>..<h6> -- avec leur borne de
+// portée), la 4 (balise fermante orpheline jetée, ou dépilement jusqu'à elle
+// incluse), la 5 (élément inconnu = conteneur générique) et la 6 (dépilement
+// à EOF, aucun nœud jeté). Ce que ces six règles NE FONT PAS -- l'algorithme
+// d'adoption, le foster parenting, le contenu étranger -- reste un manque
+// DÉCLARÉ, nommé un par un dans la liste d'exclusion de
+// tests/test_web_html5lib.cpp, et c'est le jalon J5a qui les apporte.
 class TreeBuilder {
  public:
   TreeBuilder(dom::Mutation& mut, dom::NodeId document_root) : mut_(mut), root_(document_root) {}
 
-  // ⚠️ DEUX VALEURS ICI, QUATRE AU JALON COMPLET. `SwitchTokenizer` arrive à la
-  // tâche 6 (RAWTEXT sur <style>/<xmp>, RCDATA sur <title>/<textarea>) et
-  // `RunScript` à la tâche 9. Les poser aujourd'hui donnerait deux branches
-  // mortes chez leur unique consommateur (HtmlParser::pump) que rien ne
-  // produirait -- et `-Wswitch -Werror` rendra leur ajout impossible à oublier
+  // ⚠️ TROIS VALEURS ICI, QUATRE AU JALON COMPLET. `SwitchTokenizer` est
+  // produite par CETTE tâche (RAWTEXT sur <style>/<xmp>, RCDATA sur
+  // <title>/<textarea>, ScriptData sur <script>, Plaintext sur <plaintext>) ;
+  // `RunScript` arrive à la tâche 9. La poser aujourd'hui donnerait une
+  // branche morte chez son unique consommateur (HtmlParser::pump) que rien ne
+  // produirait -- et `-Wswitch -Werror` rendra son ajout impossible à oublier
   // le jour venu. C'est le mécanisme, pas un raccourci.
   enum class Action : uint8_t {
-    Continue,  // rien de particulier
-    Stop,      // </html> traité : plus rien n'entre dans l'arbre
+    Continue,        // rien de particulier
+    Stop,            // </html> traité : plus rien n'entre dans l'arbre
+    SwitchTokenizer, // le tokeniseur doit changer de mode de contenu
   };
 
   [[nodiscard]] Action accept(const Token& t);
 
   // <meta charset> DÉCOUVERT AU-DELÀ DU PRÉ-BALAYAGE de kSniffBytes (§6).
   // ⚠️ AU-DELÀ SEULEMENT, ET C'EST LA MOITIÉ DU CONTRAT : dans les
-  // kSniffBytes, text::decide() l'a DÉJÀ lu et le décodeur est déjà le bon ;
+  // kSniffBytes, text::decide() l'a DÉJÀ lu et le décodeur est déjà le bon --
   // le signaler ferait redémarrer le moteur pour arriver au même encodage --
   // une reconstruction complète de l'arbre, pour rien, sur chaque page
   // ordinaire, qui porte justement son <meta> en tête.
@@ -64,24 +67,88 @@ class TreeBuilder {
     return discovered_;
   }
 
+  // LES DEUX LECTEURS D'`Action::SwitchTokenizer`, POSÉS PAR `switch_to()`.
+  // Le seul appelant de production des deux est `HtmlParser::pump()`, sur
+  // l'issue `SwitchTokenizer` : `tok.set_content_mode(tb.requested_mode(),
+  // tb.requested_end_tag())`.
+  [[nodiscard]] ContentMode requested_mode() const { return requested_; }
+  [[nodiscard]] std::string_view requested_end_tag() const { return requested_end_tag_; }
+
+  // LA REVALIDATION DE LA PILE D'ÉLÉMENTS OUVERTS. ⚠️ ELLE NAÎT ICI, ET NULLE
+  // PART AILLEURS. La tâche 2 la renvoyait à la tâche 3, la tâche 3 la refuse
+  // avec raison (son `restart_with()` construit un analyseur neuf, dont la
+  // pile est vide), et la tâche 9 l'appelle : sans producteur nommé le cercle
+  // se refermait et `HtmlParser::resume_after_script()` NE COMPILAIT PAS.
+  // Elle vit ici parce que c'est la tâche qui possède `open_` et ses
+  // invariants, et parce que c'est AVANT son unique appelant. §7.4, §8.4 et
+  // §15.1 n° 8.
+  //
+  // ⚠️ SA BRANCHE DISCRIMINANTE N'A AUCUN PRODUCTEUR DE PRODUCTION AU J2 :
+  // seul un script peut retirer un élément que la pile tient encore. Dit ici
+  // plutôt que passé sous silence -- la méthode EST appelée
+  // (HtmlParser::resume_after_script(), tâche 9), sa branche intéressante ne
+  // l'est pas, et seul le cas
+  // web_html_tree_revalidate_pops_the_dead_handles_only la couvre. Sans elle
+  // au J3, un script qui fait document.write ET
+  // parentNode.removeChild(this) insère la suite du document sous un nœud
+  // DÉTACHÉ, silencieusement.
+  void revalidate_open_elements();
+
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR. Sans lui,
+  // `revalidate_open_elements()` n'a AUCUNE propriété observable et son cas
+  // ne pourrait rien asserter.
+  [[nodiscard]] size_t open_elements_for_tests() const;
+
  private:
-  void ensure_skeleton();
+  // ⚠️ LA PILE PORTE LE NOM, PAS SEULEMENT LA POIGNÉE. Le §7.4 écrit
+  // `std::vector<dom::NodeId> open_` ; c'est inimplémentable, et pour une
+  // raison qui est DANS le même §7.4 : ce constructeur d'arbre reçoit une
+  // `Mutation`, PAS un `Document`, donc il n'a AUCUN lecteur du DOM et ne
+  // peut pas relire local_name() d'un élément qu'il vient d'insérer. Les
+  // règles 3 et 4 sont toutes deux des recherches PAR NOM dans cette pile.
+  // Membre privé : la correction est locale à ce fichier.
+  struct OpenElement { dom::NodeId id; std::string name; };
+
   [[nodiscard]] dom::NodeId current() const;
+  dom::NodeId ensure_html(dom::SourceSpan sp);
+  dom::NodeId ensure_head(dom::SourceSpan sp);
+  dom::NodeId ensure_body(dom::SourceSpan sp);
+  void close_open(std::string_view name);       // règle 3
+  void close_open_heading();                    // règle 3, h1..h6
+  void append_char(const CharacterToken& c);
+  void note_encoding(const StartTagToken& t);
+  Action switch_to(ContentMode m, std::string_view end_tag);
+
+  Action on(const DoctypeToken& t);
+  Action on(const StartTagToken& t);
+  Action on(const EndTagToken& t);
+  Action on(const CommentToken& t);
+  Action on(const CharacterToken& t);
+  Action on(const EofToken& t);
 
   dom::Mutation& mut_;
   dom::NodeId root_;
-  dom::NodeId html_ = dom::kNullNode;
-  dom::NodeId head_ = dom::kNullNode;
-  dom::NodeId body_ = dom::kNullNode;
-  std::vector<dom::NodeId> open_;
-  // ⚠️ LE NOM DE CHAQUE ÉLÉMENT DE `open_`, MÊME INDICE, ET C'EST DÉLIBÉRÉ :
-  // le constructeur d'arbre ne tient qu'une PORTE D'ÉCRITURE, jamais un
-  // Document, donc il ne peut pas relire local_name(). Il tient donc SA PROPRE
-  // pile -- exactement ce que dit le §8.4, et c'est ce qui permet de ne livrer
-  // ni Document::attrs(), ni previous_sibling(), ni last_child().
-  std::vector<std::string> noms_;
-  dom::NodeId text_ = dom::kNullNode;  // le nœud Text ouvert, pour append_data
-  bool stopped_ = false;
+  std::vector<OpenElement> open_;
+
+  dom::NodeId html_ = dom::kNullNode, head_ = dom::kNullNode, body_ = dom::kNullNode;
+  bool body_open_ = false;
+  // LE DERNIER NŒUD Text OUVERT, pour que mille CharacterToken fassent UN
+  // nœud (Mutation::append_data, §8.3). Il est REMIS À kNullNode par tout
+  // gestionnaire de jeton qui change RÉELLEMENT `current()` -- DoctypeToken,
+  // CommentToken, et les branches de StartTagToken/EndTagToken qui insèrent,
+  // dépilent ou empilent quelque chose.
+  //
+  // ⚠️ PAS INCONDITIONNELLEMENT SUR TOUTE BALISE FERMANTE, ET C'EST UNE
+  // CORRECTION DE CETTE TÂCHE : une balise fermante JETÉE SANS BRUIT (RÈGLE
+  // 4, rien ne correspond dans la pile) NE CHANGE PAS `current()`, donc ne
+  // doit PAS couper le nœud Text en cours -- exactement la sémantique de
+  // « insert a character » de la norme (WHATWG §13.2.6.1), qui ne regarde que
+  // le DERNIER ENFANT du point d'insertion, jamais les jetons traités
+  // entretemps. Cas : web_html_tree_end_tags_are_dropped_or_pop_through,
+  // première assertion (« a</div>b » doit rester UN SEUL nœud "ab").
+  dom::NodeId text_run_ = dom::kNullNode;
+  ContentMode requested_ = ContentMode::Data;
+  std::string requested_end_tag_;
   std::optional<text::Encoding> discovered_;
 };
 

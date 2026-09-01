@@ -111,4 +111,18 @@ std::string_view Document::title() const {
   return {};
 }
 
+std::optional<NodeId> Document::doctype() const {
+  if (!alive(doctype_)) return std::nullopt;
+  return doctype_;
+}
+
+std::vector<std::string_view> Document::attr_names_for_tests(NodeId n) const {
+  std::vector<std::string_view> out;
+  const Slot* s = at(n);
+  if (s == nullptr) return out;
+  out.reserve(s->attrs.size());
+  for (const Attr& a : s->attrs) out.push_back(a.name);
+  return out;
+}
+
 }  // namespace sshos::web::dom

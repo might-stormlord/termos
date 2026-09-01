@@ -70,11 +70,10 @@ struct EofToken {
 // Les ajouter a fait échouer la compilation de chaque std::visit exhaustif
 // déjà écrit sur ce variant (garde du compilateur) : `oracles::flatten()`
 // (tests/html_oracles.hpp) était de ceux-là et a été complété dans le même
-// commit que ce fichier. `TreeBuilder::accept()` (tâche 6) n'utilise PAS de
-// std::visit exhaustif -- une chaîne de std::get_if avec un dernier bloc
-// implicite -- donc il compile SANS être averti ; c'est délibérément laissé
-// à la tâche 6, qui écrit `on(const DoctypeToken&)` et `on(const
-// CommentToken&)` en réécrivant ce site en std::visit.
+// commit que ce fichier. `TreeBuilder::accept()` (tâche 6) est DÉSORMAIS lui
+// aussi un std::visit exhaustif -- `on(const DoctypeToken&)` et `on(const
+// CommentToken&)` sont écrits -- donc ajouter une SEPTIÈME alternative sans
+// les traiter ne compile plus, chez les deux std::visit à la fois.
 using Token = std::variant<DoctypeToken, StartTagToken, EndTagToken, CommentToken, CharacterToken,
                             EofToken>;
 
@@ -171,16 +170,11 @@ class Tokenizer {
   // l'exige, et c'est ce qui rend les deux modules séparables : le tokeniseur
   // ne connaît PAS la liste des éléments RCDATA/RAWTEXT/ScriptData.
   //
-  // ⚠️ ORPHELINE DÉCLARÉE : `tools/atteignabilite.py` la sort (liée à
-  // `termos`, jamais `termos_tests`), et c'est EXACT -- aucun appelant de
-  // production n'existe encore. SON FUTUR APPELANT DE PRODUCTION :
-  // `TreeBuilder::accept()` sur `Action::SwitchTokenizer`, **tâche 6**, quand
-  // `<style>`/`<xmp>` (RAWTEXT) et `<title>`/`<textarea>` (RCDATA) seront
-  // reconnus par le constructeur d'arbre. Cette tâche-ci ne l'appelle QUE
-  // depuis les tests, à la main (`web_html_tokenizer_rawtext_keeps_a_foreign_
-  // tag_as_text`, `…plaintext_never_leaves_its_state`), exactement comme son
-  // commentaire ci-dessus le prescrit. CE PARAGRAPHE DOIT ÊTRE RETIRÉ à la
-  // tâche 6.
+  // SON APPELANT DE PRODUCTION EST BRANCHÉ (tâche 6) : `HtmlParser::pump()`
+  // l'appelle sur `TreeBuilder::Action::SwitchTokenizer`, quand
+  // `<style>`/`<xmp>` (RAWTEXT), `<title>`/`<textarea>` (RCDATA),
+  // `<script>` (ScriptData) ou `<plaintext>` (Plaintext) sont reconnus par le
+  // constructeur d'arbre.
   void set_content_mode(ContentMode m, std::string_view appropriate_end_tag);
 
   // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR, et la

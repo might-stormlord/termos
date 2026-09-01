@@ -51,6 +51,27 @@ NodeId Mutation::create_comment(std::string_view data, SourceSpan span) {
   return n;
 }
 
+NodeId Mutation::create_doctype(std::string_view name, std::string_view public_id,
+                                std::string_view system_id, bool force_quirks,
+                                SourceSpan span) {
+  const NodeId n = alloc(NodeKind::DocumentType, span);
+  Document::Slot* s = doc_.at(n);
+  if (s == nullptr) return n;
+  s->name.assign(name);
+  // LE DOCTYPE EST UNIQUE DANS UN DOCUMENT : le premier posé gagne, comme la
+  // table d'identifiants. Les identifiants exotiques et le drapeau vivent SUR
+  // LE DOCUMENT et non dans le créneau : deux std::string et un bool par nœud
+  // pour un nœud par document seraient du gâchis, pour rien, au plafond
+  // kMaxNodes.
+  if (!doc_.alive(doc_.doctype_)) {
+    doc_.doctype_ = n;
+    doc_.doctype_public_.assign(public_id);
+    doc_.doctype_system_.assign(system_id);
+    doc_.doctype_force_quirks_ = force_quirks;
+  }
+  return n;
+}
+
 bool Mutation::is_ancestor_or_self(NodeId maybe_ancestor, NodeId n) const {
   for (NodeId a = n; a.valid(); a = doc_.slots_[a.index].parent) {
     if (a == maybe_ancestor) return true;

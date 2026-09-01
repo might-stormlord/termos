@@ -49,6 +49,17 @@ class Mutation {
   // CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6.
   [[nodiscard]] NodeId create_comment(std::string_view data, SourceSpan span);
 
+  // ---- LE DOCTYPE, RECRÉÉ PAR CETTE TÂCHE AVEC UN CINQUIÈME PARAMÈTRE.
+  // ⚠️ DIVERGENCE DÉCLARÉE avec le §8.3, qui en écrit quatre. Sans
+  // `force_quirks`, `DoctypeToken::force_quirks` -- produit par SEPT
+  // transitions du tokeniseur (tâche 5) -- n'aurait aucun chemin jusqu'au
+  // DOM, et `Document::force_quirks()` serait un lecteur de mémoire que rien
+  // ne remplit : le §15.1 n° 11 juge ça pire qu'une méthode sans appelant.
+  // UN SEUL APPELANT : `TreeBuilder::on(const DoctypeToken&)`, tâche 6.
+  [[nodiscard]] NodeId create_doctype(std::string_view name, std::string_view public_id,
+                                      std::string_view system_id, bool force_quirks,
+                                      SourceSpan span);
+
   // ---- STRUCTURE : UNE SEULE PRIMITIVE D'INSERTION, et c'est délibéré.
   // appendChild, insertBefore et replaceChild du DOM sont TOUTES celle-ci ;
   // `before == kNullNode` = en dernier.
@@ -107,6 +118,16 @@ class Mutation {
   // d'échec du DOM en production plutôt qu'au fuzz. CE COMMENTAIRE DOIT ÊTRE
   // RETIRÉ le jour où web/bind l'appelle.
   [[nodiscard]] bool destroy(NodeId node);
+
+  // ---- LE SEUL LECTEUR DE LA PORTE, ET IL A UN SEUL APPELANT.
+  // ⚠️ DIVERGENCE DÉCLARÉE avec le §8.3, qui n'en liste aucun.
+  // `TreeBuilder::revalidate_open_elements()` doit dépiler les poignées
+  // MORTES, et le constructeur d'arbre NE TIENT PAS DE `Document` -- le §7.4
+  // le lui interdit, c'est ce qui rend « web/dom ne connaît pas web/html »
+  // structurel. Une ligne, un appelant, nommé ici. Ce n'est PAS un verbe :
+  // la promesse « Mutation est la seule porte d'ÉCRITURE » tient telle
+  // quelle.
+  [[nodiscard]] bool alive(NodeId n) const { return doc_.alive(n); }
 
  private:
   [[nodiscard]] NodeId alloc(NodeKind k, SourceSpan span);

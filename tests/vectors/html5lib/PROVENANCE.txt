@@ -1,0 +1,10 @@
+j2-recuperation.dat -- ECRIT DANS CE DEPOT le 27 aout 2026, pas importe.
+  Il fige les six regles de recuperation du §7.4 de la spec du jalon 2, et les
+  trois mecanismes que ce jalon N'A PAS (algorithme d'adoption, foster
+  parenting, contenu etranger) sous la forme de trois cas EXCLUS NOMMES.
+
+Les fichiers amont de html5lib-tests (tree-construction/tests*.dat) se posent
+ICI, a plat, et s'ajoutent a kVectorFiles dans tests/test_web_html5lib.cpp
+AVEC LEUR NOMBRE MINIMAL DE CAS EN DUR -- jamais sans, sinon un fichier absent
+laisse la suite verte avec zero cas. Reporter alors leur commit amont et sa
+date sous cette ligne.

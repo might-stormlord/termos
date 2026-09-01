@@ -1,0 +1,275 @@
+#data
+hello
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "hello"
+
+#data
+<title>t</title>hello
+#errors
+#document
+| <html>
+|   <head>
+|     <title>
+|       "t"
+|   <body>
+|     "hello"
+
+#data
+<!DOCTYPE html><p>x
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<p>a<br>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <br>
+|       "b"
+
+#data
+<hr/>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <hr>
+
+#data
+<img src="x">y
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+|       src="x"
+|     "y"
+
+#data
+<p>One<p>Two
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "One"
+|     <p>
+|       "Two"
+
+#data
+<ul><li>a<li>b</ul>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+
+#data
+<ul><li>a<ul><li>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         "a"
+|         <ul>
+|           <li>
+|             "b"
+
+#data
+<h1>a<h2>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "a"
+|     <h2>
+|       "b"
+
+#data
+</p>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+
+#data
+<p>a</div>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "ab"
+
+#data
+</b>x
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+
+#data
+<div><span>x</div>y
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <span>
+|         "x"
+|     "y"
+
+#data
+<foo>a<bar>b</bar></foo>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <foo>
+|       "a"
+|       <bar>
+|         "b"
+
+#data
+<p><custom-el>x</custom-el></p>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <custom-el>
+|         "x"
+
+#data
+<div><p>a
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <p>
+|         "a"
+
+#data
+<p id="a" class="b">x
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       class="b"
+|       id="a"
+|       "x"
+
+#data
+<p id="a" id="b">x
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       id="a"
+|       "x"
+
+#data
+<!-- c --><p>x
+#errors
+#document
+| <!--  c  -->
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<title>a<b>c</title>
+#errors
+#document
+| <html>
+|   <head>
+|     <title>
+|       "a<b>c"
+|   <body>
+
+#data
+<style>x<y</style>z
+#errors
+#document
+| <html>
+|   <head>
+|     <style>
+|       "x<y"
+|   <body>
+|     "z"
+
+#data
+<b><i>x</b>y
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <b>
+|       <i>
+|         "x"
+|     <i>
+|       "y"
+
+#data
+<table>x</table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "x"
+|     <table>
+
+#data
+<svg><circle></svg>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <svg svg>
+|       <svg circle>
