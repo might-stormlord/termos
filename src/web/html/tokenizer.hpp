@@ -205,8 +205,41 @@ class Tokenizer {
   void emit_literal(std::string_view s, size_t depuis);
   void emit_resolved(char32_t a, char32_t b, size_t debut, size_t fin);
   void finish_tag();
+  void nouvel_attribut(std::string nom);
   [[nodiscard]] bool in_attribute_return_state() const;
   [[nodiscard]] std::string& attr_value();
+
+ public:
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR, ET IL EXISTE
+  // POUR UNE RAISON PRÉCISE : sans lui, la borne de la file de jetons n'a
+  // AUCUNE propriété observable, et le correctif d'amplification
+  // d'`emit_literal()` (voir tokenizer.cpp, états *EndTagName et
+  // AmbiguousAmpersand) ne serait discriminé que par une mesure de RSS --
+  // c'est-à-dire par une horloge déguisée, hors de portée d'un `CHECK`.
+  // Il compte le MAXIMUM d'éléments qu'`out_` ait jamais portés en même
+  // temps. Cas : web_html_tokenizer_never_queues_the_whole_document.
+  [[nodiscard]] size_t max_queued_tokens_for_tests() const { return max_out_; }
+
+ private:
+
+  // LE PLAFOND D'ATTRIBUTS PAR BALISE -- UNE BORNE DE COÛT, MESURÉE.
+  //
+  // ⚠️ CE QU'IL BORNE. La déduplication de `finish_tag()` est désormais en
+  // O(N) (ensemble de vues, deux passes), mais `Mutation::set_attr()` --
+  // appelée une fois par attribut par `TreeBuilder::on(StartTagToken)` --
+  // balaie les attributs DÉJÀ POSÉS pour trouver un homonyme : N attributs
+  // distincts sur UN élément y coûtent N²/2 comparaisons, quelle que soit la
+  // rapidité du tokeniseur. C'est la MOITIÉ JUMELLE du déni de service
+  // mesuré par la revue finale (`<a x0 … x39999>`, 273 Ko, 9 742 ms) : la
+  // corriger d'un seul côté n'aurait rien corrigé du tout.
+  //
+  // ⚠️ CE QU'IL COÛTE, ET C'EST UN ÉCART ASSUMÉ : au-delà de 256 attributs sur
+  // une MÊME balise, les suivants sont ANALYSÉS (la syntaxe reste suivie, le
+  // `>` final est trouvé au bon endroit) mais JETÉS. La norme WHATWG ne fixe
+  // aucune borne ; tous les navigateurs réels en fixent une. Aucun élément
+  // d'une page réelle n'approche 256 -- le maximum du corpus html5lib de ce
+  // dépôt est 3.
+  static constexpr size_t kMaxAttributs = 256;
 
   InputStream& in_;
   TokState state_ = TokState::Data;
@@ -227,6 +260,7 @@ class Tokenizer {
   //    sont COUPÉS (§15.2, « aucun jalon ne les lit, la norme les jette »). Il
   //    faut donc les garer quelque part avant de les jeter.
   std::deque<Token> out_;
+  size_t max_out_ = 0;                        // voir max_queued_tokens_for_tests()
   std::vector<Attribute> attrs_;
   size_t attr_index_ = 0;                     // INDEX, jamais un pointeur : le
   bool self_closing_ = false;                 // vector réalloue sous ASan

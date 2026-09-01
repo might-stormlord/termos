@@ -1807,6 +1807,90 @@ TEST(web_html_tokenizer_a_duplicate_attribute_keeps_the_first) {
   CHECK_EQ(t[0].attrs[1].first, std::string("class"));
 }
 
+// ----------------------------------------------------------------------------
+// LE PLAFOND D'ATTRIBUTS -- LE DÉNI DE SERVICE SUR DU HTML ORDINAIRE.
+// ----------------------------------------------------------------------------
+
+// ⚠️ MESURÉ PAR LA REVUE FINALE AVANT LE CORRECTIF : `<a x0 … x39999>`, 273 Ko,
+// **9 742 ms**, pire intervalle entre deux consultations d'`Interrupt`
+// **9 723,9 ms** contre un budget de 100 ms -- tout dans un seul `step()`,
+// APRÈS le `poll()`, donc INARRÊTABLE (`Stop` n'aboutit pas, la fenêtre gèle).
+// Après : **12,8 ms**, et le coût est linéaire.
+//
+// ⚠️ IL ASSERTE LE COMPTE, PAS LA DURÉE. Le plafond est la seule moitié
+// OBSERVABLE du correctif ; la déduplication passée de O(N²) à O(N) est une
+// ÉQUIVALENCE exacte (mêmes attributs, même ordre) et est DÉCLARÉE non
+// discriminée par une assertion -- elle l'est par la mesure ci-dessus.
+// ⚠️ LA FILE DE JETONS ÉTAIT LE SEUL TAMPON DE LA CHAÎNE SANS PLAFOND À LUI.
+// `Loader::kMaxFileBytes` (8 Mio), `Document::kMaxNodes` (2^20),
+// `InputStream::kMaxWrittenBytes` (8 Mio), `entities::kMaxNameBytes` (32) :
+// tout ce qui entoure le tokeniseur est borné. `out_`, non -- et
+// `emit_literal()` y pousse UN `html::Token` de 128 octets PAR OCTET, tous
+// d'un coup, AVANT que `next()` n'en rende un seul. Mesuré par la revue
+// finale : `<title></` + 4 Mo de `a` -> **+534 Mo de RSS** ; `&` + 4 Mo
+// d'alphanumériques -> **+401 Mo**, contre `RLIMIT_AS` = 2 Gio. Après :
+// **+11,7 Mo** et **+11,2 Mo** (le tampon d'entrée de 4 Mo et le document).
+//
+// ⚠️ IL ASSERTE LA PROFONDEUR DE LA FILE, PAS LE RSS. Un `CHECK` sur la
+// mémoire du processus serait une horloge déguisée ; `max_queued_tokens_
+// for_tests()` compte le dégât lui-même.
+TEST(web_html_tokenizer_never_queues_the_whole_document) {
+  // (a) LA FAMILLE *EndTagName : une fermante qui ne peut plus correspondre.
+  {
+    html::InputStream in;
+    std::string src = "</";
+    src.append(20000, 'a');
+    in.append(src);
+    in.close();
+    html::Tokenizer tok(in);
+    tok.set_content_mode(html::ContentMode::Rcdata, "title");
+    Interrupt none;
+    html::Token t;
+    size_t vus = 0;
+    while (tok.next(t, none) == html::Yield::Token) ++vus;
+    CHECK(vus > size_t(20000));                        // rien n'est perdu
+    CHECK(tok.max_queued_tokens_for_tests() < size_t(64));
+  }
+  // (b) LA FAMILLE AmbiguousAmpersand : `&` suivi d'alphanumériques.
+  {
+    html::InputStream in;
+    std::string src = "&";
+    src.append(20000, 'z');
+    in.append(src);
+    in.close();
+    html::Tokenizer tok(in);
+    Interrupt none;
+    html::Token t;
+    size_t vus = 0;
+    while (tok.next(t, none) == html::Yield::Token) ++vus;
+    CHECK(vus > size_t(20000));
+    CHECK(tok.max_queued_tokens_for_tests() < size_t(64));
+  }
+}
+
+TEST(web_html_tokenizer_caps_the_number_of_attributes_on_one_tag) {
+  std::string src = "<a";
+  for (int i = 0; i < 400; ++i) { src += " x"; src += std::to_string(i); }
+  src += ">t";
+  const std::vector<oracles::Flat> t = jetons(src);
+  REQUIRE(t.size() >= 1);
+  // (1) LE PLAFOND MORD : 400 demandés, 256 gardés.
+  CHECK_EQ(t[0].attrs.size(), size_t{256});
+  // (2) LES 256 GARDÉS SONT LES PREMIERS, DANS L'ORDRE -- « le premier gagne »
+  //     vaut aussi pour le débordement.
+  CHECK_EQ(t[0].attrs[0].first, std::string("x0"));
+  CHECK_EQ(t[0].attrs[255].first, std::string("x255"));
+  // (3) ET LA SYNTAXE RESTE SUIVIE APRÈS LE PLAFOND : le `>` est trouvé au bon
+  //     endroit et le texte qui suit est bien du texte. Sans le seau, les
+  //     attributs excédentaires écraseraient le DERNIER créneau gardé.
+  CHECK_EQ(t[0].name, std::string("a"));
+  bool texte = false;
+  for (const oracles::Flat& f : t) {
+    if (f.kind == oracles::Kind::Character && f.ch == U't') texte = true;
+  }
+  CHECK(texte);
+}
+
 TEST(web_html_tokenizer_polls_interrupt_once_par_octet_consomme) {
   // ⚠️ UNE FOIS PAR OCTET CONSOMMÉ, PAS UNE FOIS PAR JETON ÉMIS. Trois familles
   // d'états peuvent avaler 8 Mio SANS produire un seul jeton

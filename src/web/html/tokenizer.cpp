@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "common/utf8.hpp"
 #include "web/html/entities.hpp"
@@ -77,6 +80,7 @@ void Tokenizer::emit(Token t) {
   token_offset_ = fin;
   if (std::holds_alternative<EofToken>(t)) done_ = true;
   out_.push_back(std::move(t));
+  if (out_.size() > max_out_) max_out_ = out_.size();
 }
 
 // Émet UN CharacterToken PAR OCTET, avec une étendue d'un octet chacun. C'est ce
@@ -106,6 +110,7 @@ void Tokenizer::emit_literal(std::string_view s, size_t depuis) {
     c.end = depuis + i + 1;
     out_.push_back(c);
   }
+  if (out_.size() > max_out_) max_out_ = out_.size();
   token_offset_ = depuis + s.size();
 }
 
@@ -125,6 +130,7 @@ void Tokenizer::emit_resolved(char32_t a, char32_t b, size_t /*debut*/, size_t f
     CharacterToken c2; c2.ch = b; c2.offset = fin; c2.end = fin;
     out_.push_back(c2);
   }
+  if (out_.size() > max_out_) max_out_ = out_.size();
   token_offset_ = fin;
 }
 
@@ -178,15 +184,54 @@ Tokenizer::Step Tokenizer::consume_char() {
   return Step::Continue;
 }
 
+// UN CRÉNEAU D'ATTRIBUT NEUF -- OU LE SEAU, AU-DELÀ DU PLAFOND.
+// Voir `kMaxAttributs` (tokenizer.hpp) pour ce que le plafond borne.
+void Tokenizer::nouvel_attribut(std::string nom) {
+  if (attrs_.size() < kMaxAttributs) {
+    attrs_.push_back(Attribute{std::move(nom), ""});
+    attr_index_ = attrs_.size() - 1;
+    return;
+  }
+  // LE SEAU : UN SEUL créneau, réutilisé, et jeté par finish_tag(). Les états
+  // d'attribut continuent d'écrire dans `attrs_[attr_index_]` sans savoir
+  // qu'ils écrivent dans le vide -- aucune branche de plus dans les six états
+  // chauds, et `attr_value()` reste une seule ligne.
+  if (attrs_.size() == kMaxAttributs) attrs_.push_back(Attribute{});
+  attrs_[kMaxAttributs] = Attribute{std::move(nom), ""};
+  attr_index_ = kMaxAttributs;
+}
+
 // La règle du doublon WHATWG, appliquée à l'émission : LE PREMIER GAGNE, ce qui,
 // en analyse par ajout seul, EST l'ordre d'arbre.
+//
+// ⚠️ EN DEUX PASSES ET PAR ENSEMBLE, ET C'ÉTAIT UN DÉNI DE SERVICE. La
+// rédaction d'origine cherchait chaque nom par `std::any_of` sur les
+// attributs déjà retenus : N noms DISTINCTS coûtaient N²/2 comparaisons de
+// `std::string`, **dans un seul `step()`, APRÈS le `in.poll()`** -- donc
+// inarrêtable. Mesuré par la revue finale : `<a x0 … x39999>` (273 Ko)
+// prenait **9 742 ms**, pire intervalle entre deux consultations d'Interrupt
+// **9 723,9 ms** contre un budget de 100 ms (§14.3) ; à 8 Mio,
+// l'extrapolation donnait des heures, et `Stop` n'aboutissait pas.
+//
+// ⚠️ LA PREMIÈRE PASSE NE TOUCHE PAS `attrs_`, ET C'EST CE QUI REND LES VUES
+// SÛRES : `std::string_view(attrs_[i].name)` pointe dans un `std::string` que
+// rien ne déplace tant qu'on n'a rien déplacé. Insérer la vue APRÈS le
+// `std::move` la ferait pendre ; l'insérer dans `s->attrs` la ferait pendre à
+// la première réallocation du vecteur (chaîne SSO déplacée avec l'élément) --
+// les deux formes « évidentes » sont fausses, celle-ci ne l'est pas.
 void Tokenizer::finish_tag() {
   if (auto* s = std::get_if<StartTagToken>(&*current_)) {
-    for (Attribute& a : attrs_) {
-      const bool deja = std::any_of(s->attrs.begin(), s->attrs.end(),
-                                    [&a](const Attribute& x) { return x.name == a.name; });
-      if (!deja) s->attrs.push_back(std::move(a));
+    // Le seau (créneau kMaxAttributs) n'est JAMAIS émis.
+    const size_t n = attrs_.size() < kMaxAttributs ? attrs_.size() : kMaxAttributs;
+    std::unordered_set<std::string_view> vus;
+    vus.reserve(n * 2);
+    std::vector<size_t> garder;
+    garder.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+      if (vus.insert(std::string_view(attrs_[i].name)).second) garder.push_back(i);
     }
+    s->attrs.reserve(garder.size());
+    for (const size_t i : garder) s->attrs.push_back(std::move(attrs_[i]));
     s->self_closing = self_closing_;
   }
   // ⚠️ POUR UNE BALISE FERMANTE, attrs_ ET self_closing_ SONT JETÉS, ET C'EST
@@ -351,8 +396,31 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
       // celui que le constructeur d'arbre a annoncé. `</styl>` dans un <style>
       // reste du texte, et c'est le cas qui le prouve.
       EndTagToken& e = std::get<EndTagToken>(*current_);
-      if (!eof && alnum(c)) { (void)in_.next(); e.name += bas(c); temp_ += static_cast<char>(c);
-                              return Step::Continue; }
+      if (!eof && alnum(c)) {
+        (void)in_.next();
+        e.name += bas(c);
+        temp_ += static_cast<char>(c);
+        // ⚠️ PURGE DÈS QUE LE NOM NE PEUT PLUS CORRESPONDRE, ET C'EST UNE
+        // ÉQUIVALENCE EXACTE : `e.name` ne fait que GRANDIR, donc une fois
+        // plus long que `appropriate_end_tag_` il ne pourra JAMAIS lui être
+        // égal -- les octets qui suivent seraient de toute façon rendus un à
+        // un par l'état de texte, aux MÊMES décalages. Sans cette purge,
+        // `temp_` grandit avec le document et `emit_literal("</" + temp_)`
+        // pousse d'un coup un `html::Token` de 128 octets PAR OCTET :
+        // mesuré par la revue finale, `<title></` suivi de 4 Mo de `a` faisait
+        // **+534 Mo de RSS** pour une file de jetons que rien ne plafonnait.
+        if (temp_.size() <= appropriate_end_tag_.size()) return Step::Continue;
+        emit_literal("</" + temp_, tag_start_);
+        current_.reset();
+        state_ = (state_ == TokState::ScriptDataEscapedEndTagName)
+                     ? TokState::ScriptDataEscaped
+                     : (mode_ == ContentMode::Rcdata
+                            ? TokState::Rcdata
+                            : (mode_ == ContentMode::ScriptData ? TokState::ScriptData
+                                                                : TokState::Rawtext));
+        temp_.clear();
+        return Step::Continue;
+      }
       const bool bonne = (e.name == appropriate_end_tag_);
       if (bonne && !eof && (ws(c) || c == '/' || c == '>')) {
         (void)in_.next();
@@ -485,11 +553,10 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
       if (eof || c == '/' || c == '>') { state_ = TokState::AfterAttributeName;
                                          return Step::Continue; }
       if (ws(c)) { (void)in_.next(); return Step::Continue; }
-      if (c == '=') { (void)in_.next(); attrs_.push_back(Attribute{"=", ""});
-                      attr_index_ = attrs_.size() - 1; state_ = TokState::AttributeName;
+      if (c == '=') { (void)in_.next(); nouvel_attribut("=");
+                      state_ = TokState::AttributeName;
                       return Step::Continue; }
-      attrs_.push_back(Attribute{});
-      attr_index_ = attrs_.size() - 1;
+      nouvel_attribut("");
       state_ = TokState::AttributeName;
       return Step::Continue;
 
@@ -511,8 +578,7 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
                       return Step::Continue; }
       if (c == '>') { (void)in_.next(); finish_tag(); state_ = TokState::Data;
                       return Step::Continue; }
-      attrs_.push_back(Attribute{});
-      attr_index_ = attrs_.size() - 1;
+      nouvel_attribut("");
       state_ = TokState::AttributeName;
       return Step::Continue;
 
@@ -881,15 +947,46 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
       return Step::Continue;
     }
 
-    case TokState::AmbiguousAmpersand:
-      if (!eof && alnum(c)) { (void)in_.next(); temp_ += static_cast<char>(c);
-                              return Step::Continue; }
-      if (!eof && c == ';') { (void)in_.next(); temp_ += ';'; }
-      if (in_attribute_return_state()) attr_value() += temp_;
-      else emit_literal(temp_, char_ref_start_);
+    case TokState::AmbiguousAmpersand: {
+      // ⚠️ EN TEXTE, ON ÉMET AU FUR ET À MESURE -- ET C'EST LA NORME, PAS UNE
+      // OPTIMISATION. L'état *ambiguous ampersand* du WHATWG « emits the
+      // current input character as a character token » à chaque octet
+      // consommé ; cette rédaction-ci les accumulait dans `temp_` pour les
+      // rendre d'un seul `emit_literal()` à la sortie. Le flux de jetons est
+      // le même ; la MÉMOIRE ne l'est pas. `sizeof(html::Token)` vaut 128
+      // octets (variant à six alternatives, DoctypeToken et ses trois
+      // std::string) et `emit_literal()` pousse UN Token PAR OCTET dans
+      // `out_` AVANT que `next()` n'en rende un seul : mesuré par la revue
+      // finale, `&` suivi de 4 Mo d'alphanumériques faisait **+401 Mo de
+      // RSS**, contre `RLIMIT_AS` = 2 Gio (spawn.cpp) -- une amplification de
+      // ~128x sur le SEUL tampon de la chaîne qui n'avait pas de plafond à
+      // lui. En émettant au fil de la consommation, `out_` ne porte jamais
+      // plus d'un jeton et `temp_` reste vide.
+      // ⚠️ EN ATTRIBUT, `temp_` RESTE : sa destination est `attr_value()`,
+      // une chaîne, pas la file de jetons -- une chaîne de N octets, pas
+      // 128 N.
+      const bool en_attribut = in_attribute_return_state();
+      if (!en_attribut && !temp_.empty()) {
+        emit_literal(temp_, char_ref_start_);
+        temp_.clear();
+      }
+      if (!eof && (alnum(c) || c == ';')) {
+        (void)in_.next();
+        if (en_attribut) {
+          temp_ += static_cast<char>(c);
+          if (c == ';') { attr_value() += temp_; temp_.clear(); state_ = return_state_; }
+          return Step::Continue;
+        }
+        const char octet = static_cast<char>(c);
+        emit_literal(std::string_view(&octet, 1), in_.pos() - 1);
+        if (c == ';') { state_ = return_state_; }
+        return Step::Continue;
+      }
+      if (en_attribut) attr_value() += temp_;
       temp_.clear();
       state_ = return_state_;
       return Step::Continue;
+    }
 
     case TokState::NumericCharacterReference:
       if (!eof && (c == 'x' || c == 'X')) { (void)in_.next(); temp_ += static_cast<char>(c);
