@@ -103,6 +103,7 @@ class Lu {
   }
   [[nodiscard]] const paint::DisplayList& list() const { return list_; }
   [[nodiscard]] const dom::Document& doc() const { return doc_; }
+  [[nodiscard]] size_t rank_steps() const { return builder_.rank_steps_for_tests(); }
 
  private:
   dom::Document doc_;
@@ -1106,17 +1107,226 @@ TEST(web_paint_reading_mode_bare_inline_content_around_a_block_keeps_its_order) 
   CHECK((attrs_at(l.list(), 4, 0) & sshos::attr::Bold) != 0);
 }
 
-// UN ÉLÉMENT INCONNU NICHÉ DANS UN <p> NE DOIT PAS SCINDER LE PARAGRAPHE : le
-// tour de correction 1 a d'abord scindé `<p>Un element <inconnu>x</inconnu>
-// est un conteneur transparent.</p>` en DEUX blocs séparés -- régression sur
-// le golden web_lecture_emphase, déjà vérifié correct au tour précédent.
-// `rompt_une_course()` distingue un tag NOMMÉ (qui scinde) d'un tag INCONNU
-// (qui gagne sa propre rangée mais NE scinde PAS son conteneur).
-TEST(web_paint_reading_mode_an_unknown_element_does_not_split_its_paragraph) {
+// UN ÉLÉMENT INCONNU EST UN CONTENEUR TRANSPARENT : SON TEXTE RESTE DANS LA
+// PHRASE, À SA PLACE.
+//
+// ⚠️ CE CAS DISAIT L'INVERSE DE SON PROPRE NOM, ET LE GOLDEN AVEC LUI. Il
+// s'appelait déjà `..._does_not_split_its_paragraph`, et son corps épinglait
+// « Un debut une fin. » / rangée vide / « x » -- c'est-à-dire le contenu de
+// l'élément RETIRÉ de la phrase et réémis deux rangées plus bas. Ce n'est pas
+// « ne pas scinder », c'est DÉPLACER DU TEXTE. Le golden
+// web_lecture_emphase gravait le même déplacement, sur une fixture qui écrit
+// pourtant en toutes lettres « Un element inconnu est un conteneur
+// transparent. » -- une fixture qui contient sa propre réfutation.
+//
+// Le §7.4 règle 5 de la spec dit « conteneur transparent » ; la table du §10.3
+// range l'inconnu avec `p` et `div`. Ni l'une ni l'autre lecture ne produisait
+// le texte du golden : en conteneur transparent la phrase reste entière, en
+// bloc on obtient trois blocs DANS L'ORDRE DU DOCUMENT. Jamais la phrase
+// recousue puis son milieu rejeté en fin.
+TEST(web_paint_reading_mode_an_unknown_element_stays_inside_its_paragraph) {
   Lu l("<p>Un debut <inconnu>x</inconnu> une fin.</p>", 40);
-  CHECK_EQ(row_text(l.list(), 0), std::string("Un debut une fin."));
+  CHECK_EQ(row_text(l.list(), 0), std::string("Un debut x une fin."));
+  CHECK_EQ(l.list().height(), uint32_t(2));   // la phrase, puis la rangée de fin
+}
+
+// LA MOITIÉ QUI COMPTE AUTANT : LE PREMIER CRITICAL DE LA REVUE FINALE.
+// `is_inline_name()` était une LISTE POSITIVE DE QUINZE NOMS ; tout le reste
+// devenait un bloc. `cite small sup sub mark abbr q u del time var label` --
+// du HTML de tous les jours -- voyaient leur texte RETIRÉ de la phrase et
+// réémis en paragraphe orphelin. `<p>Voir <cite>Le Monde</cite> du 3 mai.</p>`
+// rendait « Voir du 3 mai. » puis « Le Monde » : une phrase française
+// GRAMMATICALE dont un mot a disparu, et rien à l'écran ne le signale.
+TEST(web_paint_reading_mode_sentence_level_elements_never_leave_their_sentence) {
+  {
+    Lu l("<p>Voir <cite>Le Monde</cite> du 3 mai.</p>", 60);
+    CHECK_EQ(row_text(l.list(), 0), std::string("Voir Le Monde du 3 mai."));
+    CHECK_EQ(l.list().height(), uint32_t(2));
+  }
+  {
+    Lu l("<p>Le <time>3 mai</time> il a dit <q>bonjour</q> tout <small>bas</small>.</p>", 60);
+    CHECK_EQ(row_text(l.list(), 0), std::string("Le 3 mai il a dit bonjour tout bas."));
+  }
+  {
+    Lu l("<p>La <abbr>SNCF</abbr> annonce un retard de 10<sup>e</sup> minutes.</p>", 70);
+    CHECK_EQ(row_text(l.list(), 0), std::string("La SNCF annonce un retard de 10e minutes."));
+  }
+  {
+    // ET LE TITRE NE PERD PLUS SON SIGLE -- la dépêche ordinaire de la revue.
+    Lu l("<h1>Greve a la <abbr>SNCF</abbr></h1>", 60);
+    CHECK_EQ(row_text(l.list(), 0), std::string("Greve a la SNCF"));
+  }
+  {
+    // LE TÉMOIN NÉGATIF : un vrai bloc, lui, scinde toujours.
+    Lu l("<p>avant<div>bloc</div>apres</p>", 60);
+    CHECK_EQ(row_text(l.list(), 0), std::string("avant"));
+    CHECK_EQ(row_text(l.list(), 2), std::string("bloc"));
+    CHECK_EQ(row_text(l.list(), 4), std::string("apres"));
+  }
+}
+
+// LE SECOND CRITICAL DE LA REVUE FINALE : LE DÉFAUT « hellobye » ÉTAIT INTACT
+// UN CRAN D'IMBRICATION EN LIGNE PLUS BAS.
+//
+// `a_un_enfant_de_bloc()` ne regardait QUE les enfants directs ; `block_owners()`,
+// lui, descendait dans TOUT élément non écarté et y scindait des courses. Dès
+// qu'un élément EN LIGNE contenait un bloc ET du texte nu, le conteneur
+// extérieur se croyait PUR, semait ses enfants et rassemblait « hello »+« bye »
+// -- pendant que les mêmes courses avaient DÉJÀ leur propre propriétaire.
+// Rendu mesuré : « hellobye » / « hello » / « world » / « bye ». C'est mot pour
+// mot le défaut que 223ef50 croyait avoir fermé, avec un `<span>` autour.
+TEST(web_paint_reading_mode_an_inline_wrapper_around_a_block_keeps_the_order) {
+  Lu l("<div><span>hello<p>world</p>bye</span></div>", 40);
+  CHECK_EQ(row_text(l.list(), 0), std::string("hello"));
   CHECK_EQ(row_text(l.list(), 1), std::string(""));
-  CHECK_EQ(row_text(l.list(), 2), std::string("x"));
+  CHECK_EQ(row_text(l.list(), 2), std::string("world"));
+  CHECK_EQ(row_text(l.list(), 3), std::string(""));
+  CHECK_EQ(row_text(l.list(), 4), std::string("bye"));
+  // ⚠️ ET LA SÉLECTION HÉRITAIT DU DOUBLON : `text_in_range` rendait
+  // « hellobyehelloworldbye ». Un utilisateur qui copiait la page copiait le
+  // fragment deux fois. C'est l'assertion qui vérifie le DÉGÂT et non le
+  // symptôme -- un cas qui ne regarderait que les rangées laisserait passer
+  // une liste d'affichage dont le CONTENU est doublé hors écran.
+  const std::string src = "<div><span>hello<p>world</p>bye</span></div>";
+  CHECK_EQ(l.list().text_in_range(0, src.size()), std::string("helloworldbye"));
+}
+
+// LA FORME HTML5 LA PLUS COURANTE QUI LE DÉCLENCHE : LE LIEN-CARTE. `<a>` a le
+// droit d'envelopper du contenu de flux -- c'est ce que fait tout blog et
+// toute boutique bâtis en cartes cliquables.
+TEST(web_paint_reading_mode_a_card_link_around_a_heading_keeps_the_order) {
+  Lu l("<a href=\"/x\">Titre du lien<h2>Un titre</h2>Suite du lien</a>", 40);
+  CHECK_EQ(row_text(l.list(), 0), std::string("Titre du lien"));
+  // LE TEXTE DU LIEN GARDE SON SOULIGNÉ, même si son propriétaire est
+  // désormais un nœud sous le `<a>` et non le `<a>` lui-même : le style se
+  // remonte, faute de pouvoir se descendre.
+  CHECK((attrs_at(l.list(), 0, 0) & sshos::attr::Underline) != 0);
+  bool titre = false, suite = false;
+  size_t rang_titre = 0, rang_suite = 0;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    if (row_text(l.list(), y) == "Un titre") { titre = true; rang_titre = y; }
+    if (row_text(l.list(), y) == "Suite du lien") { suite = true; rang_suite = y; }
+  }
+  CHECK(titre);
+  CHECK(suite);
+  CHECK(rang_titre < rang_suite);   // l'ordre du document, pas celui de la pile
+  // ET « Titre du lien » N'APPARAÎT QU'UNE FOIS.
+  size_t vues = 0;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    if (row_text(l.list(), y) == "Titre du lien") ++vues;
+  }
+  CHECK_EQ(vues, size_t(1));
+}
+
+// UNE LISTE « LÂCHE », INDENTÉE À LA MAIN -- la sortie de tout générateur
+// Markdown. Le premier enfant du `<li>` est le "\n  " qui précède son contenu :
+// la chaîne de délégation lui remettait le marqueur, et la rangée de marqueur
+// seul le peignait tout court. Rendu mesuré : « • » / rangée vide /
+// «   Alpha ». La même liste COLLÉE était correcte -- et c'est la seule forme
+// que les cas de la tâche 12 et le §4 de verif_navigateur.py exerçaient.
+TEST(web_paint_reading_mode_an_indented_list_keeps_its_bullet_on_the_text) {
+  Lu l("<ul>\n  <li>\n    <p>Alpha</p>\n  </li>\n  <li>\n    <p>Beta</p>\n  </li>\n</ul>", 40);
+  bool alpha = false, beta = false, puce_seule = false;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    const std::string t = row_text(l.list(), y);
+    if (t == "\xe2\x80\xa2 Alpha") alpha = true;
+    if (t == "\xe2\x80\xa2 Beta") beta = true;
+    if (t == "\xe2\x80\xa2") puce_seule = true;   // la puce orpheline du défaut
+  }
+  CHECK(alpha);
+  CHECK(beta);
+  CHECK(!puce_seule);
+  // LE TÉMOIN : la même liste COLLÉE rend exactement la même chose.
+  Lu collee("<ul><li><p>Alpha</p></li><li><p>Beta</p></li></ul>", 40);
+  CHECK_EQ(row_text(l.list(), 1), row_text(collee.list(), 1));
+}
+
+// UN `<ol>` LONG N'EST PLUS QUADRATIQUE. Le rang d'un `<li>` se recalculait en
+// parcourant tous les frères précédents, une fois par `<li>` et À CHAQUE
+// reconstruction : mesuré par la revue finale, 8 000 `<li>` coûtaient
+// 2 744,7 ms de reconstruction seule contre 46,7 ms pour le `<ul>` témoin --
+// et chaque redimensionnement d'une fenêtre affichant un index les repayait.
+//
+// ⚠️ IL ASSERTE DES PAS DE PARCOURS, PAS DES MILLISECONDES : la marge d'un
+// CHECK de délai ne tiendrait pas sous ASan, et le compteur mesure le dégât
+// lui-même. 2 000 `<li>` : 2 000 pas après, 2 000 000 avant.
+TEST(web_paint_reading_mode_a_long_ordered_list_is_not_quadratic) {
+  std::string src = "<ol>";
+  for (int i = 0; i < 2000; ++i) src += "<li>x</li>";
+  src += "</ol>";
+  Lu l(src, 40);
+  CHECK(l.rank_steps() < size_t(6000));
+  CHECK(size_t(2000) * 2000 / 2 > size_t(6000));   // le témoin du seuil
+  // ET LA NUMÉROTATION RESTE JUSTE, aux deux bouts.
+  bool un = false, deux_mille = false;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    if (row_text(l.list(), y) == "1. x") un = true;
+    if (row_text(l.list(), y) == "2000. x") deux_mille = true;
+  }
+  CHECK(un);
+  CHECK(deux_mille);
+}
+
+// LE CONTENU D'UNE CITATION RESTE VISIBLE SOUS 5 COLONNES.
+// `HtmlPage::paint()` s'arrête à `cols` ; la décoration, elle, se posait sans
+// plafond. La gouttière `  │ ` occupait donc TOUTE la rangée et le contenu,
+// placé après elle, n'était JAMAIS peint -- mesuré : à 3 et à 4 colonnes,
+// six rangées `  │` et ZÉRO caractère de contenu, pendant que le commentaire
+// de continuer_repli() affirmait « rien ne se perd ».
+TEST(web_paint_reading_mode_a_quote_keeps_a_column_for_its_content) {
+  for (uint16_t cols : {uint16_t(3), uint16_t(4), uint16_t(5), uint16_t(8)}) {
+    Lu l("<blockquote>abc def</blockquote>", cols);
+    std::string tout;
+    for (uint32_t y = 0; y < l.list().height(); ++y) tout += row_text(l.list(), y);
+    bool vu = false;
+    for (const char c : tout) {
+      if (c == 'a' || c == 'b' || c == 'c' || c == 'd' || c == 'e' || c == 'f') vu = true;
+    }
+    CHECK(vu);
+  }
+}
+
+// LE FILET NE PERCE PLUS LA GOUTTIÈRE D'UNE CITATION. Les deux filets (<hr> et
+// celui sous h1/h2) s'écrivaient `for (x = 0; x < cols; ++x)`, sans
+// `ctx.indent` ni `ctx.prefix` : dans un `<blockquote>`, la gouttière `│`
+// s'interrompait et le filet SORTAIT de la citation.
+TEST(web_paint_reading_mode_a_rule_stays_inside_its_quote) {
+  Lu l("<blockquote><h1>Titre cite</h1><p>corps</p><hr></blockquote>", 20);
+  size_t filets = 0;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    const std::string t = row_text(l.list(), y);
+    if (t.find("\xe2\x94\x80") == std::string::npos) continue;   // U+2500
+    ++filets;
+    // TOUT FILET COMMENCE PAR LA GOUTTIÈRE DE LA CITATION.
+    CHECK_EQ(t.substr(0, 6), std::string("  \xe2\x94\x82 "));
+  }
+  CHECK_EQ(filets, size_t(2));   // celui sous <h1>, et le <hr>
+}
+
+// LA TABLE DES BLOCS EST TRIÉE -- SINON `std::binary_search` MENT EN SILENCE
+// sur tous les noms situés après la rupture, et ceux-là redeviennent des
+// éléments « en ligne » sans qu'aucun autre cas ne le voie.
+TEST(web_paint_reading_mode_the_block_table_is_sorted) {
+  // On l'éprouve par la SURFACE : chaque nom de la table doit être reconnu.
+  static const char* kBlocs[] = {
+      "address", "article", "aside", "blockquote", "body", "caption", "center",
+      "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt",
+      "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+      "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "html",
+      "legend", "li", "main", "menu", "nav", "noframes", "ol", "optgroup",
+      "option", "p", "plaintext", "pre", "script", "section", "summary",
+      "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "xmp"};
+  for (const char* nom : kBlocs) {
+    // `<X>a</X><p>b</p>` : si X est reconnu comme bloc, « a » et « b » sont
+    // deux rangées séparées ; sinon « a » et « b » fusionnent en une course.
+    const std::string src = std::string("<") + nom + ">a</" + nom + "><p>b</p>";
+    Lu l(src, 40);
+    bool a_seul = false;
+    for (uint32_t y = 0; y < l.list().height(); ++y) {
+      if (row_text(l.list(), y) == "ab") a_seul = true;
+    }
+    CHECK(!a_seul);
+  }
 }
 
 // MINOR DU TOUR DE CORRECTION 1 : une liste TOTALEMENT VIDE (aucun <li>) ne

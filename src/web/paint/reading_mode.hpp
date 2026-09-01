@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "render/cell.hpp"
@@ -66,6 +67,13 @@ class ReadingModeBuilder {
   [[nodiscard]] Halt rebuild(const dom::Document& doc, uint16_t cols,
                              Interrupt& in, DisplayList& out);
 
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR. Sans lui, le
+  // cache de `rang_du_li()` n'a AUCUNE propriété observable et son cas ne
+  // pourrait asserter qu'un DÉLAI -- c'est-à-dire une horloge, sur un chemin
+  // où la marge sous ASan ne l'autorise pas. Il compte les pas de parcours de
+  // fratrie payés pour numéroter les `<li>`.
+  [[nodiscard]] size_t rank_steps_for_tests() const { return rang_pas_; }
+
  private:
   // UN GLYPHE DÉCODÉ, ÉTENDU (tâche 8) au style hérité, au nœud d'origine et
   // au SAUT DE RANGÉE FORCÉ (`<br>`, ou `\n` d'un `<pre>`). Un glyphe
@@ -112,21 +120,48 @@ class ReadingModeBuilder {
   };
   std::optional<Reprise> en_cours_;
 
-  [[nodiscard]] static std::vector<dom::NodeId> block_owners(const dom::Document& doc);
-  [[nodiscard]] static BlockContext context_of(const dom::Document& doc, dom::NodeId owner,
-                                               bool premier);
+  // LES DEUX TABLES DE COÛT, RECALCULÉES À CHAQUE rebuild() -- jamais un état
+  // à invalider : `rebuild()` est le seul point d'entrée public, et le
+  // document ne change pas pendant qu'il tourne.
+  std::vector<uint8_t> contient_bloc_;              // indexé par NodeId::index
+  dom::NodeId rang_ol_;                             // le <ol> que `rangs_` décrit
+  std::unordered_map<uint32_t, uint32_t> rangs_;    // index de <li> -> rang
+  size_t rang_pas_ = 0;                             // voir rank_steps_for_tests()
 
-  // ⚠️ TOUR DE CORRECTION 1. VRAI ssi `n` a au moins un enfant DIRECT
-  // d'ÉLÉMENT de bloc -- c'est ce qui distingue un conteneur MIXTE (du texte
-  // nu ou de l'inline directement à côté d'un bloc, ex. `<body>hello<p>
-  // world</p>bye</body>`) d'un conteneur PUR (tout son contenu direct est en
-  // ligne, ex. n'importe quel `<p>texte</p>` ordinaire). Un conteneur mixte
-  // se scinde en COURSES (block_owners()) et ne rassemble RIEN lui-même
-  // (build_block()) : sans cette distinction, `<body>` rassemblerait « hello »
-  // et « bye » lui-même, EN PLUS des propriétaires de course qui les
-  // couvrent déjà -- doublé, et dans le mauvais ordre (« hellobye » avant
-  // « world »).
-  [[nodiscard]] static bool a_un_enfant_de_bloc(const dom::Document& doc, dom::NodeId n);
+  [[nodiscard]] std::vector<dom::NodeId> block_owners(const dom::Document& doc);
+  [[nodiscard]] BlockContext context_of(const dom::Document& doc, dom::NodeId owner,
+                                        bool premier);
+
+  // VRAI ssi `n` porte SOUS LUI un élément de bloc atteignable sans traverser
+  // un autre bloc. C'est ce qui distingue un conteneur MIXTE (du texte nu ou
+  // de l'inline à côté d'un bloc, `<body>hello<p>world</p>bye</body>`) d'un
+  // conteneur PUR (`<p>texte</p>`). Un conteneur mixte se scinde en COURSES
+  // (block_owners()) et ne rassemble RIEN lui-même (build_block()).
+  //
+  // ⚠️ « SOUS LUI », PAS « ENFANT DIRECT » : voir reading_mode.cpp pour le
+  // Critical que la version « enfant direct » laissait ouvert (texte peint
+  // deux fois, dans le mauvais ordre, dès qu'un élément EN LIGNE contenait un
+  // bloc). Répondu par une table calculée UNE FOIS par rebuild().
+  [[nodiscard]] bool contient_un_bloc(dom::NodeId n) const;
+  void calculer_contient_bloc(const dom::Document& doc);
+
+  // LA CONTRIBUTION PROPRE D'UN NŒUD À SON CONTEXTE. Membre (et non fonction
+  // libre) depuis que le rang d'un `<li>` sous `<ol>` passe par un cache.
+  void appliquer_self(const dom::Document& doc, dom::NodeId n, BlockContext& ctx);
+
+  // LE RANG D'UN `<li>` PARMI LES `<li>` DE SON `<ol>`, MÉMOÏSÉ PAR LISTE.
+  // ⚠️ IL L'ÉTAIT RECALCULÉ EN PARCOURANT TOUS LES FRÈRES PRÉCÉDENTS, UNE FOIS
+  // PAR `<li>` ET À CHAQUE RECONSTRUCTION : O(n²) sur le nombre d'éléments.
+  // Mesuré par la revue finale, reconstruction seule (largeur changée, sans
+  // réanalyse), `<ul>` en témoin -- même arbre, seule la ligne du rang diffère :
+  //     n=1 000 : <ul> 3,6 ms / <ol> 80,1 ms
+  //     n=2 000 : <ul> 7,0 ms / <ol> 239,1 ms
+  //     n=4 000 : <ul> 14,2 ms / <ol> 700,7 ms
+  //     n=8 000 : <ul> 46,7 ms / <ol> 2 744,7 ms
+  // `<ul>` double, `<ol>` quadruple -- et CHAQUE redimensionnement d'une
+  // fenêtre affichant un index numéroté repayait les 2,7 s.
+  // Cas : web_paint_reading_mode_a_long_ordered_list_is_not_quadratic.
+  [[nodiscard]] uint32_t rang_du_li(const dom::Document& doc, dom::NodeId li, dom::NodeId ol);
 
   // `dernier` et `contenu_avant` portent la rangée de FIN de document
   // (justifiée empiriquement, voir Block::built_at_last) : le dernier
@@ -149,9 +184,27 @@ class ReadingModeBuilder {
   // COMPOSENT UNE RANGÉE : indentation, préfixe, marqueur (première rangée
   // seulement, en creux ailleurs -- le retrait suspendu), puis le contenu
   // [debut, fin) de `glyphes`. Statiques : ils ne lisent que leurs arguments.
-  [[nodiscard]] static RowLine make_row(const BlockContext& ctx, bool premiere,
+  // ⚠️ `cols` A ÉTÉ AJOUTÉ PAR LA VAGUE DE CORRECTION FINALE, ET IL FERME UNE
+  // PERTE DE CONTENU. La décoration (retrait, préfixe de citation, marqueur)
+  // était posée sans plafond ; `HtmlPage::paint()`, lui, s'arrête à `cols`.
+  // Sous 5 colonnes, la gouttière `  │ ` d'un `<blockquote>` occupait TOUTE la
+  // rangée et le contenu, placé après elle, n'était JAMAIS peint -- mesuré :
+  // `<blockquote>abc def</blockquote>` à 3 et à 4 colonnes rendait six rangées
+  // `  │` et ZÉRO caractère de contenu, pendant que le commentaire de
+  // `continuer_repli()` affirmait que « le CONTENU garde toujours au moins une
+  // colonne pour progresser (rien ne se perd) ». La décoration est désormais
+  // tronquée à `cols - 1` : c'est le contenu qui garde la dernière colonne,
+  // et l'invariant que la prose annonçait devient vrai.
+  [[nodiscard]] static RowLine make_row(const BlockContext& ctx, bool premiere, uint16_t cols,
                                         const std::vector<Glyph>& glyphes, size_t debut,
                                         size_t fin);
+  // UNE RANGÉE DE FILET PLEINE LARGEUR (<hr>, et le filet sous h1/h2), POSÉE
+  // DERRIÈRE LES DÉCORATIONS DU BLOC.
+  // ⚠️ ELLE LES IGNORAIT : les deux filets s'écrivaient `for (x = 0; x < cols;
+  // ++x)`, sans `ctx.indent` ni `ctx.prefix`. Dans un `<blockquote>`, la
+  // gouttière `│` s'interrompait et le filet SORTAIT de la citation.
+  [[nodiscard]] static RowLine make_rule_row(const BlockContext& ctx, bool premiere,
+                                             uint16_t cols);
   static void push_deco(RowLine& row, char32_t cp);
   static void push_deco_str(RowLine& row, const std::string& s);
   static void push_glyph(RowLine& row, const Glyph& g);

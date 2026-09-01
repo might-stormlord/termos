@@ -25,6 +25,30 @@ struct Segment {
   dom::NodeId node;               // hit-test et clic sur a[href]
 };
 
+// ⚠️ RÉSIDU DÉCLARÉ, MESURÉ, ET NON CORRIGÉ AU J2 : `col_source` MÉLANGE DEUX
+// SYSTÈMES DE COORDONNÉES DÈS QU'UN TEXTE PORTE UNE RÉFÉRENCE DE CARACTÈRE.
+// `ReadingModeBuilder::continuer_noeud_texte()` calcule le décalage comme
+// `doc.span(n)->begin + p`, où `p` indexe `doc.data(n)` -- c'est-à-dire le
+// texte APRÈS résolution des entités -- pendant que `begin` est un décalage
+// dans le FLUX. Les deux ne coïncident que si le nœud ne contient aucune
+// référence. Mesuré par la revue finale sur `<p>a&amp;b&amp;c&amp;d&amp;e</p>` :
+// la colonne 2 vise l'octet source 32 (`a` de `&amp;`) au lieu de 36 (`b`), et
+// la colonne 8 vise 38 au lieu de 53.
+//
+// CE QUE CE N'EST PAS : une perte de contenu ni un décalage qui franchisse la
+// borne d'un nœud. La dérive ne peut que RAPETISSER un décalage, jamais le
+// faire sortir du nœud (le texte résolu est toujours plus court que sa
+// source) -- `HtmlPage::row_of_fragment()` rend donc toujours la bonne rangée,
+// et `text_in_range()`/`source_at()` restent l'orpheline déclarée n° 13.
+//
+// POURQUOI CE N'EST PAS CORRIGÉ ICI : la correction exacte demande un
+// décalage source PAR POINT DE CODE, transporté du tokeniseur (qui le connaît,
+// `CharacterToken::offset`) jusqu'au nœud Text -- or `Mutation::append_data()`
+// fond mille jetons en UN nœud et ne garde qu'une ÉTENDUE. C'est un champ de
+// plus par nœud Text dans `web/dom`, sur le chemin le plus chaud du jalon.
+// La sélection du J4 en héritera : ce paragraphe DOIT être traité avant, et
+// retiré alors.
+
 // LA COLONNE SANS SOURCE (tâche 8). `col_source` garde son invariant -- UNE
 // entrée par colonne réellement peinte (§10.1) -- mais une puce, un préfixe
 // de citation, un filet ou un retrait ne SONT PAS dans le document. Les

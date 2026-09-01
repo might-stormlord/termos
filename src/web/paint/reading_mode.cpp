@@ -1,5 +1,6 @@
 #include "web/paint/reading_mode.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,58 +28,79 @@ bool is_heading(std::string_view n) {
   return n.size() == 2 && n[0] == 'h' && n[1] >= '1' && n[1] <= '6';
 }
 
-// LES ÉLÉMENTS EN LIGNE que le §10.3 nomme, plus ceux qui entrent dans l'arbre
-// sans peindre de boîte à eux (img/meta/link/base/wbr : rien au J2, faute de
-// contenu qu'ils portent eux-mêmes ici -- <img> peint au J6, mais tant qu'il
-// n'a pas de contenu textuel, le classer bloc lui donnerait une rangée VIDE et
-// un interligne parasite à chaque occurrence).
-// ⚠️ C'EST UNE LISTE POSITIVE, ET C'EST LA SEULE FORME QUI TIENT (voir
-// is_block_name ci-dessous).
-bool is_inline_name(std::string_view n) {
-  return n == "a" || n == "em" || n == "i" || n == "strong" || n == "b" || n == "code" ||
-         n == "kbd" || n == "samp" || n == "span" || n == "br" || n == "img" || n == "meta" ||
-         n == "link" || n == "base" || n == "wbr";
-}
-
 // CE QUI NE PEINT RIEN : <head> et TOUT ce qu'il contient, plus <style>,
 // <title> et <textarea> où qu'ils soient.
 // ⚠️ <script> N'EST PLUS ICI DEPUIS LA TÂCHE 9 : il est devenu un
-// propriétaire de bloc ORDINAIRE (is_block_name() == vrai, faute d'être ni en
-// ligne ni écarté) qui gagne sa propre rangée « ⟨script ignoré⟩ » dans
-// build_block(). Un <script> du <head> reste invisible malgré tout :
-// block_owners() part de doc.body() et head, lui, est toujours écarté.
+// propriétaire de bloc ORDINAIRE qui gagne sa propre rangée
+// « ⟨script ignoré⟩ » dans build_block(). Un <script> du <head> reste
+// invisible malgré tout : block_owners() part de doc.body() et head, lui, est
+// toujours écarté.
 bool is_skipped_name(std::string_view n) {
   return n == "head" || n == "style" || n == "title" || n == "textarea" ||
          n == "noscript";
 }
 
-// LES ÉLÉMENTS DE BLOC du §10.3 : TOUT ce qui n'est ni en ligne ni écarté.
-// `div` et l'élément INCONNU en sont : c'est la même règle que « conteneur
-// transparent » (§7.4 règle 5) -- transparent pour l'IMBRICATION, jamais pour
-// le découpage en blocs. Un <div> qui ne contient que des <p> produit un bloc
-// VIDE et ses enfants produisent les leurs.
-bool is_block_name(std::string_view n) { return !is_inline_name(n) && !is_skipped_name(n); }
+// LES ÉLÉMENTS DE BLOC -- LISTE POSITIVE, ET LE SENS DE LA LISTE EST LE
+// CORRECTIF LUI-MÊME.
+//
+// ⚠️ CE QUI ÉTAIT ÉCRIT ICI FAISAIT DISPARAÎTRE DES MOTS. La rédaction
+// précédente était une liste positive d'ÉLÉMENTS EN LIGNE -- quinze noms,
+// `a em i strong b code kbd samp span br img meta link base wbr` -- et
+// `is_block_name()` valait « ni en ligne ni écarté ». Donc `cite`, `small`,
+// `sup`, `sub`, `mark`, `abbr`, `q`, `u`, `s`, `del`, `ins`, `var`, `time`,
+// `dfn`, `label`, `button`, `bdi`, `bdo`, `ruby`, `tt`, `big`, `font` -- du
+// contenu de phrase parfaitement ordinaire -- devenaient des BLOCS : leur
+// texte était RETIRÉ de la phrase et réémis en paragraphe orphelin plus bas.
+// `<p>Voir <cite>Le Monde</cite> du 3 mai.</p>` rendait « Voir du 3 mai. »
+// puis, deux rangées plus bas, « Le Monde ». La phrase reste GRAMMATICALE :
+// rien, à l'écran, ne signale au lecteur qu'un mot a été retiré. Pour un mode
+// lecture dont la raison d'être est de restituer un document, c'est pire
+// qu'un plantage -- un plantage se voit.
+//
+// ⚠️ LA CORRECTION N'EST PAS « AJOUTER LES DOUZE NOMS QUI MANQUAIENT », C'EST
+// LE SENS DU PRÉDICAT. Le HTML a une liste FERMÉE d'éléments de bloc et une
+// liste OUVERTE de tout le reste ; un prédicat qui énumère la liste ouverte se
+// trompe à chaque élément qu'on n'a pas pensé à écrire, et se trompe DU CÔTÉ
+// QUI PERD DU CONTENU. Énumérer la liste FERMÉE fait tomber l'inconnu du côté
+// EN LIGNE : le texte d'un `<mon-composant>` reste dans sa phrase, à sa place,
+// dans l'ordre du document. C'est aussi ce que le §7.4 règle 5 de la spec
+// appelle « conteneur transparent », et ce que la fixture
+// vectors/lecture/emphase.html écrit en toutes lettres (« Un element inconnu
+// est un conteneur transparent. »).
+//
+// ⚠️ ET CETTE LISTE EST AUSSI CELLE QUI ROMPT UNE COURSE. Une fonction
+// `rompt_une_course()` vivait ici, sous-ensemble strict de `is_block_name()`,
+// pour qu'un tag INCONNU gagne sa propre rangée SANS scinder le paragraphe
+// qui l'entoure -- un rustinage du défaut ci-dessus, dont la seule conséquence
+// observable était de peindre le contenu HORS DE SON ORDRE. Elle a disparu :
+// bloc et rupteur de course sont désormais LE MÊME prédicat, et l'inconnu
+// n'est ni l'un ni l'autre.
+bool is_block_name(std::string_view n) {
+  // TRIÉE : la recherche est dichotomique, et le tri est vérifié par
+  // web_paint_reading_mode_the_block_table_is_sorted -- un tableau désordonné
+  // rendrait `binary_search` FAUX EN SILENCE après la rupture.
+  static constexpr std::string_view kBlocs[] = {
+      "address", "article",   "aside",    "blockquote", "body",     "caption",
+      "center",  "col",       "colgroup", "dd",         "details",  "dialog",
+      "dir",     "div",       "dl",       "dt",         "fieldset", "figcaption",
+      "figure",  "footer",    "form",     "frame",      "frameset", "h1",
+      "h2",      "h3",        "h4",       "h5",         "h6",       "header",
+      "hgroup",  "hr",        "html",     "legend",     "li",       "main",
+      "menu",    "nav",       "noframes", "ol",         "optgroup", "option",
+      "p",       "plaintext", "pre",      "script",     "section",  "summary",
+      "table",   "tbody",     "td",       "tfoot",      "th",       "thead",
+      "tr",      "ul",        "xmp"};
+  return std::binary_search(std::begin(kBlocs), std::end(kBlocs), n);
+}
 
 bool is_list(std::string_view n) { return n == "ul" || n == "ol"; }
 
-// TOUR DE CORRECTION 1. VRAI ssi `n` est un tag de bloc NOMMÉ du §10.3 --
-// celui-là ROMPT une course de contenu en ligne quand il apparaît au milieu
-// (`hello<p>world</p>bye` : `<p>` sépare "hello" de "bye" en deux blocs
-// distincts). Un élément is_block_name() == vrai mais ABSENT d'ici (un tag
-// INCONNU) reste un bloc -- il gagne sa propre rangée, §10.3 -- mais NE ROMPT
-// PAS la course de ses voisins : "transparent" au sens du §7.4 règle 5,
-// appliqué ici à la CONTINUITÉ DU TEXTE et pas seulement à l'imbrication.
-// Sans cette distinction, `<p>Un element <inconnu>x</inconnu> est un
-// conteneur transparent.</p>` scindait le SEUL paragraphe en deux blocs
-// séparés -- « Un element » et « est un conteneur transparent. » -- au lieu
-// d'un texte continu autour d'une rangée « inconnu » qui s'intercale sans
-// le rompre (golden web_lecture_emphase, reconstruit indépendamment à la
-// main par le relecteur du tour de correction 1 et déjà correct AVANT ce
-// correctif -- ce correctif restaure ce que la scission générale avait cassé).
-bool rompt_une_course(std::string_view n) {
-  return is_heading(n) || n == "p" || n == "div" || is_list(n) || n == "li" ||
-         n == "blockquote" || n == "pre" || n == "hr";
-}
+// ⚠️ IL N'Y A PLUS DE `is_inline_name()`, ET C'EST LE COMPILATEUR QUI L'A
+// TRANCHÉ : « en ligne » vaut désormais « ni bloc, ni écarté », lu aux deux
+// seuls endroits qui en ont besoin (continuer_rassemblement() et
+// block_owners()). L'écrire quand même donnait une fonction SANS APPELANT --
+// le défaut signature de ce dépôt, vu vingt-quatre fois -- et `-Werror=
+// unused-function` l'a refusée sur-le-champ.
 
 // LES QUATRE ATTRIBUTS EN LIGNE du §10.3, et rien d'autre.
 uint16_t inline_attr(std::string_view n) {
@@ -133,18 +155,43 @@ void ReadingModeBuilder::push_deco_str(RowLine& row, const std::string& s) {
 // les suivantes reçoivent sa largeur EN ESPACES -- sans lui, la continuation
 // revient sous l'indentation nue et la puce ne veut plus rien dire.
 // L'indentation et le préfixe de citation, eux, sont posés sur CHAQUE rangée.
-RowLine ReadingModeBuilder::make_row(const BlockContext& ctx, bool premiere,
+RowLine ReadingModeBuilder::make_row(const BlockContext& ctx, bool premiere, uint16_t cols,
                                      const std::vector<Glyph>& glyphes, size_t debut,
                                      size_t fin) {
   RowLine row;
-  for (uint16_t i = 0; i < ctx.indent; ++i) push_deco(row, U' ');
-  push_deco_str(row, ctx.prefix);
+  // LE BUDGET DE DÉCORATION : `cols - 1` colonnes AU PLUS, pour que le contenu
+  // en garde toujours une. Voir la déclaration (reading_mode.hpp) pour le
+  // contenu INVISIBLE que son absence produisait sous 5 colonnes.
+  const size_t budget = cols > 1 ? static_cast<size_t>(cols) - 1 : 0;
+  size_t posees = 0;
+  const auto deco = [&](char32_t cp) {
+    const int w = char_width(cp);
+    const size_t l = w < 0 ? 0 : static_cast<size_t>(w);
+    if (posees + l > budget) return false;
+    push_deco(row, cp);
+    posees += l;
+    return true;
+  };
+  const auto deco_str = [&](const std::string& t) {
+    size_t p = 0;
+    while (p < t.size()) {
+      char32_t cp = 0;
+      p += utf8_decode(t, p, cp);
+      if (!deco(cp)) return;
+    }
+  };
+  for (uint16_t i = 0; i < ctx.indent; ++i) {
+    if (!deco(U' ')) break;
+  }
+  deco_str(ctx.prefix);
   if (!ctx.marker.empty()) {
     if (premiere) {
-      push_deco_str(row, ctx.marker);
+      deco_str(ctx.marker);
     } else {
       const int large = sshos::text_cells(ctx.marker);
-      for (int i = 0; i < large; ++i) push_deco(row, U' ');
+      for (int i = 0; i < large; ++i) {
+        if (!deco(U' ')) break;
+      }
     }
   }
   for (size_t i = debut; i < fin; ++i) {
@@ -154,32 +201,112 @@ RowLine ReadingModeBuilder::make_row(const BlockContext& ctx, bool premiere,
   return row;
 }
 
-// VRAI ssi `n` a au moins un enfant DIRECT d'ÉLÉMENT qui ROMPT une course
-// (voir `rompt_une_course` -- un tag de bloc NOMMÉ, PAS un inconnu) -- voir
-// le commentaire de la déclaration (reading_mode.hpp). Ne regarde QUE les
-// enfants directs : un bloc niché plus profond, sous un habillage en ligne,
-// ne rend pas `n` mixte -- c'est `walk_inline()`/gather() qui s'arrête déjà
-// à cette frontière-là, à n'importe quelle profondeur.
-// ⚠️ TOUR DE CORRECTION 1 : `rompt_une_course()`, PAS `is_block_name()`. Un
-// enfant direct qui est un tag INCONNU (bloc au sens LARGE, is_block_name
-// == vrai, mais absent de `rompt_une_course`) ne rend PAS `n` mixte à lui
-// seul -- voir le commentaire de `rompt_une_course` pour le golden que ça
-// corrige.
-bool ReadingModeBuilder::a_un_enfant_de_bloc(const dom::Document& doc, dom::NodeId n) {
-  for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
-    if (doc.kind(*c) != dom::NodeKind::Element) continue;
-    const std::optional<std::string_view> nom = doc.local_name(*c);
-    if (nom && is_skipped_name(*nom)) continue;
-    if (nom && rompt_une_course(*nom)) return true;
+RowLine ReadingModeBuilder::make_rule_row(const BlockContext& ctx, bool premiere, uint16_t cols) {
+  RowLine row = make_row(ctx, premiere, cols, std::vector<Glyph>{}, 0, 0);
+  const uint16_t sc = (cols == 0) ? 1 : cols;
+  const auto marqueur_l = static_cast<uint16_t>(sshos::text_cells(ctx.marker));
+  const auto prefixe_l = static_cast<uint16_t>(sshos::text_cells(ctx.prefix));
+  const auto deco_l = static_cast<uint16_t>(ctx.indent + prefixe_l + marqueur_l);
+  // MÊME `large` QUE continuer_repli() : le filet occupe la largeur de
+  // CONTENU, pas la rangée entière -- il ne perce donc plus la gouttière
+  // d'une citation.
+  const uint16_t large = (sc > deco_l) ? static_cast<uint16_t>(sc - deco_l) : uint16_t(1);
+  for (uint16_t x = 0; x < large; ++x) push_deco(row, U'\u2500');
+  return row;
+}
+
+// VRAI ssi `n` porte, SOUS LUI, au moins un élément de bloc atteignable SANS
+// TRAVERSER un autre bloc -- c'est-à-dire exactement la frontière à laquelle
+// `continuer_rassemblement()` s'arrête.
+//
+// ⚠️ « SOUS LUI », PAS « ENFANT DIRECT », ET C'ÉTAIT LE SECOND CRITICAL. La
+// rédaction précédente ne regardait QUE les enfants directs, avec un
+// commentaire qui l'assumait (« un bloc niché plus profond, sous un habillage
+// en ligne, ne rend pas `n` mixte »). Or `block_owners()`, lui, DESCEND dans
+// tout élément non écarté à n'importe quelle profondeur et y scinde des
+// courses. Les deux règles se contredisaient dès qu'un élément EN LIGNE
+// contenait un bloc ET du texte nu :
+//   `<div><span>hello<p>world</p>bye</span></div>`
+// le `<div>` était jugé PUR (son seul enfant direct est un `<span>`), donc il
+// semait ses enfants et rassemblait « hello »+« bye » -- pendant que
+// `block_owners()` avait DÉJÀ enregistré ces deux courses séparément. Rendu :
+// « hellobye » / « hello » / « world » / « bye » -- le texte peint DEUX FOIS
+// et dans le mauvais ordre, `text_in_range()` compris. C'est MOT POUR MOT le
+// défaut que le commit 223ef50 croyait avoir fermé, reproduit un cran plus
+// bas ; et la forme la plus courante qui le déclenche est le lien-carte
+// HTML5, `<a href>` autour d'un titre et d'un résumé.
+//
+// ⚠️ MÉMOÏSÉ EN UNE PASSE, ET C'EST UNE BORNE DE COÛT, PAS UNE COQUETTERIE.
+// Évaluée à la demande, cette question coûte O(sous-arbre) et serait posée une
+// fois par nœud : O(n x profondeur) au mieux, quadratique sur une chaîne
+// d'habillages en ligne. `calculer_contient_bloc()` la répond pour TOUS les
+// nœuds en deux passes linéaires, au début de chaque rebuild() -- le même
+// ordre de grandeur que `block_owners()`, qui parcourt déjà tout le document.
+// Corriger un défaut en déplaçant un quadratique ailleurs est exactement ce
+// que ce jalon a déjà fait une fois (voir TreeBuilder::kMaxProfondeur).
+bool ReadingModeBuilder::contient_un_bloc(dom::NodeId n) const {
+  return n.index < contient_bloc_.size() && contient_bloc_[n.index] != 0;
+}
+
+// LA PASSE, ITÉRATIVE ET EN DEUX TEMPS. Le premier temps range les nœuds dans
+// un ordre où tout parent précède ses enfants ; le second les agrège À
+// L'ENVERS, donc chaque enfant est résolu avant son parent. Jamais de
+// récursion : un document de 2^20 nœuds imbriqués déborderait la pile d'appel.
+void ReadingModeBuilder::calculer_contient_bloc(const dom::Document& doc) {
+  std::vector<dom::NodeId> ordre;
+  size_t max_index = 0;
+  std::vector<dom::NodeId> pile{doc.root()};
+  while (!pile.empty()) {
+    const dom::NodeId n = pile.back();
+    pile.pop_back();
+    ordre.push_back(n);
+    if (n.index > max_index) max_index = n.index;
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+      pile.push_back(*c);
+    }
   }
-  return false;
+  contient_bloc_.assign(max_index + 1, 0);
+  for (size_t i = ordre.size(); i > 0; --i) {
+    const dom::NodeId n = ordre[i - 1];
+    bool a = false;
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c && !a; c = doc.next_sibling(*c)) {
+      if (doc.kind(*c) != dom::NodeKind::Element) continue;
+      const std::optional<std::string_view> nom = doc.local_name(*c);
+      if (!nom || is_skipped_name(*nom)) continue;
+      a = is_block_name(*nom) || contient_un_bloc(*c);
+    }
+    contient_bloc_[n.index] = a ? uint8_t(1) : uint8_t(0);
+  }
 }
 
 namespace {
-// VRAI ssi `n` est le PREMIER enfant FILTRÉ de son parent -- MÊME FILTRE que
-// block_owners() (Comment/DocumentType écartés, éléments `is_skipped_name`
-// écartés) : sans le même filtre, un commentaire égaré avant le premier
-// texte ferait manquer la délégation de contexte de context_of().
+// VRAI ssi le nœud Texte `n` ne porte QUE du blanc -- donc rien à peindre.
+bool est_blanc_pur(const dom::Document& doc, dom::NodeId n) {
+  const std::optional<std::string_view> d = doc.data(n);
+  if (!d) return false;
+  for (const char c : *d) {
+    if (!is_space(static_cast<unsigned char>(c))) return false;
+  }
+  return true;
+}
+
+// VRAI ssi `n` est le PREMIER enfant FILTRÉ de son parent -- Comment,
+// DocumentType, éléments `is_skipped_name` ET NŒUDS DE BLANC PUR écartés :
+// sans ce filtre, un commentaire égaré (ou une indentation) avant le premier
+// texte fait manquer la délégation de contexte de context_of().
+//
+// ⚠️ LE BLANC PUR A ÉTÉ AJOUTÉ PAR LA VAGUE DE CORRECTION FINALE, ET IL
+// COUVRE LA FORME DE LISTE LA PLUS COURANTE QUI SOIT. Dans du HTML INDENTÉ --
+// la sortie de tout générateur Markdown, et tout fichier écrit à la main --
+// le premier enfant d'un `<li>` est le `"\n  "` qui précède son contenu. La
+// chaîne de délégation lui remettait donc le marqueur, et la rangée de
+// marqueur seul le peignait tout court :
+//     <ul>\n  <li>\n    <p>Alpha</p>\n  </li>\n</ul>
+// rendait « • » / ligne vide / «   Alpha » au lieu de « • Alpha ». La même
+// liste COLLÉE était correcte -- et c'est exactement la forme collée
+// qu'utilisaient les trois cas ajoutés à la tâche 12 et le §4 de
+// verif_navigateur.py. La forme indentée n'était couverte nulle part.
+// Cas : web_paint_reading_mode_an_indented_list_keeps_its_bullet_on_the_text.
 bool est_premier_enfant_filtre(const dom::Document& doc, dom::NodeId n) {
   const std::optional<dom::NodeId> parent = doc.parent(n);
   if (!parent) return true;
@@ -190,6 +317,11 @@ bool est_premier_enfant_filtre(const dom::Document& doc, dom::NodeId n) {
       const std::optional<std::string_view> nom = doc.local_name(*c);
       if (nom && is_skipped_name(*nom)) continue;
     }
+    // ⚠️ SANS EXCEPTION POUR `n` LUI-MÊME : un nœud de blanc pur n'est PAS le
+    // premier enfant filtré, même quand c'est lui qu'on interroge. C'est
+    // exactement la question posée -- « ce propriétaire doit-il recevoir le
+    // marqueur du <li> ? » -- et la réponse est non.
+    if (*k == dom::NodeKind::Text && est_blanc_pur(doc, *c)) continue;
     return *c == n;   // le premier enfant filtré rencontré : c'est lui, ou ce n'est pas n
   }
   return false;   // n n'a ete trouve parmi aucun enfant filtre (ne devrait pas arriver)
@@ -231,21 +363,23 @@ struct AEmpiler {
 // et seul le walk_inline() de gather() s'arrête à la frontière de bloc -- ici,
 // on cherche TOUS les blocs, à quelque profondeur que ce soit.
 //
-// ⚠️ TOUR DE CORRECTION 1 -- LES CONTENEURS MIXTES SE SCINDENT EN COURSES.
-// Un `<p>texte</p>` ordinaire (tout son contenu direct est en ligne) reste UN
-// SEUL propriétaire, exactement comme avant : aucun texte n'y est empilé
-// séparément. Mais `<body>hello<p>world</p>bye</body>` (`<body>` a un enfant
-// direct de bloc, `<p>`, ET du texte nu à côté) est MIXTE : sans ce
-// traitement, `<body>` -- toujours propriétaire, en tête -- rassemblait TOUT
-// son contenu en ligne directement, « hello » ET « bye » ENSEMBLE,
-// concaténés SANS séparateur ET affichés AVANT `<p>world</p>` puisque
-// `<body>` est l'indice 0 -- peint « hellobye » / « world » au lieu de
-// « hello » / « world » / « bye ». Un conteneur mixte n'enregistre PLUS que
-// ses enfants de bloc directement ; chaque COURSE de contenu en ligne entre
-// deux blocs (ou en tête, ou en queue) enregistre SON PROPRE propriétaire,
-// à SA position -- c'est le seul membre non enregistré qui reste empilé
-// (pour qu'un bloc niché sous un habillage en ligne du MÊME membre soit
-// quand même trouvé), voir build_block() pour le rassemblement.
+// ⚠️ LES CONTENEURS MIXTES SE SCINDENT EN COURSES.
+// Un `<p>texte</p>` ordinaire (rien de bloc sous lui) reste UN SEUL
+// propriétaire : aucun texte n'y est empilé séparément. Mais
+// `<body>hello<p>world</p>bye</body>` est MIXTE -- sans ce traitement,
+// `<body>`, toujours propriétaire et toujours en tête, rassemblait TOUT son
+// contenu en ligne, « hello » ET « bye » CONCATÉNÉS SANS SÉPARATEUR et
+// affichés AVANT `<p>world</p>` : « hellobye » / « world ».
+//
+// ⚠️ TROIS SORTES D'ENFANT, ET LA TROISIÈME EST LE CORRECTIF DU SECOND
+// CRITICAL. (1) un BLOC s'enregistre et ROMPT la course ; (2) un HABILLAGE EN
+// LIGNE QUI CONTIENT UN BLOC (`<span>hello<p>x</p>bye</span>`,
+// `<a href>titre<h2>…</h2>suite</a>`) est TRANSPARENT : il ne s'enregistre
+// PAS -- ce sont ses propres courses intérieures qui le feront -- et il rompt
+// la course de ses frères, exactement comme le bloc qu'il porte ; (3) tout le
+// reste est membre de course, et n'enregistre que s'il en est le PREMIER.
+// Sans (3) distinct de (2), l'habillage était enregistré COMME course ET
+// scindé en courses intérieures : son texte était rassemblé deux fois.
 std::vector<dom::NodeId> ReadingModeBuilder::block_owners(const dom::Document& doc) {
   std::vector<dom::NodeId> out;
   const dom::NodeId body = doc.body();
@@ -257,56 +391,33 @@ std::vector<dom::NodeId> ReadingModeBuilder::block_owners(const dom::Document& d
     const dom::NodeId n = cour.id;
     if (n != body && cour.enregistrer) out.push_back(n);
 
-    std::vector<dom::NodeId> filtres;
+    // RIEN DE BLOC LÀ-DESSOUS : ce nœud est un conteneur PUR, son contenu est
+    // entièrement rassemblé par LUI (cas (a) de build_block()) ou par la
+    // course dont il est membre. Descendre n'y trouverait aucun propriétaire
+    // de plus -- et s'en abstenir borne le parcours.
+    if (!contient_un_bloc(n)) continue;
+
+    bool dans_course = false;
+    std::vector<AEmpiler> a_empiler;
     for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
       const std::optional<dom::NodeKind> k = doc.kind(*c);
       if (!k || *k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) continue;
       if (*k == dom::NodeKind::Element) {
         const std::optional<std::string_view> nom = doc.local_name(*c);
         if (nom && is_skipped_name(*nom)) continue;
-      }
-      filtres.push_back(*c);
-    }
-
-    const bool mixte = a_un_enfant_de_bloc(doc, n);
-    std::vector<AEmpiler> a_empiler;
-    if (!mixte) {
-      // CAS ORDINAIRE, INCHANGÉ : seuls les ÉLÉMENTS descendent (jamais un
-      // Texte) -- `<p>texte</p>`, `<li>texte</li>`, `<h1>texte</h1>`
-      // restent CHACUN un seul propriétaire, celui de la tâche 7.
-      // ⚠️ UN ENFANT INCONNU (bloc au sens LARGE) S'ENREGISTRE QUAND MÊME,
-      // même ici : il n'a pas rendu `n` mixte (il ne ROMPT rien), mais il
-      // reste un bloc à lui seul et a besoin de sa PROPRE rangée (§10.3).
-      for (const dom::NodeId c : filtres) {
-        if (doc.kind(c) != dom::NodeKind::Element) continue;
-        const std::optional<std::string_view> nom = doc.local_name(c);
-        const bool bloc_large = nom && is_block_name(*nom);
-        a_empiler.push_back({c, bloc_large});
-      }
-    } else {
-      // CONTENEUR MIXTE (au sens ÉTROIT, `rompt_une_course`) : scission en
-      // courses. Un enfant INCONNU s'enregistre TOUJOURS lui-même (bloc au
-      // sens large) mais NE ROMPT PAS la course -- `dans_course` reste
-      // inchangé à son passage, pour que le texte qui le suit reste rattaché
-      // à la MÊME course que celui qui le précède (voir `rompt_une_course`).
-      bool dans_course = false;
-      for (const dom::NodeId c : filtres) {
-        bool rompt = false, bloc_large = false;
-        if (doc.kind(c) == dom::NodeKind::Element) {
-          const std::optional<std::string_view> nom = doc.local_name(c);
-          bloc_large = nom && is_block_name(*nom);
-          rompt = nom && rompt_une_course(*nom);
-        }
-        if (rompt) {
-          a_empiler.push_back({c, true});
+        if (nom && is_block_name(*nom)) {                  // (1) bloc
+          a_empiler.push_back({*c, true});
           dans_course = false;
-        } else if (bloc_large) {
-          a_empiler.push_back({c, true});   // s'enregistre, mais dans_course INCHANGÉ
-        } else {
-          a_empiler.push_back({c, !dans_course});
-          dans_course = true;
+          continue;
+        }
+        if (contient_un_bloc(*c)) {                        // (2) habillage transparent
+          a_empiler.push_back({*c, false});
+          dans_course = false;
+          continue;
         }
       }
+      a_empiler.push_back({*c, !dans_course});             // (3) membre de course
+      dans_course = true;
     }
     for (size_t i = a_empiler.size(); i > 0; --i) pile.push_back(a_empiler[i - 1]);
   }
@@ -314,7 +425,6 @@ std::vector<dom::NodeId> ReadingModeBuilder::block_owners(const dom::Document& d
   return out;
 }
 
-namespace {
 // LA CONTRIBUTION PROPRE D'UN NŒUD À SON CONTEXTE -- tout ce que la remontée
 // d'ancêtres ne peut PAS donner parce que ça ne vaut que pour le nœud
 // lui-même : le gras et le filet d'un titre, le verbatim de `<pre>`, le filet
@@ -325,7 +435,26 @@ namespace {
 // PROPRIÉTAIRE, jamais l'inverse : `ctx.prefix` s'allonge PAR LA QUEUE, et le
 // préfixe de citation le plus INTÉRIEUR doit finir en queue -- la remontée
 // d'ancêtres, elle, préfixe PAR LA TÊTE (voir context_of()).
-void appliquer_self(const dom::Document& doc, dom::NodeId n, BlockContext& ctx) {
+uint32_t ReadingModeBuilder::rang_du_li(const dom::Document& doc, dom::NodeId li,
+                                       dom::NodeId ol) {
+  if (!(rang_ol_ == ol)) {
+    rangs_.clear();
+    uint32_t k = 0;
+    for (std::optional<dom::NodeId> c = doc.first_child(ol); c; c = doc.next_sibling(*c)) {
+      ++rang_pas_;
+      if (doc.kind(*c) == dom::NodeKind::Element && doc.local_name(*c) &&
+          *doc.local_name(*c) == "li") {
+        rangs_[c->index] = ++k;
+      }
+    }
+    rang_ol_ = ol;
+  }
+  const auto it = rangs_.find(li.index);
+  return it == rangs_.end() ? 1u : it->second;
+}
+
+void ReadingModeBuilder::appliquer_self(const dom::Document& doc, dom::NodeId n,
+                                        BlockContext& ctx) {
   const std::string_view nom = doc.local_name(n).value_or(std::string_view{});
 
   if (is_heading(nom)) {
@@ -356,16 +485,7 @@ void appliquer_self(const dom::Document& doc, dom::NodeId n, BlockContext& ctx) 
     const bool ordonnee =
         parent && doc.local_name(*parent) && *doc.local_name(*parent) == "ol";
     if (ordonnee) {
-      uint32_t rang = 0;
-      for (std::optional<dom::NodeId> c = doc.first_child(*parent); c;
-           c = doc.next_sibling(*c)) {
-        if (doc.kind(*c) == dom::NodeKind::Element && doc.local_name(*c) &&
-            *doc.local_name(*c) == "li") {
-          ++rang;
-        }
-        if (*c == n) break;
-      }
-      ctx.marker = std::to_string(rang) + ". ";
+      ctx.marker = std::to_string(rang_du_li(doc, n, *parent)) + ". ";
     } else {
       ctx.marker = "\xe2\x80\xa2 ";  // U+2022 BULLET, espace
     }
@@ -376,7 +496,6 @@ void appliquer_self(const dom::Document& doc, dom::NodeId n, BlockContext& ctx) 
     ctx.prefix += "\xe2\x94\x82 ";
   }
 }
-}  // namespace
 
 // LE CONTEXTE HÉRITÉ D'UN BLOC.
 //
@@ -438,14 +557,21 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
   // donc il garde son self-check), ou enfant qui n'est pas le PREMIER filtré
   // (une course SUIVANTE ne porte pas une seconde fois le marqueur : il n'y
   // en a qu'un par `<li>`).
+  // ⚠️ ELLE TRAVERSE LES HABILLAGES EN LIGNE, DEPUIS LA VAGUE DE CORRECTION
+  // FINALE. Un `<li><span><p>x</p></span></li>` place le propriétaire réel
+  // sous un `<span>` : la chaîne s'arrêtait là et la puce disparaissait. Un
+  // habillage en ligne n'a AUCUNE contribution propre (`appliquer_self` ne le
+  // reconnaît pas), le traverser est donc gratuit ET nécessaire.
   std::vector<dom::NodeId> chaine{owner};
   for (;;) {
     const std::optional<dom::NodeId> parent = doc.parent(chaine.back());
     if (!parent) break;
     const std::optional<std::string_view> np = doc.local_name(*parent);
-    if (!np || !(*np == "li" || is_heading(*np))) break;
-    if (!a_un_enfant_de_bloc(doc, *parent)) break;
+    if (!np || is_skipped_name(*np)) break;
     if (!est_premier_enfant_filtre(doc, chaine.back())) break;
+    if (!is_block_name(*np)) { chaine.push_back(*parent); continue; }
+    if (!(*np == "li" || is_heading(*np))) break;
+    if (!contient_un_bloc(*parent)) break;
     chaine.push_back(*parent);
   }
   const dom::NodeId sommet = chaine.back();
@@ -455,13 +581,34 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
   // qui le porte, et le porter aux deux endroits doublerait la puce.
   const std::string_view nom_owner = doc.local_name(owner).value_or(std::string_view{});
   const bool owner_delegue =
-      (nom_owner == "li" || is_heading(nom_owner)) && a_un_enfant_de_bloc(doc, owner);
+      (nom_owner == "li" || is_heading(nom_owner)) && contient_un_bloc(owner);
 
   BlockContext ctx;
   for (size_t i = chaine.size(); i > 0; --i) {
     const dom::NodeId n = chaine[i - 1];
     if (n == owner && owner_delegue) continue;
     appliquer_self(doc, n, ctx);
+  }
+
+  // LES ATTRIBUTS EN LIGNE HÉRITÉS -- REMONTÉE DEPUIS `owner`, ARRÊTÉE À LA
+  // PREMIÈRE FRONTIÈRE DE BLOC.
+  //
+  // ⚠️ ELLE EXISTE PARCE QUE LE CORRECTIF DU SECOND CRITICAL DÉPLACE LES
+  // PROPRIÉTAIRES DE COURSE SOUS LEUR HABILLAGE. Dans
+  // `<em>hello<p>x</p>bye</em>`, « hello » est désormais un propriétaire à
+  // lui seul, sous le `<em>` -- et `continuer_rassemblement()`, qui accumule
+  // le style EN DESCENDANT, part de « hello » et n'a donc jamais vu le `<em>`.
+  // Sans cette remontée, la correction de l'ORDRE aurait coûté le STYLE :
+  // un texte qui perd son italique est un défaut plus discret que le même
+  // texte peint deux fois, pas un défaut moindre. La remontée s'arrête au
+  // premier bloc, ce qui est EXACTEMENT ce que la descente aurait accumulé.
+  for (std::optional<dom::NodeId> a = doc.parent(owner); a; a = doc.parent(*a)) {
+    const std::optional<std::string_view> an = doc.local_name(*a);
+    if (!an || is_skipped_name(*an) || is_block_name(*an)) break;
+    ctx.attrs = static_cast<uint16_t>(ctx.attrs | inline_attr(*an));
+    if (*an == "a" && doc.attr(*a, "href")) {
+      ctx.attrs = static_cast<uint16_t>(ctx.attrs | sshos::attr::Underline);
+    }
   }
 
   // LE RETRAIT ET LE PRÉFIXE, PAR REMONTÉE À PARTIR DU SOMMET DE LA CHAÎNE --
@@ -685,7 +832,7 @@ bool ReadingModeBuilder::continuer_repli(const BlockContext& ctx, uint16_t cols,
     if (g[i].hard_break) {
       // Rangée VIDE : un saut en tête d'itération -- soit en tout début de
       // bloc, soit deux sauts consécutifs (une ligne blanche voulue).
-      out.rows.push_back(make_row(ctx, out.rows.empty(), g, i, i));
+      out.rows.push_back(make_row(ctx, out.rows.empty(), cols, g, i, i));
       ++i;
       in.poll();
       if (in.stopped()) return false;
@@ -716,7 +863,7 @@ bool ReadingModeBuilder::continuer_repli(const BlockContext& ctx, uint16_t cols,
     // n'avancerait pas d'un seul glyphe et tournerait pour toujours.
     if (fin == i) ++fin;
 
-    out.rows.push_back(make_row(ctx, out.rows.empty(), g, i, fin));
+    out.rows.push_back(make_row(ctx, out.rows.empty(), cols, g, i, fin));
     i = fin;
     if (i < g.size() && g[i].hard_break) {
       // Le saut qui termine CETTE rangée est absorbé silencieusement : ce
@@ -744,9 +891,7 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
   // `cols`, jamais par la taille du document.
   if (ctx.fill_rule) {
     b.rows.clear();
-    RowLine filet;
-    for (uint16_t x = 0; x < cols; ++x) push_deco(filet, U'─');
-    b.rows.push_back(std::move(filet));
+    b.rows.push_back(make_rule_row(ctx, /*premiere=*/true, cols));
     if (ctx.leading_blank) b.rows.insert(b.rows.begin(), RowLine{});
     if (dernier && (contenu_avant || !b.rows.empty())) b.rows.push_back(RowLine{});
     return Halt::Done;
@@ -829,7 +974,7 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
           genre_owner == dom::NodeKind::Element && nom_owner && is_block_name(*nom_owner);
       std::vector<dom::NodeId> membres;
       if (owner_est_bloc) {
-        if (!a_un_enfant_de_bloc(doc, b.owner)) {   // (a) pur : ses enfants
+        if (!contient_un_bloc(b.owner)) {   // (a) pur : ses enfants
           for (std::optional<dom::NodeId> c = doc.first_child(b.owner); c;
                c = doc.next_sibling(*c)) {
             membres.push_back(*c);
@@ -837,12 +982,12 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
         }
         // (b) mixte : `membres` reste vide, délibérément.
       } else {
-        // (c) course : lui-même, puis ses frères jusqu'au prochain bloc qui
-        // ROMPT (`rompt_une_course`, PAS `is_block_name` -- même distinction
-        // que block_owners()). Un frère INCONNU (bloc au sens large mais pas
-        // rupteur) est SAUTÉ -- il a déjà sa PROPRE entrée dans
-        // block_owners() -- SANS arrêter la course : le texte qui le suit
-        // reste rassemblé ICI, avec celui qui le précède.
+        // (c) course : lui-même, puis ses frères jusqu'à la première
+        // frontière -- un BLOC, ou un HABILLAGE EN LIGNE QUI EN CONTIENT UN.
+        // Les deux ont leur(s) propre(s) entrée(s) dans block_owners() ; les
+        // rassembler ici les peindrait une seconde fois, hors de leur ordre.
+        // MÊME DÉCISION, MÊMES TROIS SORTES qu'à block_owners() : c'est un
+        // seul prédicat lu à deux endroits, plus deux tables qui divergent.
         membres.push_back(b.owner);
         for (std::optional<dom::NodeId> c = doc.next_sibling(b.owner); c;
              c = doc.next_sibling(*c)) {
@@ -851,8 +996,8 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
           if (*k == dom::NodeKind::Element) {
             const std::optional<std::string_view> nom = doc.local_name(*c);
             if (nom && is_skipped_name(*nom)) continue;
-            if (nom && rompt_une_course(*nom)) break;    // frontière : la course finit ici
-            if (nom && is_block_name(*nom)) continue;    // inconnu : sauté, pas d'arrêt
+            if (nom && is_block_name(*nom)) break;       // frontière : la course finit ici
+            if (contient_un_bloc(*c)) break;             // habillage transparent : idem
           }
           membres.push_back(*c);
         }
@@ -905,16 +1050,14 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
     // tentative. `ctx.marker` n'est non vide que sur un `<li>` (ou sur le
     // premier enfant filtré auquel il délègue, voir context_of()).
     if (!ctx.marker.empty() && b.rows.empty()) {
-      b.rows.push_back(make_row(ctx, /*premiere=*/true, std::vector<Glyph>{}, 0, 0));
+      b.rows.push_back(make_row(ctx, /*premiere=*/true, cols, std::vector<Glyph>{}, 0, 0));
     }
   } else if (!continuer_repli(ctx, cols, ctx.pre, in, r, b)) {
     return Halt::Stopped;
   }
 
   if (ctx.rule_under && !b.rows.empty()) {
-    RowLine filet;
-    for (uint16_t x = 0; x < cols; ++x) push_deco(filet, U'─');
-    b.rows.push_back(std::move(filet));
+    b.rows.push_back(make_rule_row(ctx, /*premiere=*/false, cols));
   }
 
   // LA QUATRIÈME CLAUSE DE L'INTERLIGNE : un <div> qui ne contient que des
@@ -949,6 +1092,11 @@ Halt ReadingModeBuilder::rebuild(const dom::Document& doc, uint16_t cols, Interr
                                  DisplayList& out) {
   // ⚠️ IL N'Y A PAS DE out.clear(). Voir le commentaire de rebuild() dans
   // reading_mode.hpp -- ÉCRAN BLANC AU PREMIER REDIMENSIONNEMENT sinon.
+  // LES DEUX TABLES DE COÛT, D'ABORD -- block_owners(), context_of() et
+  // build_block() les lisent toutes les trois.
+  calculer_contient_bloc(doc);
+  rang_ol_ = dom::kNullNode;
+  rangs_.clear();
   const std::vector<dom::NodeId> proprietaires = block_owners(doc);
   out.resize_owners(proprietaires);
 

@@ -3,9 +3,9 @@ souligne.
 
 Un lien qui contient du gras cumule les deux attributs.
 
-Un element est un conteneur transparent.
+Un element inconnu est un conteneur transparent.
 
-inconnu
+
 
 
 
