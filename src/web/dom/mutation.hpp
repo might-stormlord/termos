@@ -95,12 +95,11 @@ class Mutation {
   // garde text_in_range() exact sur un texte produit par mille jetons.
   [[nodiscard]] bool append_data(NodeId text_node, std::string_view data, SourceSpan span);
 
-  // ⚠️ ORPHELINE DÉCLARÉE N° 5 DU §15.1, ET ELLE EST EN CHAÎNE : son appelant
-  // est DomHost::set_property(n, "textContent"), lui-même éteint jusqu'au J3.
-  // Le constructeur d'arbre n'utilise qu'append_data(). Sans elle, DomHost
-  // n'aura AUCUNE propriété écrivable, `NotWritable` ne sera jamais rendu, et
-  // la propriété fuzzée n° 2 d'O5 ne discriminera plus rien. CE COMMENTAIRE
-  // DOIT ÊTRE RETIRÉ à la tâche 10.
+  // APPELANT DE PRODUCTION EN CHAÎNE (tâche 10) : DomHost::set_property(n,
+  // "textContent") sur un nœud Text/Comment, lui-même éteint jusqu'au J3 --
+  // c'est le SEUL appelant de ce verbe au J2 (host.cpp), et c'est ce qui
+  // donne son cas à la propriété fuzzée n° 2 d'O5 (« un lecteur branché sans
+  // écrivain se signale, et NotWritable a un producteur réel »).
   [[nodiscard]] bool set_data(NodeId node, std::string_view data, SourceSpan span);
 
   // ---- DESTRUCTION EN MASSE, ÉCRITE EN TERMES DE remove().
@@ -111,11 +110,25 @@ class Mutation {
 
   // ---- DESTRUCTION DÉFINITIVE : libère le créneau et INCRÉMENTE `gen` (en
   // sautant zéro). C'est elle, et elle seule, qui donne son sens à NodeId::gen.
-  // ⚠️ ORPHELINE DÉCLARÉE N° 6 DU §15.1 : son appelant est le ramasse-miettes
-  // de web/bind, J3. Sans elle, `gen` ne dépasse jamais 1 et le rejet de
-  // poignée périmée n'est JAMAIS exercé -- le J3 découvrirait le pire mode
-  // d'échec du DOM en production plutôt qu'au fuzz. CE COMMENTAIRE DOIT ÊTRE
-  // RETIRÉ le jour où web/bind l'appelle.
+  //
+  // ⚠️ ORPHELINE DE PRODUCTION PARTIELLEMENT LEVÉE (tâche 10), ET DIVERGENCE
+  // DÉCLARÉE PAR RAPPORT À CE QU'ANNONÇAIT CE PARAGRAPHE : le brief de la
+  // tâche 10 posait `DomHost::set_property(n, "textContent")` sur un
+  // Element en termes de `clear_children()`, qui ne fait que DÉTACHER
+  // (contrat de remove(), ci-dessus, vérifié par
+  // web_dom_a_move_stops_early_at_the_common_ancestor) -- les anciens
+  // enfants restaient des poignées VIVANTES, orphelines, et
+  // web_host_setting_then_getting_gives_the_value_back
+  // (tests/test_web_host.cpp), qui vérifie `CHECK(!a.doc.alive(a.b))`
+  // après un remplacement de textContent, échouait. `host.cpp` appelle
+  // donc CE VERBE, un par ancien enfant DIRECT, pour de vrai. Son appelant
+  // de PRODUCTION reste le ramasse-miettes de web/bind, J3 -- `DomHost`
+  // lui-même n'a encore aucun appelant de production, exactement comme
+  // set_data() ci-dessus -- mais `gen` dépasse désormais 1 par un chemin
+  // EXERCÉ PAR UN TEST DE CE MODULE, pas seulement par les cas de poignée
+  // périmée qui appelaient déjà ce verbe directement. CE PARAGRAPHE DOIT
+  // ÊTRE RETIRÉ le jour où web/bind (ou HtmlPage) donne à DomHost lui-même
+  // un appelant de production.
   [[nodiscard]] bool destroy(NodeId node);
 
   // ---- LE SEUL LECTEUR DE LA PORTE, ET IL A UN SEUL APPELANT.
