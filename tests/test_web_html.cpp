@@ -467,9 +467,9 @@ std::string serialize_h5(const dom::Document& doc) {
   // enfants (<head>, <body>) tombent à deux espaces. Une correction locale au
   // corps donné par la tâche : celui-ci appelait `serialize_node_h5(doc, *c, 1,
   // out)`, ce qui décale TOUT l'arbre d'un niveau et fait échouer chacun des
-  // dix-huit cas qui comparent contre le format html5lib -- vérifié en
-  // retirant cette correction et en observant l'échec uniforme (« obtenu »
-  // porte partout deux espaces de plus que « attendu »).
+  // huit cas (22 assertions) qui comparent contre le format html5lib --
+  // vérifié en retirant cette correction et en observant l'échec uniforme
+  // (« obtenu » porte partout deux espaces de plus que « attendu »).
   for (std::optional<dom::NodeId> c = doc.first_child(doc.root()); c;
        c = doc.next_sibling(*c)) {
     serialize_node_h5(doc, *c, 0, out);
