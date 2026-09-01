@@ -873,6 +873,21 @@ TEST(web_html_tree_the_three_auto_closures) {
   // font tous les navigateurs.
   CHECK_EQ(parse_to_tree("</p>"),
            std::string("| <html>\n|   <head>\n|   <body>\n|     <p>\n"));
+
+  // ⚠️ LA BORNE DE PORTÉE VAUT AUSSI POUR close_open_heading(), SYMÉTRIQUE DE
+  // CELLE DE close_open() CI-DESSUS -- et sans elle AUCUN cas de ce fichier
+  // ne rougissait avant le tour de correction 1. `<div>` est une borne de
+  // portée (is_scope_boundary) ; sans le retour anticipé sur elle, le second
+  // <h1> chercherait le PREMIER à travers le <div>, le trouverait, et
+  // fermerait LES DEUX -- le second <h1> deviendrait alors un FRÈRE du
+  // premier au lieu d'un enfant du <div>. Discriminée par mutation (rapport
+  // de tâche, tour de correction 1) : retirer la garde rougit CETTE
+  // assertion, précisément.
+  CHECK_EQ(parse_to_tree("<h1>a<div><h1>b"),
+           std::string("| <html>\n|   <head>\n|   <body>\n"
+                       "|     <h1>\n|       \"a\"\n"
+                       "|       <div>\n"
+                       "|         <h1>\n|           \"b\"\n"));
 }
 
 // RÈGLE 4 -- la fermante sans ouvrante est jetée SANS BRUIT ; la fermante qui

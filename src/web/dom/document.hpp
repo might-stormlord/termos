@@ -93,6 +93,18 @@ class Document {
   // TOUJOURS AUCUN : ils restent coupés, et c'est un arbitrage explicite du
   // rapport de tâche, pas un oubli.
   //
+  // ⚠️ `doctype()` N'EST PAS SEULEMENT « ÉCRIVAIN MAINTENANT, LECTEUR AU
+  // J4 » -- ELLE EST PORTANTE (load-bearing) DANS LE CAS QUI EXERCE
+  // `force_quirks()` LUI-MÊME : web_html_tree_carries_the_force_quirks_
+  // flag_to_the_document fait trois REQUIRE(doc.doctype().has_value())
+  // AVANT chaque CHECK sur force_quirks(). Sans `doctype()`, ce cas ne
+  // pourrait pas DISTINGUER « pas de DOCTYPE » (son 3ᵉ bloc, force_quirks()
+  // = false par déviation déclarée) de « DOCTYPE présent mais sans
+  // force_quirks() » (son 1ᵉʳ bloc, même valeur `false` pour une raison
+  // opposée) -- les deux blocs liraient la même chose et le cas
+  // complaisant ne discriminerait plus le champ qu'il prétend tester
+  // (relecture, tour de correction 1).
+  //
   // ⚠️ CECI EST LE POINT DE REPRISE : quand le mode quirks (J4) ou un futur
   // lecteur des identifiants publics/système les réclame, C'EST À CE MOMENT
   // qu'ils reviennent -- avec leur appelant, jamais avant.
