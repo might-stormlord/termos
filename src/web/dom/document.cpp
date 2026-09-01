@@ -111,6 +111,11 @@ std::string_view Document::title() const {
   return {};
 }
 
+uint64_t Document::subtree_modified(NodeId n) const {
+  if (!alive(n)) return 0;
+  return slots_[n.index].subtree;
+}
+
 std::optional<NodeId> Document::doctype() const {
   if (!alive(doctype_)) return std::nullopt;
   return doctype_;

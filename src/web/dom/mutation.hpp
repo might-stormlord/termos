@@ -14,12 +14,11 @@ namespace sshos::web::dom {
 // (l'état vit dans le Document), mais elle rendrait impossible de dire, en
 // lisant un constructeur, QUI a le droit d'écrire.
 //
-// ⚠️ IL MANQUE `touch()` À CETTE TÂCHE, ET C'EST DÉLIBÉRÉ : la marque de
-// saleté est la TÂCHE 7, avec son oracle scolaire (O4). La phrase « chaque
-// méthode se termine par touch() : c'est parce qu'il n'y a qu'une porte qu'on
-// ne peut pas en oublier une » sera vraie à la tâche 7 ; elle ne l'est pas
-// encore, et l'écrire ici serait mentir. ⚠️ LA TÂCHE 7 DOIT REVENIR SUR
-// CHACUNE DES ONZE MÉTHODES DE CE FICHIER.
+// ⚠️ CHAQUE VERBE QUI CHANGE L'ARBRE SE TERMINE PAR touch() (TÂCHE 7, §9) :
+// c'est PARCE QU'IL N'Y A QU'UNE PORTE qu'on ne peut pas en oublier une --
+// aucune marque de saleté ne peut naître ailleurs que dans ce fichier.
+// `clear_children()` n'a rien à ajouter : il délègue à remove(), qui
+// touche déjà.
 class Mutation {
  public:
   explicit Mutation(Document& doc) : doc_(doc) {}
@@ -134,6 +133,21 @@ class Mutation {
   void detach(NodeId child);
   void forget_id(NodeId n, const std::string& id);
   [[nodiscard]] bool is_ancestor_or_self(NodeId maybe_ancestor, NodeId n) const;
+
+  // LE SEUL ÉCRIVAIN DE LA MARQUE, et il n'y a qu'un point. §9.
+  //
+  // ⚠️ `rev` EST UN PARAMÈTRE, ET C'EST CE QUI DONNE À L'ARRÊT ANTICIPÉ SON
+  // SEUL PRODUCTEUR. Le §9 de la spec écrit `const uint64_t rev =
+  // ++doc_.revision_;` DANS ce corps ; avec l'incrément ici, `rev` serait un
+  // maximum FRAIS, aucun `subtree` existant ne pourrait lui être >=, et le
+  // `break` ne s'exécuterait JAMAIS -- du code mort dans le corps chaud du
+  // DOM. La prose du même §9 dit la chose qui le rend vivant : « revision_
+  // s'incrémente PAR MUTATION [...] l'arrêt anticipé ne se déclenche qu'à
+  // l'intérieur d'une mutation qui touche DEUX parents (un déplacement) ».
+  // C'est la prose qui a raison contre le bloc de code. L'incrément vit donc
+  // dans chaque verbe public, une fois, APRÈS validation.
+  // Cas : web_dom_a_move_stops_early_at_the_common_ancestor
+  void touch(NodeId n, uint64_t rev);
 
   Document& doc_;
 };

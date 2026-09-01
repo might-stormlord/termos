@@ -154,6 +154,26 @@ class Document {
   // construise une charge EXACTEMENT à la limite.
   static constexpr size_t kMaxNodes = 1u << 20;
 
+  // LA MARQUE DE SALETÉ -- §9. Purement en LECTURE : rien ne se nettoie, donc
+  // il n'y a PAS de second écrivain à exposer, donc la promesse du §8.2
+  // (« aucune méthode publique non-const ») ne PEUT PAS se casser.
+  //
+  // ⚠️ PAS DE last_modified(n) PAR NŒUD (décision 7) : ni l'accesseur, ni le
+  // champ. 8 octets par nœud, soit 8 Mio au plafond kMaxNodes, pour un
+  // consommateur -- l'invalidation par nœud -- qui n'arrive qu'au J4. Sur une
+  // FEUILLE, subtree_modified() EST déjà la date de sa propre modification.
+  [[nodiscard]] uint64_t revision() const { return revision_; }
+
+  // 0 sur une poignée morte -- une ABSENCE, jamais une date plausible.
+  [[nodiscard]] uint64_t subtree_modified(NodeId n) const;
+
+  // LE COÛT, MESURÉ ET NON SUPPOSÉ : O(profondeur) par mutation, soit
+  // O(n × profondeur) pour une analyse complète. Lu par
+  // web_dom_a_mutation_marks_exactly_the_node_and_its_ancestors, qui en fait
+  // la BORNE DE FINESSE de l'oracle O4 -- sans elle, une implémentation qui
+  // marque TOUT passe la première assertion.
+  [[nodiscard]] size_t propagation_steps_for_tests() const { return propagation_steps_; }
+
  private:
   friend class Mutation;  // LA PORTE UNIQUE
 
@@ -166,6 +186,15 @@ class Document {
     std::vector<Attr> attrs;                 //   aucun accesseur public.
     SourceSpan span;
     bool alive = false;
+    // LA MARQUE MONOTONE ELLE-MÊME -- §9, tâche 7. La révision globale sous
+    // laquelle CE NŒUD OU L'UN DE SES DESCENDANTS a été touché en dernier.
+    // Écrite EXCLUSIVEMENT par Mutation::touch(), lue par
+    // Document::subtree_modified(). Une valeur de recyclage (créneau
+    // réutilisé par alloc()) n'a jamais besoin d'être remise à zéro : le
+    // premier touch() du nœud neuf porte une révision FRAÎCHE, donc
+    // strictement supérieure à toute valeur déjà écrite -- y compris une
+    // valeur périmée laissée par l'occupant précédent du créneau.
+    uint64_t subtree = 0;
   };
 
   // ⚠️ RÉFÉRENCE-STABLE, ET C'EST UNE DÉCISION, PAS UN GOÛT. Un std::deque ne
@@ -196,6 +225,12 @@ class Document {
   std::string doctype_public_, doctype_system_;
   bool doctype_force_quirks_ = false;
   size_t live_ = 0;
+  // LA MARQUE MONOTONE -- §9, tâche 7. `revision_` s'incrémente PAR
+  // MUTATION (pas par touch(), voir mutation.cpp) ; `propagation_steps_`
+  // compte les pas de remontée réels, lu par
+  // propagation_steps_for_tests() comme borne de finesse de l'oracle O4.
+  uint64_t revision_ = 0;
+  size_t propagation_steps_ = 0;
 
   [[nodiscard]] const Slot* at(NodeId n) const;
   [[nodiscard]] Slot* at(NodeId n);

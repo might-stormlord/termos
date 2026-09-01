@@ -36,18 +36,24 @@ NodeId Mutation::alloc(NodeKind k, SourceSpan span) {
 NodeId Mutation::create_element(std::string_view local_name, SourceSpan span) {
   const NodeId n = alloc(NodeKind::Element, span);
   if (Document::Slot* s = doc_.at(n)) s->name.assign(local_name);
+  if (!n.valid()) return kNullNode;                 // kMaxNodes atteint
+  touch(n, ++doc_.revision_);
   return n;
 }
 
 NodeId Mutation::create_text(std::string_view data, SourceSpan span) {
   const NodeId n = alloc(NodeKind::Text, span);
   if (Document::Slot* s = doc_.at(n)) s->data.assign(data);
+  if (!n.valid()) return kNullNode;                 // kMaxNodes atteint
+  touch(n, ++doc_.revision_);
   return n;
 }
 
 NodeId Mutation::create_comment(std::string_view data, SourceSpan span) {
   const NodeId n = alloc(NodeKind::Comment, span);
   if (Document::Slot* s = doc_.at(n)) s->data.assign(data);
+  if (!n.valid()) return kNullNode;                 // kMaxNodes atteint
+  touch(n, ++doc_.revision_);
   return n;
 }
 
@@ -69,7 +75,21 @@ NodeId Mutation::create_doctype(std::string_view name, std::string_view public_i
     doc_.doctype_system_.assign(system_id);
     doc_.doctype_force_quirks_ = force_quirks;
   }
+  touch(n, ++doc_.revision_);
   return n;
+}
+
+// LE SEUL ÉCRIVAIN DE LA MARQUE, et il n'y a qu'un point. §9. Voir
+// mutation.hpp pour pourquoi `rev` est un PARAMÈTRE et non
+// `++doc_.revision_` posé ici.
+void Mutation::touch(NodeId n, uint64_t rev) {
+  if (!doc_.alive(n)) return;
+  for (NodeId a = n; a.valid(); a = doc_.slots_[a.index].parent) {
+    Document::Slot& s = doc_.slots_[a.index];
+    if (s.subtree >= rev) break;          // L'ARRÊT ANTICIPÉ
+    s.subtree = rev;
+    ++doc_.propagation_steps_;
+  }
 }
 
 bool Mutation::is_ancestor_or_self(NodeId maybe_ancestor, NodeId n) const {
@@ -162,6 +182,10 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   // accepté en silence.
   if (before == child) return true;
 
+  // ⚠️ RELEVÉ AVANT `detach()`, ET C'EST LA MOITIÉ QUI COMPTE : après le
+  // détachement, `child.parent` vaut kNullNode et l'ancien parent est perdu.
+  const NodeId ancien = doc_.slots_[child.index].parent;
+
   detach(child);
   Document::Slot& c = doc_.slots_[child.index];
   Document::Slot& p = doc_.slots_[parent.index];
@@ -186,13 +210,23 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
     }
     p.last = child;
   }
+  // ⚠️ UNE SEULE RÉVISION POUR LES DEUX PARENTS : c'est CE partage qui fait
+  // que la seconde remontée s'arrête à l'ancêtre commun.
+  const uint64_t rev = ++doc_.revision_;
+  if (ancien.valid()) touch(ancien, rev);
+  touch(parent, rev);
   return true;
 }
 
 bool Mutation::remove(NodeId child) {
   if (!doc_.alive(child)) return false;
   if (!doc_.slots_[child.index].parent.valid()) return false;
+  const NodeId ancien = doc_.slots_[child.index].parent;   // AVANT le dénouage
   detach(child);
+  // ⚠️ SUR L'ANCIEN PARENT, JAMAIS SUR L'ENFANT. L'enfant retiré n'a plus de
+  // chaîne d'ancêtres à remonter ; le marquer laisserait la boîte de l'ancien
+  // parent PROPRE -- c'est-à-dire LE PARAGRAPHE SUPPRIMÉ QUI RESTE À L'ÉCRAN.
+  if (ancien.valid()) touch(ancien, ++doc_.revision_);
   return true;
 }
 
@@ -228,6 +262,7 @@ bool Mutation::set_attr(NodeId elem, std::string_view name, std::string_view val
   if (!ecrase) s->attrs.push_back(Attr{std::string(name), std::string(value)});
   // PREMIER ARRIVÉ GAGNE : en analyse par ajout seul, c'est l'ordre d'arbre.
   if (name == "id") doc_.ids_.emplace(std::string(value), elem);
+  touch(elem, ++doc_.revision_);
   return true;
 }
 
@@ -240,6 +275,7 @@ bool Mutation::append_data(NodeId text_node, std::string_view data, SourceSpan s
   // text_in_range() exact sur un texte produit par mille jetons.
   if (s->data.size() == data.size()) s->span.begin = span.begin;
   if (span.end > s->span.end) s->span.end = span.end;
+  touch(text_node, ++doc_.revision_);
   return true;
 }
 
@@ -249,6 +285,7 @@ bool Mutation::set_data(NodeId node, std::string_view data, SourceSpan span) {
   if (s->kind != NodeKind::Text && s->kind != NodeKind::Comment) return false;
   s->data.assign(data);
   s->span = span;
+  touch(node, ++doc_.revision_);
   return true;
 }
 
@@ -265,6 +302,13 @@ void Mutation::clear_children(NodeId parent) {
 bool Mutation::destroy(NodeId node) {
   if (!doc_.alive(node)) return false;
   if (node == doc_.root_) return false;  // le Document lui-même ne se détruit pas
+  // MÊME RELEVÉ, MÊME RAISON QUE DANS insert_before() : avant `detach()`.
+  const NodeId ancien = doc_.slots_[node.index].parent;
+  // ⚠️ ET LA MARQUE EST POSÉE AVANT LA LIBÉRATION DU CRÉNEAU : après, la
+  // poignée est morte, `touch()` sort sur son premier `if (!doc_.alive(n))` et
+  // la boîte de l'ancien parent resterait PROPRE -- le nœud détruit qui reste
+  // à l'écran, exactement le piège de `remove()`.
+  if (ancien.valid()) touch(ancien, ++doc_.revision_);
   detach(node);
   Document::Slot& s = doc_.slots_[node.index];
   // LES ENFANTS SURVIVENT, DÉTACHÉS : c'est la sémantique du DOM, et c'est ce

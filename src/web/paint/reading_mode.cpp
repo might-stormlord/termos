@@ -129,69 +129,143 @@ RowLine make_row(const std::vector<Glyph>& g, size_t debut, size_t fin, dom::Nod
   return r;
 }
 
-}  // namespace
+// LES PROPRIÉTAIRES DE BLOC -- §10.2, tâche 7. Les enfants DIRECTS de <body>
+// qui peignent quelque chose : un Élément, et ni style, ni title, ni script
+// (§10.3 -- MÊME LISTE que le saut de gather() ci-dessus, dupliquée à dessein,
+// voir la décision transverse n° 5 du plan de jalon).
+//
+// ⚠️ CRITÈRE PUREMENT STRUCTUREL, JAMAIS UN gather() DE CONTENU. rebuild()
+// l'appelle AVANT même son premier in.poll(), donc SANS Interrupt : une liste
+// tronquée par une interruption survenue ICI romprait l'identité des blocs
+// d'un appel au suivant -- resize_owners() perdrait des blocs déjà bâtis et
+// correctement estampillés, sur la seule foi d'une liste incomplète. C'est
+// aussi ce qui garde block_owners() bon marché À CHAQUE appel de rebuild(),
+// y compris ceux qu'aucune mutation ni changement de largeur ne rend utiles.
+//
+// Un enfant dont le texte est entièrement blanc (ou vide) reste dans cette
+// liste : c'est build_block(), plus bas, qui lui donne ZÉRO rangée -- ni
+// contenu ni séparateur -- exactement comme l'ancien `continue` du corps
+// d'avant cette tâche le faisait disparaître entièrement de la liste
+// d'affichage.
+std::vector<dom::NodeId> block_owners(const dom::Document& doc) {
+  std::vector<dom::NodeId> out;
+  const dom::NodeId body = doc.body();
+  if (!body.valid()) return out;   // page vide : aucun propriétaire
+  for (std::optional<dom::NodeId> c = doc.first_child(body); c; c = doc.next_sibling(*c)) {
+    const std::optional<dom::NodeKind> k = doc.kind(*c);
+    if (!k || *k != dom::NodeKind::Element) continue;
+    const std::optional<std::string_view> nom = doc.local_name(*c);
+    if (nom && (*nom == "style" || *nom == "title" || *nom == "script")) continue;
+    out.push_back(*c);
+  }
+  return out;
+}
 
-Halt ReadingModeBuilder::rebuild(const dom::Document& doc, uint16_t cols, Interrupt& in,
-                                 DisplayList& out) {
-  out.blocks_.clear();
-  out.rebuilt_ = 0;
+// BÂTIT UN SEUL BLOC -- le corps par-enfant d'avant cette tâche, inchangé
+// dans sa logique, déplacé ici pour que rebuild() ne le lance QUE sur les
+// blocs PÉRIMÉS. `b.owner` est déjà posé par l'appelant, `b.rows` déjà vidé :
+// ce corps ne fait qu'AJOUTER des rangées.
+[[nodiscard]] Halt build_block(const dom::Document& doc, dom::NodeId owner, uint16_t cols,
+                               bool premier, Interrupt& in, Block& b) {
+  // TÂCHE 8 (la règle de l'interligne) : `premier` entre déjà dans la
+  // condition de péremption de rebuild() (b.built_at_first) ; ce corps-ci ne
+  // le lit pas encore -- il n'y a pas d'interligne à omettre au J2.
+  (void)premier;
+
   // UNE LARGEUR NULLE NE DOIT NI BOUCLER NI PLANTER -- même garde-fou que
   // PlainTextPage::layout() (page.cpp:257).
   const uint16_t sc = (cols == 0) ? 1 : cols;
 
-  const dom::NodeId body = doc.body();
-  if (!body.valid()) return Halt::Done;   // page vide : une liste vide, pas un plantage
+  std::vector<Glyph> glyphes;
+  bool espace = false;
+  gather(doc, owner, glyphes, espace, in);
+  if (in.stopped()) return Halt::Stopped;
+  // ESPACES DE BORD : un bloc réduit à des blancs -- le retour à la ligne
+  // entre deux balises d'un fichier formaté à la main -- ne produit AUCUNE
+  // rangée. Sans cette coupe, tout fichier .html lisible gagnerait une rangée
+  // vide entre chaque paire de balises.
+  while (!glyphes.empty() && glyphes.front().ch == U' ') glyphes.erase(glyphes.begin());
+  while (!glyphes.empty() && glyphes.back().ch == U' ') glyphes.pop_back();
+  if (glyphes.empty()) return Halt::Done;   // NI CONTENU NI SÉPARATEUR
 
-  for (std::optional<dom::NodeId> c = doc.first_child(body); c; c = doc.next_sibling(*c)) {
-    if (in.stopped()) return Halt::Stopped;
-
-    std::vector<Glyph> glyphes;
-    bool espace = false;
-    gather(doc, *c, glyphes, espace, in);
-    if (in.stopped()) return Halt::Stopped;
-    // ESPACES DE BORD : un bloc réduit à des blancs -- le retour à la ligne
-    // entre deux balises d'un fichier formaté à la main -- ne produit AUCUN
-    // bloc. Sans cette coupe, tout fichier .html lisible gagnerait une rangée
-    // vide entre chaque paire de balises.
-    while (!glyphes.empty() && glyphes.front().ch == U' ') glyphes.erase(glyphes.begin());
-    while (!glyphes.empty() && glyphes.back().ch == U' ') glyphes.pop_back();
-    if (glyphes.empty()) continue;
-
-    Block b;
-    b.owner = *c;
-    size_t i = 0;
-    while (i < glyphes.size()) {
-      // REPLI GREEDY SUR LES FRONTIÈRES DE MOTS, coupe brutale si un mot seul
-      // dépasse la largeur -- le mode lecture NE PERD JAMAIS DE CONTENU.
-      size_t largeur = 0;
-      size_t fin = i;
-      size_t derniere_coupe = 0;
-      while (fin < glyphes.size()) {
-        const size_t w = static_cast<size_t>(glyphes[fin].width);
-        if (largeur + w > sc) break;
-        largeur += w;
-        ++fin;
-        if (fin < glyphes.size() && glyphes[fin].ch == U' ') derniere_coupe = fin;
-      }
-      if (fin < glyphes.size() && derniere_coupe > i) fin = derniere_coupe;
-      if (fin == i) ++fin;  // un seul glyphe plus large que la rangée : il passe quand même
-      b.rows.push_back(make_row(glyphes, i, fin, b.owner));
-      i = fin;
-      while (i < glyphes.size() && glyphes[i].ch == U' ') ++i;  // l'espace de coupure est absorbé
-      in.poll();
-      if (in.stopped()) {
-        out.blocks_.push_back(std::move(b));
-        ++out.rebuilt_;
-        return Halt::Stopped;
-      }
+  size_t i = 0;
+  while (i < glyphes.size()) {
+    // REPLI GREEDY SUR LES FRONTIÈRES DE MOTS, coupe brutale si un mot seul
+    // dépasse la largeur -- le mode lecture NE PERD JAMAIS DE CONTENU.
+    size_t largeur = 0;
+    size_t fin = i;
+    size_t derniere_coupe = 0;
+    while (fin < glyphes.size()) {
+      const size_t w = static_cast<size_t>(glyphes[fin].width);
+      if (largeur + w > sc) break;
+      largeur += w;
+      ++fin;
+      if (fin < glyphes.size() && glyphes[fin].ch == U' ') derniere_coupe = fin;
     }
-    // UNE RANGÉE VIDE PAR BLOC, EN QUEUE ET NON EN TÊTE : elle appartient au
-    // bloc, donc elle survivra à la reconstruction sélective de la tâche 7
-    // sans qu'un séparateur orphelin traîne devant le premier bloc.
-    b.rows.push_back(RowLine{});
-    out.blocks_.push_back(std::move(b));
-    ++out.rebuilt_;
+    if (fin < glyphes.size() && derniere_coupe > i) fin = derniere_coupe;
+    if (fin == i) ++fin;  // un seul glyphe plus large que la rangée : il passe quand même
+    b.rows.push_back(make_row(glyphes, i, fin, owner));
+    i = fin;
+    while (i < glyphes.size() && glyphes[i].ch == U' ') ++i;  // l'espace de coupure est absorbé
+    in.poll();
+    if (in.stopped()) return Halt::Stopped;   // LE BLOC PARTIEL, PAS ESTAMPILLÉ PAR L'APPELANT
   }
+  // UNE RANGÉE VIDE PAR BLOC, EN QUEUE ET NON EN TÊTE : elle appartient au
+  // bloc, donc elle survit à la reconstruction sélective de cette tâche sans
+  // qu'un séparateur orphelin traîne devant le premier bloc.
+  b.rows.push_back(RowLine{});
+  return Halt::Done;
+}
+
+}  // namespace
+
+Halt ReadingModeBuilder::rebuild(const dom::Document& doc, uint16_t cols, Interrupt& in,
+                                 DisplayList& out) {
+  // ⚠️ IL N'Y A PAS DE out.clear(). Un changement de LARGEUR n'est PAS une
+  // mutation du DOM : le piloter par un vidage ferait qu'AUCUNE marque ne
+  // serait périmée et que rebuild() ne produirait RIEN -- ÉCRAN BLANC AU
+  // PREMIER REDIMENSIONNEMENT, en production, au J2.
+  // Cas : web_paint_reading_mode_a_width_change_rebuilds_every_block
+  //
+  // La liste des PROPRIÉTAIRES vient de l'arbre, pas de la liste : c'est elle
+  // qui décide combien de blocs existent, et dans quel ordre.
+  const std::vector<dom::NodeId> proprietaires = block_owners(doc);
+  out.resize_owners(proprietaires);   // aligne blocs_ sur les propriétaires
+
+  for (size_t i = 0; i < proprietaires.size(); ++i) {
+    Block& b = out.block_at(i);
+    const bool premier = (i == 0);
+    const bool perime = b.owner != proprietaires[i] ||
+                        doc.subtree_modified(proprietaires[i]) > b.built_at_revision ||
+                        b.built_at_cols != cols ||
+                        b.built_at_first != premier;
+    if (!perime) continue;
+
+    // GRAIN DE L'INTERRUPTION : LA RANGÉE, plus un poll tous les kScanChunk
+    // glyphes À L'INTÉRIEUR d'une rangée -- exactement les deux grains de
+    // wrap_line() (page.cpp), et pour la même raison : ni le bloc seul (un
+    // <pre> de 8 Mio est UN bloc) ni le glyphe seul (une page de mille <p>
+    // courts) ne borne l'autre forme.
+    in.poll();
+    if (in.stopped()) { out.reindex(); return Halt::Stopped; }
+
+    b.owner = proprietaires[i];
+    b.rows.clear();
+    if (build_block(doc, b.owner, cols, premier, in, b) == Halt::Stopped) {
+      // ⚠️ LE BLOC PARTIEL N'EST PAS ESTAMPILLÉ : il reste périmé, et la
+      // reprise le refera. Estampiller ici graverait une rangée manquante
+      // pour toujours.
+      out.reindex();
+      return Halt::Stopped;
+    }
+    // ⚠️ LES TROIS ESTAMPILLES, ENSEMBLE. En oublier une fait boucler la
+    // reconstruction à chaque tour : la ligne de flottaison n'avance jamais.
+    b.built_at_revision = doc.revision();
+    b.built_at_cols = cols;
+    b.built_at_first = premier;
+    out.note_rebuilt();
+  }
+  out.reindex();
   return Halt::Done;
 }
 

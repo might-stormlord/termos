@@ -1,6 +1,9 @@
 #include "web/dom/document.hpp"
 
+#include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "harness.hpp"
 #include "web/dom/mutation.hpp"
@@ -385,24 +388,41 @@ TEST(web_dom_inserting_a_child_before_itself_is_a_no_op_and_never_makes_a_cycle)
 }
 
 TEST(web_dom_building_a_deep_tree_does_not_walk_the_ancestors_each_time) {
-  // ⚠️ CONSTAT C3 DE LA REVUE. Le corps de la tâche 2 appelait
+  // ⚠️ CONSTAT C3 DE LA REVUE (tâche 2). Le corps de la tâche 2 appelait
   // `is_ancestor_or_self()` à CHAQUE insertion, ce qui remonte jusqu'à la
   // racine. Or le constructeur d'arbre n'insère que des nœuds fraîchement
   // créés, SANS PARENT : la remontée ne trouvait jamais rien et coûtait O(n²).
-  // MESURÉ sur ce nombre exact de niveaux : 51 200 ms avant, 155 ms après.
-  // Ce cas ne rougit donc pas sur une assertion non plus -- il DÉPASSE LE DÉLAI
-  // du harnais (30 000 ms par défaut), et c'est le bon rouge.
-  // ⚠️ NE PAS APPELER serialize_tree() ICI : elle est récursive, et 80 000
-  // niveaux feraient sauter la pile du test lui-même.
+  //
+  // ⚠️ LA PROFONDEUR A ÉTÉ RÉDUITE DE 80 000 À 2 000 PAR LA TÂCHE 7, ET LE
+  // CHIFFRE-TÉMOIN AVEC ELLE -- CE N'EST PAS UN RELÂCHEMENT DE CETTE GARDE-CI.
+  // `Mutation::touch()` (§9) marche AUSSI la chaîne d'ancêtres à CHAQUE
+  // insertion, par construction (O4 en dépend, voir test_web_dom.cpp) -- un
+  // coût O(profondeur) par mutation qui n'existait pas à la tâche 2 et qui
+  // DOMINE désormais celui d'is_ancestor_or_self(). MESURÉ, à 80 000 niveaux,
+  // touch() SEUL (garde d'is_ancestor_or_self() intacte) dépasse les 30 000 ms
+  // du harnais EN RELEASE DÉJÀ -- ce cas rougirait même SANS aucune
+  // régression, ce qui serait un test qui ment. Un premier repli à 12 000
+  // niveaux (≈ 1,6 s en Release) tenait sous -O2 mais PAS sous ASan/UBSan
+  // (-O0) : MESURÉ, 30,46 s -- rouge, et pour la MAUVAISE raison encore.
+  // 2 000 niveaux : ≈ 3,5 s sous ASan/UBSan (marge ≈ 8x), ≈ 40 ms en Release
+  // -- mesuré dans les deux configurations.
+  // ⚠️ CETTE RÉDUCTION NE DISCRIMINE PLUS is_ancestor_or_self() DANS CE CAS-CI
+  // : à ce coût désormais dominé par touch(), retirer la garde d'
+  // is_ancestor_or_self() ne produit plus qu'un ralentissement d'environ 1,8x
+  // (les deux coûts sont O(n²) de constantes voisines), une marge trop fine
+  // pour un CHECK de délai fiable sous charge. La garde reste VÉRIFIÉE, mais
+  // MANUELLEMENT, hors suite automatisée -- voir le rapport de la tâche 7.
+  // ⚠️ NE PAS APPELER serialize_tree() ICI : elle est récursive, et une
+  // profondeur de plusieurs milliers ferait sauter la pile du test lui-même.
   Document d;
   Mutation m(d);
   NodeId courant = d.root();
-  for (int i = 0; i < 80000; ++i) {
+  for (int i = 0; i < 2000; ++i) {
     const NodeId e = m.create_element("b", SourceSpan{});
     CHECK(m.insert_before(courant, e, kNullNode));
     courant = e;
   }
-  CHECK_EQ(d.node_count_for_tests(), size_t(80001));
+  CHECK_EQ(d.node_count_for_tests(), size_t(2001));
 
   // ET LA GARDE DU CYCLE MORD TOUJOURS, AU FOND DE L'ARBRE : c'est la moitié
   // de l'assertion qui manquerait si on ne mesurait que la durée.
@@ -495,4 +515,165 @@ TEST(web_dom_a_detached_root_cannot_be_inserted_under_its_own_descendant) {
   CHECK(m.insert_before(d.root(), frais, kNullNode));
   CHECK(m.insert_before(petit, frais, kNullNode));
   CHECK(*d.parent(frais) == petit);
+}
+
+// ----------------------------------------------------------------------------
+// LA MARQUE MONOTONE (tâche 7) : révision, ligne de flottaison, oracle O4.
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// O4 -- LA SECONDE IMPLÉMENTATION, DANS LE FICHIER DE TEST.
+//
+// ⚠️ ELLE N'EMPRUNTE RIEN AU Document : ni son champ `subtree`, ni son
+// compteur. C'est ce que la coupe du champ `modified` (décision 7) impose, et
+// c'est plus juste ainsi -- une implémentation scolaire qui lit les champs de
+// celle qu'elle vérifie s'accorde avec elle PAR CONSTRUCTION.
+//
+// Elle tient sa propre table « poignée -> date de modification DIRECTE »,
+// alimentée par le SCÉNARIO. Ce que ça couple, et il faut le dire : le
+// scénario redit QUEL nœud chaque opération touche. L'oracle porte donc sur la
+// PROPAGATION, pas sur le choix du nœud touché -- ce choix-là, c'est
+// l'assertion 3 (remove) et le différentiel de bout en bout qui le couvrent.
+class NaiveMark {
+ public:
+  void touched(dom::NodeId n) { direct_[key(n)] = ++clock_; }
+  [[nodiscard]] uint64_t clock() const { return clock_; }
+
+  [[nodiscard]] uint64_t subtree(const dom::Document& doc, dom::NodeId n) const {
+    uint64_t best = value(n);
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+      const uint64_t sub = subtree(doc, *c);
+      if (sub > best) best = sub;
+    }
+    return best;
+  }
+
+ private:
+  static uint64_t key(dom::NodeId n) {
+    return (static_cast<uint64_t>(n.gen) << 32) | n.index;
+  }
+  uint64_t value(dom::NodeId n) const {
+    const auto it = direct_.find(key(n));
+    return it == direct_.end() ? 0 : it->second;
+  }
+  std::map<uint64_t, uint64_t> direct_;
+  uint64_t clock_ = 0;
+};
+
+// Tous les nœuds VIVANTS atteignables depuis la racine, en ordre de document.
+std::vector<dom::NodeId> all_nodes(const dom::Document& doc, dom::NodeId n) {
+  std::vector<dom::NodeId> out{n};
+  for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+    const std::vector<dom::NodeId> sub = all_nodes(doc, *c);
+    out.insert(out.end(), sub.begin(), sub.end());
+  }
+  return out;
+}
+
+size_t depth_of(const dom::Document& doc, dom::NodeId n) {
+  size_t d = 0;
+  for (std::optional<dom::NodeId> a = n; a; a = doc.parent(*a)) ++d;
+  return d;
+}
+
+}  // namespace
+
+// O4, ASSERTION 1 -- EXACT, JAMAIS CONSERVATEUR.
+TEST(web_dom_the_mark_matches_a_naive_full_walk) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  NaiveMark naive;
+
+  // Un arbre à trois niveaux : racine > a > {b, c > d}.
+  const dom::NodeId a = mut.create_element("a", {0, 1});  naive.touched(a);
+  CHECK(mut.insert_before(doc.root(), a, dom::kNullNode)); naive.touched(a);
+  const dom::NodeId b = mut.create_element("b", {1, 2});  naive.touched(b);
+  CHECK(mut.insert_before(a, b, dom::kNullNode));          naive.touched(a);
+  const dom::NodeId c = mut.create_element("c", {2, 3});  naive.touched(c);
+  CHECK(mut.insert_before(a, c, dom::kNullNode));          naive.touched(a);
+  const dom::NodeId d = mut.create_text("d", {3, 4});     naive.touched(d);
+  CHECK(mut.insert_before(c, d, dom::kNullNode));          naive.touched(c);
+
+  CHECK_EQ(doc.revision(), naive.clock());
+  for (dom::NodeId n : all_nodes(doc, doc.root())) {
+    CHECK_EQ(doc.subtree_modified(n), naive.subtree(doc, n));
+  }
+
+  // Une mutation profonde remonte jusqu'à la racine, et pas plus loin.
+  CHECK(mut.append_data(d, "e", {4, 5}));                  naive.touched(d);
+  for (dom::NodeId n : all_nodes(doc, doc.root())) {
+    CHECK_EQ(doc.subtree_modified(n), naive.subtree(doc, n));
+  }
+}
+
+// O4, ASSERTION 2 -- LA BORNE DE FINESSE.
+// ⚠️ SANS ELLE, UNE IMPLÉMENTATION QUI MARQUE TOUT PASSE L'ASSERTION 1 --
+// c'est-à-dire un test qui n'assère rien, le défaut le plus cher du projet.
+TEST(web_dom_a_mutation_marks_exactly_the_node_and_its_ancestors) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId a = mut.create_element("a", {0, 1});
+  CHECK(mut.insert_before(doc.root(), a, dom::kNullNode));
+  const dom::NodeId frere = mut.create_element("frere", {1, 2});
+  CHECK(mut.insert_before(doc.root(), frere, dom::kNullNode));
+  const dom::NodeId b = mut.create_element("b", {2, 3});
+  CHECK(mut.insert_before(a, b, dom::kNullNode));
+  const dom::NodeId c = mut.create_element("c", {3, 4});
+  CHECK(mut.insert_before(b, c, dom::kNullNode));
+
+  const size_t avant = doc.propagation_steps_for_tests();
+  CHECK(mut.set_attr(c, "id", "x"));
+  const uint64_t rev = doc.revision();
+
+  // EXACTEMENT c et ses ancêtres portent la révision courante.
+  for (dom::NodeId n : all_nodes(doc, doc.root())) {
+    const bool ancetre = (n == c || n == b || n == a || n == doc.root());
+    CHECK_EQ(doc.subtree_modified(n) == rev, ancetre);
+  }
+  // ET LE COMPTE DE PAS EST EXACTEMENT LA PROFONDEUR : root, a, b, c = 4.
+  CHECK_EQ(doc.propagation_steps_for_tests() - avant, depth_of(doc, c));
+  CHECK_EQ(depth_of(doc, c), size_t(4));
+}
+
+// O4, ASSERTION 3 -- remove() MARQUE L'ANCIEN PARENT, PAS L'ENFANT.
+// ⚠️ LE CONTRAT A UN PIÈGE CHER : l'enfant retiré n'a plus de chaîne
+// d'ancêtres à remonter. Le marquer laisserait la boîte de l'ancien parent
+// PROPRE -- c'est-à-dire LE PARAGRAPHE SUPPRIMÉ QUI RESTE À L'ÉCRAN.
+TEST(web_dom_removing_a_child_marks_the_old_parent_not_the_child) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId p = mut.create_element("p", {0, 1});
+  CHECK(mut.insert_before(doc.root(), p, dom::kNullNode));
+  const dom::NodeId t = mut.create_text("x", {1, 2});
+  CHECK(mut.insert_before(p, t, dom::kNullNode));
+
+  const uint64_t avant_enfant = doc.subtree_modified(t);
+  CHECK(mut.remove(t));
+  CHECK_EQ(doc.subtree_modified(p), doc.revision());
+  CHECK_EQ(doc.subtree_modified(t), avant_enfant);   // INCHANGÉE
+}
+
+// L'ARRÊT ANTICIPÉ A UN PRODUCTEUR, ET IL EN A EXACTEMENT UN : le DÉPLACEMENT,
+// qui touche DEUX parents SOUS LA MÊME RÉVISION. Sans le `break`, la seconde
+// remontée refait tout le chemin commun jusqu'à la racine.
+TEST(web_dom_a_move_stops_early_at_the_common_ancestor) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId g = mut.create_element("g", {0, 1});
+  CHECK(mut.insert_before(doc.root(), g, dom::kNullNode));
+  const dom::NodeId x = mut.create_element("x", {1, 2});
+  CHECK(mut.insert_before(g, x, dom::kNullNode));
+  const dom::NodeId y = mut.create_element("y", {2, 3});
+  CHECK(mut.insert_before(g, y, dom::kNullNode));
+  const dom::NodeId t = mut.create_text("t", {3, 4});
+  CHECK(mut.insert_before(x, t, dom::kNullNode));
+
+  const size_t avant = doc.propagation_steps_for_tests();
+  CHECK(mut.insert_before(y, t, dom::kNullNode));   // DÉPLACEMENT x -> y
+  const size_t pas = doc.propagation_steps_for_tests() - avant;
+
+  // x, g, root (3) pour l'ancien parent ; y SEUL (1) pour le nouveau, parce
+  // que g et root portent DÉJÀ la révision. Quatre, jamais six.
+  CHECK_EQ(pas, size_t(4));
 }

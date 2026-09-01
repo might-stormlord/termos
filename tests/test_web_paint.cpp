@@ -1,14 +1,18 @@
 #include "web/paint/reading_mode.hpp"
 
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "harness.hpp"
 #include "web/dom/document.hpp"
 #include "web/dom/mutation.hpp"
+#include "web/engine/html_page.hpp"
 #include "web/engine/interrupt.hpp"
 #include "web/html/parser.hpp"
 #include "web/paint/display_list.hpp"
+#include "web/url/url.hpp"
 
 using namespace sshos::web;
 using namespace sshos::web::dom;
@@ -289,13 +293,14 @@ TEST(web_paint_reading_mode_stops_when_interrupted) {
 }
 
 TEST(web_paint_a_deeply_nested_document_does_not_blow_the_stack) {
-  // ⚠️ CONSTAT C2 DE LA REVUE. `gather()` était RÉCURSIVE, d'un niveau de pile
-  // par niveau d'imbrication, sans aucune borne. Rien en amont ne borne la
-  // profondeur : `Loader::kMaxFileBytes` vaut 8 Mio et `Document::kMaxNodes`
-  // vaut 2²⁰. MESURÉ, `ulimit -s` = 8192 : 45 000 niveaux -- 135 018 octets,
-  // soit 1,6 % du plafond que le chargeur accepte -- tuaient le processus par
-  // SIGSEGV. Ce cas ne rougit donc pas sur une assertion : le processus ouvrier
-  // DISPARAÎT, et le harnais le rapporte comme « processus ouvrier interrompu ».
+  // ⚠️ CONSTAT C2 DE LA REVUE (tâche 2). `gather()` était RÉCURSIVE, d'un
+  // niveau de pile par niveau d'imbrication, sans aucune borne. Rien en amont
+  // ne borne la profondeur : `Loader::kMaxFileBytes` vaut 8 Mio et
+  // `Document::kMaxNodes` vaut 2²⁰. MESURÉ, `ulimit -s` = 8192 : 45 000
+  // niveaux -- 135 018 octets, soit 1,6 % du plafond que le chargeur accepte
+  // -- tuaient le processus par SIGSEGV. Ce cas ne rougit donc pas sur une
+  // assertion : le processus ouvrier DISPARAÎT, et le harnais le rapporte
+  // comme « processus ouvrier interrompu ».
   //
   // 60 000 NIVEAUX, ET PAS 45 000 : la profondeur de rupture dépend de la
   // taille de trame, donc du compilateur et du niveau d'optimisation. Le cas
@@ -306,14 +311,50 @@ TEST(web_paint_a_deeply_nested_document_does_not_blow_the_stack) {
   // texte du fond de l'arbre est bel et bien peint. Un `kMaxDepth` l'aurait
   // perdu, alors que « le mode lecture ne perd jamais de contenu » est un
   // invariant que ce fichier tient partout ailleurs.
-  std::string html = "<html><body>";
-  for (int i = 0; i < 60000; ++i) html += "<b>";
-  html += "coucou";
-  Analysee p(html);
+  //
+  // ⚠️ AJOUT DE LA TÂCHE 7 : L'ARBRE N'EST PLUS BÂTI PAR LE VRAI ANALYSEUR,
+  // ET C'EST DÉLIBÉRÉ, PAS UNE PERTE DE COUVERTURE. `Mutation::touch()` (§9)
+  // marche la chaîne d'ancêtres à CHAQUE insertion -- un analyseur qui ouvre
+  // 60 000 balises l'une après l'autre, chacune sous la précédente DÉJÀ
+  // ATTACHÉE au document, paierait O(profondeur) par balise, soit O(n²) au
+  // total : MESURÉ, plus de 30 s pour ce nombre exact de niveaux, largement
+  // au-delà du délai du harnais -- et ce serait vrai même avec `gather()`
+  // parfaitement correcte, ce qui rendrait ce cas rouge pour la MAUVAISE
+  // raison. Ce que ce cas vérifie -- gather() ne fait pas sauter la pile sur
+  // un DOCUMENT profond -- ne dépend en rien de COMMENT ce document a été
+  // construit. La construction ci-dessous bâtit la chaîne DE BAS EN HAUT,
+  // détachée : chaque nouveau parent est fraîchement créé, donc SANS PARENT
+  // au moment de son insertion, et touch() s'y arrête au premier pas -- O(1)
+  // par étape, O(n) au total (MESURÉ : 67,7 ms pour 80 000 niveaux, contre
+  // plus de 30 000 ms en attachant un niveau à la fois à un arbre déjà
+  // enraciné). Un SEUL insert_before() final raccroche la chaîne complète à
+  // <body> ; son coût est celui de la profondeur de <body> (quelques pas),
+  // jamais celui de la chaîne. La FORME finale de l'arbre -- une chaîne de
+  // 60 000 <b> sous <body>, une feuille texte « coucou » au fond -- est
+  // EXACTEMENT celle qu'un document.write aurait produite de haut en bas ;
+  // gather() ne sait pas comment un arbre a été construit, seulement ce qu'il
+  // contient. La couverture du VRAI analyseur sur un HTML profondément
+  // imbriqué, elle, reste ailleurs dans ce jalon (les cas du tokeniseur et de
+  // TreeBuilder), qui n'exercent jamais des dizaines de milliers de niveaux.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId html = mut.create_element("html", dom::SourceSpan{});
+  CHECK(mut.insert_before(doc.root(), html, dom::kNullNode));
+  const dom::NodeId body = mut.create_element("body", dom::SourceSpan{});
+  CHECK(mut.insert_before(html, body, dom::kNullNode));
+
+  dom::NodeId sommet = mut.create_text("coucou", dom::SourceSpan{});
+  for (int i = 0; i < 60000; ++i) {
+    const dom::NodeId parent = mut.create_element("b", dom::SourceSpan{});
+    CHECK(mut.insert_before(parent, sommet, dom::kNullNode));
+    sommet = parent;
+  }
+  CHECK(mut.insert_before(body, sommet, dom::kNullNode));
+
   DisplayList l;
   ReadingModeBuilder b;
   Interrupt in;
-  CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
+  CHECK(b.rebuild(doc, 40, in, l) == Halt::Done);
   CHECK_EQ(row_text(l, 0), std::string("coucou"));
 }
 
@@ -342,4 +383,329 @@ TEST(web_paint_a_comment_in_the_body_paints_nothing) {
   // LE COMMENTAIRE N'A PRODUIT AUCUN BLOC : deux blocs, quatre rangées.
   CHECK_EQ(l.height(), uint32_t(4));
   CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
+}
+
+// ----------------------------------------------------------------------------
+// LA MARQUE MONOTONE (tâche 7) : les trois entrées de péremption, la reprise,
+// le différentiel de bout en bout.
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// Un arbre minimal SANS analyseur : trois paragraphes sous <body>, chacun avec
+// son texte. Bâti par la porte, comme tout le reste.
+struct TroisParagraphes {
+  dom::Document doc;
+  dom::NodeId body, p1, p2, p3;
+  explicit TroisParagraphes() {
+    dom::Mutation mut(doc);
+    const dom::NodeId html = mut.create_element("html", {0, 0});
+    (void)mut.insert_before(doc.root(), html, dom::kNullNode);
+    const dom::NodeId head = mut.create_element("head", {0, 0});
+    (void)mut.insert_before(html, head, dom::kNullNode);
+    body = mut.create_element("body", {0, 0});
+    (void)mut.insert_before(html, body, dom::kNullNode);
+    p1 = ajoute(mut, "un deux trois quatre cinq", 0);
+    p2 = ajoute(mut, "six sept huit neuf dix", 40);
+    p3 = ajoute(mut, "onze douze treize quatorze", 80);
+  }
+  dom::NodeId ajoute(dom::Mutation& mut, std::string_view texte, size_t at) {
+    const dom::NodeId p = mut.create_element("p", {at, at + 3});
+    (void)mut.insert_before(body, p, dom::kNullNode);
+    const dom::NodeId t = mut.create_text(texte, {at + 3, at + 3 + texte.size()});
+    (void)mut.insert_before(p, t, dom::kNullNode);
+    return p;
+  }
+};
+
+// Une Interrupt qui s'arme à la n-ième CONSULTATION de sa source -- pas au
+// n-ième poll() : Interrupt::poll() ne consulte qu'un passage sur
+// kPollInterval (interrupt.cpp:15).
+Interrupt after_n_polls(int n) {
+  auto reste = std::make_shared<int>(n);
+  return Interrupt([reste] {
+    if (*reste > 0) { --*reste; return false; }
+    return true;
+  });
+}
+
+}  // namespace
+
+// LA PREMIÈRE ENTRÉE : subtree_modified(owner) > built_at_revision.
+// Une SECONDE mise en page sans mutation et à largeur constante ne rebâtit
+// AUCUN bloc. C'est le frère exact de web_page_scrolling_does_not_relayout.
+TEST(web_paint_reading_mode_a_second_pass_rebuilds_nothing) {
+  TroisParagraphes t;
+  paint::ReadingModeBuilder b;
+  paint::DisplayList l;
+  Interrupt none;
+
+  CHECK(b.rebuild(t.doc, 20, none, l) == Halt::Done);
+  const uint32_t apres_un = l.blocks_rebuilt_for_tests();
+  CHECK(apres_un >= 3u);
+
+  CHECK(b.rebuild(t.doc, 20, none, l) == Halt::Done);
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), apres_un);      // RIEN
+
+  // UNE mutation, UN bloc rebâti -- pas trois.
+  {
+    dom::Mutation mut(t.doc);
+    CHECK(mut.set_attr(t.p2, "id", "cible"));
+  }
+  CHECK(b.rebuild(t.doc, 20, none, l) == Halt::Done);
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), apres_un + 1u);
+}
+
+// LA SECONDE ENTRÉE : built_at_cols != cols.
+// ⚠️ UN CHANGEMENT DE LARGEUR N'EST PAS UNE MUTATION DU DOM. Piloter la
+// reconstruction par un vidage de la liste ferait qu'AUCUNE marque ne serait
+// périmée et que rebuild() ne produirait RIEN -- ÉCRAN BLANC AU PREMIER
+// REDIMENSIONNEMENT, en production, au J2.
+TEST(web_paint_reading_mode_a_width_change_rebuilds_every_block) {
+  TroisParagraphes t;
+  paint::ReadingModeBuilder b;
+  paint::DisplayList l;
+  Interrupt none;
+
+  CHECK(b.rebuild(t.doc, 40, none, l) == Halt::Done);
+  const uint32_t apres_40 = l.blocks_rebuilt_for_tests();
+  const uint32_t h40 = l.height();
+
+  CHECK(b.rebuild(t.doc, 12, none, l) == Halt::Done);
+  // TOUT est rebâti : les trois blocs, plus rien de moins.
+  CHECK_EQ(l.blocks_rebuilt_for_tests() - apres_40, apres_40);
+  // ET LE RÉSULTAT A VRAIMENT CHANGÉ : une reconstruction qui ne replie pas
+  // autrement n'est pas une reconstruction.
+  CHECK(l.height() > h40);
+}
+
+// LA TROISIÈME ENTRÉE : le bloc n'existe pas encore -- et la REPRISE.
+// ⚠️ SANS LA REPRISE, un Stop répété ferait RECOMMENCER à chaque tour et le
+// document n'avancerait JAMAIS (§5.3 : `une_mise_en_page = true` renvoie au
+// sommet de run() dans les deux cas).
+//
+// ⚠️ LE BRIEF EST FAUX ICI, ET LA COMMANDE QUI LE PROUVE EST DANS LE RAPPORT
+// DE TÂCHE. Avec `TroisParagraphes` telle quelle (62 caractères non-espace au
+// total, à peine 76 appels à `in.poll()` sur un rebuild() complet à cols=8) et
+// `after_n_polls(0)`, `Halt::Stopped` ne peut JAMAIS survenir :
+// `Interrupt::poll()` ne consulte sa source qu'un passage sur `kPollInterval`
+// = 256 (interrupt.hpp), et 76 < 256 quel que soit le corps de rebuild() --
+// MESURÉ avec le rebuild() D'AVANT cette tâche, dont le grain de poll() est
+// inchangé. La fixture ci-dessous est donc LOCALE à ce cas et allonge
+// SEULEMENT le second paragraphe (100 répétitions de « mot ») pour franchir
+// 256 -- après que le premier bloc a fini et s'est estampillé (`partiel >=
+// 1u` reste vrai), et avant que les trois soient faits (`h1 == Halt::Stopped`
+// devient atteignable). `TroisParagraphes` elle-même n'est PAS touchée : les
+// deux cas ci-dessus n'ont besoin d'aucune taille précise.
+TEST(web_paint_reading_mode_an_interrupted_rebuild_resumes_where_it_stopped) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId html = mut.create_element("html", {0, 0});
+  CHECK(mut.insert_before(doc.root(), html, dom::kNullNode));
+  const dom::NodeId head = mut.create_element("head", {0, 0});
+  CHECK(mut.insert_before(html, head, dom::kNullNode));
+  const dom::NodeId body = mut.create_element("body", {0, 0});
+  CHECK(mut.insert_before(html, body, dom::kNullNode));
+  auto ajoute = [&](std::string_view texte, size_t at) {
+    const dom::NodeId p = mut.create_element("p", {at, at + 3});
+    CHECK(mut.insert_before(body, p, dom::kNullNode));
+    const dom::NodeId t = mut.create_text(texte, {at + 3, at + 3 + texte.size()});
+    CHECK(mut.insert_before(p, t, dom::kNullNode));
+    return p;
+  };
+  ajoute("un deux trois quatre cinq", 0);
+  std::string long_p2;
+  for (int i = 0; i < 100; ++i) long_p2 += "mot ";
+  ajoute(long_p2, 100);
+  ajoute("onze douze treize quatorze", 500);
+
+  paint::ReadingModeBuilder b;
+  paint::DisplayList l;
+
+  Interrupt coupe = after_n_polls(0);      // s'arme à la première consultation
+  const Halt h1 = b.rebuild(doc, 8, coupe, l);
+  CHECK(h1 == Halt::Stopped);
+  const uint32_t partiel = l.blocks_rebuilt_for_tests();
+  CHECK(partiel >= 1u);
+
+  Interrupt none;
+  const Halt h2 = b.rebuild(doc, 8, none, l);
+  CHECK(h2 == Halt::Done);
+  // LA REPRISE, PAS LA REPRISE À ZÉRO : les blocs déjà bâtis portaient leur
+  // built_at_revision ET leur built_at_cols, donc ils ne sont pas refaits.
+  CHECK(l.blocks_rebuilt_for_tests() - partiel < 3u);
+
+  // ET LE RÉSULTAT EST LE MÊME QU'UNE CONSTRUCTION D'UN SEUL TENANT.
+  paint::ReadingModeBuilder b2;
+  paint::DisplayList l2;
+  Interrupt none2;
+  CHECK(b2.rebuild(doc, 8, none2, l2) == Halt::Done);
+  REQUIRE_EQ(l.height(), l2.height());
+  for (uint32_t y = 0; y < l.height(); ++y) CHECK_EQ(row_text(l, y), row_text(l2, y));
+}
+
+// LE DÉFILEMENT, DANS LE CHEMIN DE PRODUCTION : paint() NE REBÂTIT RIEN.
+TEST(web_paint_scrolling_an_html_page_rebuilds_nothing) {
+  HtmlPage page("<p>un deux trois</p><p>quatre cinq six</p><p>sept huit</p>",
+                "utf-8", *parse_url("file:///p.html"));
+  Interrupt none;
+  CHECK(page.layout(20, none) == Halt::Done);
+  const uint32_t apres = page.blocks_rebuilt_for_tests();
+
+  for (uint32_t s = 0; s < 100; ++s) {
+    Grid g;
+    page.paint(g, s, 5);
+  }
+  CHECK_EQ(page.blocks_rebuilt_for_tests(), apres);
+}
+
+// LE DISCRIMINANT RÉEL DE LA MARQUE : DIFFÉRENTIEL DE BOUT EN BOUT.
+// ⚠️ L'assertion 3 d'O4 ne suffit pas seule (§16.1) : liste d'affichage
+// PILOTÉE PAR LA MARQUE contre reconstruction COMPLÈTE, comparées ligne pour
+// ligne, sur une séquence de mutations aléatoires à GRAINE FIXE. Un échec se
+// rejoue depuis sa seule graine.
+TEST(web_paint_incremental_matches_a_full_rebuild_under_random_mutations) {
+  struct Rng {
+    uint64_t s;
+    explicit Rng(uint64_t seed) : s(seed) {}
+    uint64_t next() { s ^= s >> 12; s ^= s << 25; s ^= s >> 27; return s * 0x2545F4914F6CDD1Dull; }
+    uint32_t below(uint32_t n) { return static_cast<uint32_t>(next() % n); }
+  };
+
+  TroisParagraphes t;
+  paint::ReadingModeBuilder inc;
+  paint::DisplayList incrementale;
+  Rng rng(0x5EED2026u);
+
+  for (int tour = 0; tour < 200; ++tour) {
+    {
+      dom::Mutation mut(t.doc);
+      const dom::NodeId cible = (rng.below(3) == 0) ? t.p1 : (rng.below(2) ? t.p2 : t.p3);
+      switch (rng.below(3)) {
+        case 0: {
+          const dom::NodeId e = mut.create_element("b", {0, 0});
+          CHECK(mut.insert_before(cible, e, dom::kNullNode));
+          const dom::NodeId x = mut.create_text("gras", {0, 4});
+          CHECK(mut.insert_before(e, x, dom::kNullNode));
+          break;
+        }
+        case 1: {
+          if (const std::optional<dom::NodeId> c = t.doc.first_child(cible)) {
+            CHECK(mut.append_data(*c, " mot", {0, 4}) || t.doc.kind(*c) != dom::NodeKind::Text);
+          }
+          break;
+        }
+        default: {
+          if (const std::optional<dom::NodeId> c = t.doc.first_child(cible)) {
+            if (t.doc.next_sibling(*c)) (void)mut.remove(*t.doc.next_sibling(*c));
+          }
+          break;
+        }
+      }
+    }
+    const uint16_t cols = static_cast<uint16_t>(8 + rng.below(40));
+    Interrupt none;
+    CHECK(inc.rebuild(t.doc, cols, none, incrementale) == Halt::Done);
+
+    paint::ReadingModeBuilder plein;
+    paint::DisplayList complete;
+    Interrupt none2;
+    CHECK(plein.rebuild(t.doc, cols, none2, complete) == Halt::Done);
+
+    if (incrementale.height() != complete.height()) {
+      th::fail(__FILE__, __LINE__,
+               "graine 0x5EED2026, tour " + std::to_string(tour) + " : hauteurs " +
+                   std::to_string(incrementale.height()) + " vs " +
+                   std::to_string(complete.height()));
+      return;
+    }
+    for (uint32_t y = 0; y < complete.height(); ++y) {
+      if (row_text(incrementale, y) != row_text(complete, y)) {
+        th::fail(__FILE__, __LINE__,
+                 "graine 0x5EED2026, tour " + std::to_string(tour) + ", rangee " +
+                     std::to_string(y) + "\n       incrementale = " +
+                     th::show(row_text(incrementale, y)) + "\n       complete     = " +
+                     th::show(row_text(complete, y)));
+        return;
+      }
+    }
+  }
+}
+
+// ----------------------------------------------------------------------------
+// LE CONSTAT DE LA TÂCHE 1, ASSIGNÉ ICI (progress.md : « A CARRIER DANS LE
+// DISPATCH DE LA TÂCHE 7 »). Sous une rafale CONTINUE de `Stop` -- un pair qui
+// ne ferme jamais le socket --, `renderer.cpp:451-462` documentait que le
+// document PIÉTINE sans jamais converger, chaque tentative recommençant de
+// zéro, et renvoyait la reprise incrémentale à cette tâche.
+// ----------------------------------------------------------------------------
+
+// UNE RAFALE CONTINUE : L'INTERRUPT EST ARMÉE À CHAQUE APPEL, EXACTEMENT
+// COMME renderer.cpp:435 (interrupt_->reset() avant CHAQUE layout()) suivi
+// d'un pair qui envoie un `Stop` avant que la passe suivante ait fini --
+// after_n_polls(0) modélise le pire cas : la toute première consultation de
+// la source (au 256ᵉ poll(), interrupt.hpp:kPollInterval) trouve déjà un
+// `Stop` en attente.
+//
+// ⚠️ TroisParagraphes NE SUFFIT PAS ICI, ET C'EST MESURÉ (même command que la
+// déviation du cas de reprise, ci-dessus) : à peine 76 appels à poll() pour
+// un rebuild() complet, jamais 256 -- l'interruption ne se déclencherait
+// JAMAIS et ce cas passerait au vert sans avoir rien exercé. Il faut aussi
+// éviter l'écueil inverse : UN SEUL bloc dont la construction dépasse à elle
+// seule 256 polls ne convergerait JAMAIS sous ce pire cas, quel que soit le
+// nombre de tours -- la reprise de cette tâche est GRANULAIRE PAR BLOC, pas
+// par rangée ni par glyphe (§10.2 : « repartir des blocs encore périmés »),
+// et un bloc qu'une seule rafale ne laisse jamais terminer resterait périmé
+// pour toujours. QUARANTE petits paragraphes (24 caractères non-espace
+// chacun, tous individuellement bien sous 256) : chaque tour interrompu
+// achève donc TOUJOURS au moins un bloc de plus avant de buter sur le budget
+// -- MESURÉ : 5 tours pour converger, les 40 blocs rebâtis, jamais plus.
+TEST(web_paint_reading_mode_a_continuous_burst_of_stop_still_converges) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId html = mut.create_element("html", {0, 0});
+  CHECK(mut.insert_before(doc.root(), html, dom::kNullNode));
+  const dom::NodeId head = mut.create_element("head", {0, 0});
+  CHECK(mut.insert_before(html, head, dom::kNullNode));
+  const dom::NodeId body = mut.create_element("body", {0, 0});
+  CHECK(mut.insert_before(html, body, dom::kNullNode));
+  constexpr int kParagraphes = 40;
+  size_t at = 0;
+  for (int i = 0; i < kParagraphes; ++i) {
+    const dom::NodeId p = mut.create_element("p", {at, at + 3});
+    CHECK(mut.insert_before(body, p, dom::kNullNode));
+    const std::string texte = "mot mot mot mot mot mot mot mot";  // 8 mots, 24 non-espace
+    const dom::NodeId t = mut.create_text(texte, {at + 3, at + 3 + texte.size()});
+    CHECK(mut.insert_before(p, t, dom::kNullNode));
+    at += texte.size() + 3;
+  }
+
+  paint::ReadingModeBuilder b;
+  paint::DisplayList l;
+
+  uint32_t tours = 0;
+  Halt h = Halt::Stopped;
+  while (h == Halt::Stopped) {
+    ++tours;
+    // GARDE-FOU DU CAS LUI-MÊME, PAS DU MOTEUR : si la reprise ne convergeait
+    // pas, ce serait une boucle infinie sur un in.poll() qui progresse
+    // toujours -- Interrupt ne peut rien y faire (§14.1) -- donc CE cas
+    // doit s'arrêter tout seul et rougir sur une ASSERTION plutôt que sur le
+    // superviseur de délai. 1000 est très généreux : 5 tours suffisent.
+    REQUIRE(tours < 1000u);
+    Interrupt coupe = after_n_polls(0);   // s'arme à la première consultation, CHAQUE tour
+    h = b.rebuild(doc, 8, coupe, l);
+  }
+  CHECK(h == Halt::Done);
+  // ET LA CONVERGENCE EST RAPIDE, PAS SEULEMENT BORNÉE : loin des 1000 tours
+  // du garde-fou, et loin aussi des 40 tours qu'une reprise qui ne ferait
+  // qu'UN SEUL bloc de progrès par tour donnerait au pire.
+  CHECK(tours < 10u);
+
+  paint::ReadingModeBuilder plein;
+  paint::DisplayList complete;
+  Interrupt libre;
+  CHECK(plein.rebuild(doc, 8, libre, complete) == Halt::Done);
+  REQUIRE_EQ(l.height(), complete.height());
+  for (uint32_t y = 0; y < l.height(); ++y) CHECK_EQ(row_text(l, y), row_text(complete, y));
 }

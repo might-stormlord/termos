@@ -31,14 +31,30 @@ struct RowLine {
 
 // UN BLOC : l'unité de reconstruction, et c'est le MÊME découpage qu'une boîte
 // de bloc au J4. Ce n'est donc PAS une structure du J2 à jeter.
-//
-// ⚠️ IL MANQUE `built_at_revision` ET `built_at_cols`, ET C'EST LA TÂCHE 7 QUI
-// LES POSE, avec la marque monotone et son oracle O4. Les écrire ici serait
-// deux champs ÉCRITS ET JAMAIS LUS -- de la mémoire en écriture seule, le
-// défaut que le §15.1 n° 11 juge PIRE qu'une méthode sans appelant.
 struct Block {
   dom::NodeId owner;
   std::vector<RowLine> rows;
+
+  // LA LIGNE DE FLOTTAISON DE CE BLOC -- §10.1, tâche 7. Un bloc est PÉRIMÉ
+  // ssi `doc.subtree_modified(owner) > built_at_revision`, ou si la largeur a
+  // changé, ou si sa position (tête ou non) a changé. 0 est une valeur de
+  // départ SANS DANGER : `Document::revision_` démarre à 0 et son premier
+  // incrément (première mutation) le porte à 1, donc tout nœud VIVANT a déjà
+  // été touché au moins une fois avant d'atteindre rebuild() -- built_at_revision
+  // = 0 périme donc TOUJOURS un bloc neuf, jamais un bloc réellement à jour.
+  uint64_t built_at_revision = 0;
+  // ⚠️ UN CHANGEMENT DE LARGEUR N'EST PAS UNE MUTATION DU DOM : sans ce
+  // champ, revision seule ne périmerait JAMAIS un bloc au redimensionnement,
+  // et rebuild() ne produirait RIEN -- ÉCRAN BLANC AU PREMIER
+  // REDIMENSIONNEMENT.
+  uint16_t built_at_cols = 0;
+  // ⚠️ LA TROISIÈME ENTRÉE DE PÉREMPTION, ET ELLE EST POSITIONNELLE. Le bloc
+  // de TÊTE ne porte pas d'interligne (tâche 8, « la règle de l'interligne ») :
+  // sa position dans la liste entre donc dans ce qui a été bâti, exactement
+  // comme `cols`. Sans ce champ, un bloc qui passe de la tête au second rang
+  // -- ce qu'un document.write du J3 produira -- garde un interligne manquant
+  // que rien ne rend périmé.
+  bool built_at_first = false;
 };
 
 class DisplayList {
@@ -132,14 +148,58 @@ class DisplayList {
     return dom::kNullNode;
   }
 
-  // FRÈRE EXACT de PlainTextPage::layout_count_for_tests() (page.hpp:135). À
-  // cette tâche il vaut le nombre TOTAL de blocs : rien n'est encore
-  // incrémental. C'est la TÂCHE 7 qui le rend intéressant, en le faisant
-  // retomber à zéro sur une seconde reconstruction sans mutation.
+  // FRÈRE EXACT de PlainTextPage::layout_count_for_tests() (page.hpp:135). Ne
+  // compte que les blocs RÉELLEMENT rebâtis -- note_rebuilt() ci-dessous
+  // n'incrémente que sur un bloc PÉRIMÉ effectivement reconstruit, jamais sur
+  // un bloc sauté ou un bloc partiel interrompu. Un défilement (paint() seul,
+  // à scroll variable) ne le fait JAMAIS bouger ; une largeur changée le fait
+  // toujours bouger d'autant de blocs qu'il y en a.
   [[nodiscard]] uint32_t blocks_rebuilt_for_tests() const { return rebuilt_; }
 
  private:
   friend class ReadingModeBuilder;  // le SEUL écrivain, comme Mutation l'est du DOM
+
+  // LES QUATRE VERBES QUE rebuild() EMPLOIE -- §10.2, tâche 7. Le contrat
+  // d'interface de la tâche les taisait ; le corps de son étape 3 les écrit,
+  // ce qui en fait la vérité. PRIVÉS, et ReadingModeBuilder en est le seul
+  // ami, exactement comme Mutation l'est de Document : une liste d'affichage
+  // qu'un second écrivain pourrait remodeler perdrait la propriété que
+  // blocks_rebuilt_for_tests() existe pour rendre observable.
+
+  // ALIGNE blocks_ SUR LA LISTE FRAÎCHE DES PROPRIÉTAIRES, calculée depuis
+  // L'ARBRE à chaque appel de rebuild() -- jamais depuis la liste elle-même.
+  // std::vector::resize() PRÉSERVE tout élément existant aux index qui
+  // restent en place (ses estampilles y survivent intactes) ; il n'ajoute
+  // que des Block{} par défaut aux index neufs (built_at_revision = 0, donc
+  // toujours périmés) et ne fait que TRONQUER la queue si la liste rétrécit.
+  // Une identité de propriétaire qui changerait À INDEX CONSTANT (un
+  // réordonnancement) n'est PAS traitée ici : c'est la condition
+  // `b.owner != proprietaires[i]` de rebuild() qui la détecte et force la
+  // reconstruction de CE bloc précis, sans que resize_owners() ait besoin de
+  // rien savoir des identités.
+  void resize_owners(const std::vector<dom::NodeId>& proprietaires) {
+    blocks_.resize(proprietaires.size());
+  }
+
+  // LE i-ÈME BLOC. Les bornes sont garanties par l'appelant : rebuild()
+  // appelle toujours resize_owners() avant tout block_at() de la même passe.
+  [[nodiscard]] Block& block_at(size_t i) { return blocks_[i]; }
+
+  // ++rebuilt_ -- LE SEUL INCRÉMENT, et rebuild() ne l'appelle qu'après un
+  // build_block() qui a rendu Halt::Done : un bloc sauté (non périmé) ou un
+  // bloc partiel (Stopped) ne compte JAMAIS.
+  void note_rebuilt() { ++rebuilt_; }
+
+  // RECALCULE LES HAUTEURS -- appelé aux trois SORTIES de rebuild() (les deux
+  // Halt::Stopped et le Halt::Done final), jamais à l'intérieur de la boucle
+  // par bloc visité. ⚠️ NE FAIT RIEN À CETTE TÂCHE, ET C'EST HONNÊTE : height()
+  // et row() restent des parcours O(blocs) sur blocks_, déjà exacts à tout
+  // instant (bloc complet, partiel après un Stop, ou pas encore reconstruit)
+  // sans aucun état mis en cache. reindex() existe pour que les points
+  // d'appel soient posés au bon endroit le jour où un état qui en a besoin
+  // apparaît -- CE COMMENTAIRE DOIT ÊTRE RETIRÉ ce jour-là, et pas avant.
+  void reindex() {}
+
   std::vector<Block> blocks_;
   uint32_t rebuilt_ = 0;
 };

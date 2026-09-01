@@ -57,6 +57,13 @@ class HtmlPage : public Page {
   // balayage.py signale une API `_for_tests` que plus aucun test n'appelle.
   [[nodiscard]] const dom::Document& document_for_tests() const { return doc_; }
 
+  // FRÈRE EXACT de PlainTextPage::layout_count_for_tests() (page.hpp:135) : il
+  // rend observable la propriété qui décide de tout ce fichier -- un
+  // DÉFILEMENT (paint() seul, à scroll variable) ne le fait JAMAIS bouger.
+  [[nodiscard]] uint32_t blocks_rebuilt_for_tests() const {
+    return list_.blocks_rebuilt_for_tests();
+  }
+
   // FRÈRE de PlainTextPage::layout_count_for_tests() (page.hpp:135) : il rend
   // le garde `restarted_` de maybe_restart_encoding() discriminé par une
   // ASSERTION plutôt que par le superviseur de délai de tests/main.cpp -- deux
