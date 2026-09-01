@@ -287,8 +287,29 @@ void activate_link(TabState& st, Loader& loader, Interrupt& in, const Url& dest)
     st.dirty = true;
     return;
   }
-  if (st.current_url) st.back.push_back(*st.current_url);
-  st.forward.clear();
+  // ⚠️ TÂCHE 12 -- LE MÊME ARGUMENT QUE LA BRANCHE Navigate, SUR L'AUTRE
+  // CHEMIN. Le tour de correction 1 de la tâche 11 a câblé `same_url()` dans
+  // `Navigate` SEULEMENT ; ici, `back` était poussée INCONDITIONNELLEMENT.
+  // Un clic sur un lien qui pointe vers l'URL DÉJÀ affichée -- fragment
+  // compris -- empilait donc un doublon de la page courante, et le `<` qui
+  // suit RECHARGEAIT LA MÊME PAGE au lieu de revenir : rien ne bouge à
+  // l'écran, et il faut cliquer deux fois. C'est le symptôme que le tour de
+  // correction 1 croyait avoir fermé, resté ouvert sur le chemin du clic.
+  // ⚠️ `same_url()`, PAS `same_document()` : un lien vers une ANCRE
+  // DIFFÉRENTE du même document DOIT empiler (§12.2 de la spec du jalon 2 :
+  // « Un lien qui ne diffère de l'URL courante QUE par son fragment... empile
+  // une entrée d'historique »). Seule une URL rigoureusement identique est un
+  // non-événement. Cas :
+  // web_renderer_clicking_a_link_to_the_current_url_does_not_duplicate_the_history_entry
+  // et web_renderer_clicking_a_fragment_link_to_a_different_anchor_still_pushes_history,
+  // qui garde l'autre moitié.
+  if (!st.current_url || !same_url(*st.current_url, dest)) {
+    if (st.current_url) st.back.push_back(*st.current_url);
+    // UNE NAVIGATION NEUVE OUBLIE « AVANCER » -- restreint au même `if`, pour
+    // la même raison que dans `Navigate` : un lien vers soi-même ne quitte
+    // rien, donc il n'invalide aucune pile « avancer » légitime.
+    st.forward.clear();
+  }
 
   // ⚠️ LA RÈGLE DU FRAGMENT NE VIT QUE SUR CE CHEMIN, ET PAS SUR CELUI DE
   // `Navigate`. reload_page() (apps/browser/browser.cpp) envoie un
@@ -441,6 +462,28 @@ std::string RendererCore::run() {
                        // devait être cliqué DEUX FOIS pour revenir en
                        // arrière. Cas :
                        // web_renderer_reloading_does_not_duplicate_the_history_entry.
+                       //
+                       // ⚠️ CE QUI JUSTIFIE CETTE DIVERGENCE, ET CE QUI NE LA
+                       // JUSTIFIE PAS (tâche 12). AUCUNE SECTION D'AUCUNE
+                       // SPEC NE PRESCRIT QU'UN RECHARGEMENT ÉPARGNE
+                       // L'HISTORIQUE : le §12.3 du jalon 2 dit littéralement
+                       // l'inverse (« alimentée par Navigate ET par
+                       // l'activation d'un <a href> », sans exception). Ce
+                       // qui tient ce choix, ce sont (1) la mesure --
+                       // back.size() == 2 après un seul F5, et le cas nommé
+                       // ci-dessus qui échoue sans cette garde -- et (2) UN
+                       // JUGEMENT DE CONCEPTION ASSUMÉ : sur un jalon
+                       // « souris d'abord », un « < » qui ne recule pas est
+                       // un défaut de produit. Rien de plus.
+                       // ⚠️ LE RAPPORT DE LA TÂCHE 11 INVOQUAIT ICI UN
+                       // PRINCIPE « CHROME QUI NE MENT JAMAIS » ATTRIBUÉ AU
+                       // §7 DE LA SPEC MAÎTRESSE. IL N'EXISTE PAS : le §7 ne
+                       // parle que du redémarrage automatique du processus
+                       // moteur après un crash, et la formule est absente des
+                       // deux specs comme de docs/REPRISE-NAVIGATEUR.md
+                       // (vérifié, recherche insensible aux retours à la
+                       // ligne). Une extrapolation habillée en référence --
+                       // la citation est retirée, le fond reste.
                        //
                        // ⚠️ CE N'EST PAS same_document() : celle-là ignore
                        // le fragment par construction (§12.2), et une

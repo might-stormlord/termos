@@ -1203,3 +1203,41 @@ TEST(web_paint_reading_mode_ignores_a_script_that_lives_in_the_head) {
     CHECK(row_text(l.list(), y).find("script ignor") == std::string::npos);
   }
 }
+
+// ---------------------------------------------------------------------
+// TÂCHE 12 -- LES TROIS FORMES DE <li> QUI PERDAIENT LEUR PUCE.
+//
+// La délégation de contexte de context_of() (tour de correction 1 de la
+// tâche 8) ne se déclenchait QUE pour un propriétaire de COURSE : un nœud
+// Texte ou un élément EN LIGNE. Un `<li>` dont le premier enfant filtré est
+// un BLOC (`<pre>`, un titre, une sous-liste) est mixte -- son entrée propre
+// ne produit donc rien (case (b) de build_block()) -- et aucun de ses
+// enfants n'était éligible à la délégation : le marqueur disparaissait
+// SILENCIEUSEMENT. Le critère de fin écrit du jalon est « un .html local se
+// lit : titres, paragraphes, LISTES » : une liste sans puce est un échec de
+// ce critère, pas un point de style.
+// ---------------------------------------------------------------------
+
+TEST(web_paint_reading_mode_a_list_item_holding_only_a_pre_keeps_its_bullet) {
+  Lu l("<ul><li><pre>code</pre></li><li>b</li></ul>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("\xe2\x80\xa2 code"));
+  CHECK_EQ(row_text(l.list(), 1), std::string("\xe2\x80\xa2 b"));
+}
+
+TEST(web_paint_reading_mode_a_list_item_holding_only_a_heading_keeps_its_bullet) {
+  // Le titre garde SON gras (le contexte délégué est celui du <li>, auquel
+  // le titre ajoute le sien) -- la puce ne coûte pas l'emphase.
+  Lu l("<ul><li><h1>titre</h1></li></ul>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("\xe2\x80\xa2 titre"));
+  CHECK((attrs_at(l.list(), 0, 2) & sshos::attr::Bold) != 0);
+}
+
+TEST(web_paint_reading_mode_an_outer_list_item_without_bare_text_keeps_its_bullet) {
+  // LA MÊME FIXTURE QUE web_paint_reading_mode_a_nested_list_indents_by_two_more,
+  // MOINS LE « a » : c'est ce texte nu, et lui seul, qui déclenchait la
+  // délégation. Sans lui, le <li> extérieur perdait sa puce.
+  Lu l("<ul><li><ul><li>b</li></ul></li><li>c</li></ul>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("\xe2\x80\xa2"));
+  CHECK_EQ(row_text(l.list(), 1), std::string("  \xe2\x80\xa2 b"));
+  CHECK_EQ(row_text(l.list(), 2), std::string("\xe2\x80\xa2 c"));
+}

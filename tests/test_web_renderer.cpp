@@ -2091,3 +2091,125 @@ TEST(web_renderer_clicking_a_link_after_going_back_forgets_the_forward_stack) {
   // page_a par ce chemin-ci.
   CHECK_EQ(apres->forward.size(), size_t(0));
 }
+
+// ---------------------------------------------------------------------
+// TÂCHE 12 -- L'ANGLE MORT DU TOUR DE CORRECTION 1 DE LA TÂCHE 11.
+// ---------------------------------------------------------------------
+
+TEST(web_renderer_clicking_a_link_to_the_current_url_does_not_duplicate_the_history_entry) {
+  // Le tour de correction 1 de la tâche 11 a câblé same_url() dans la branche
+  // Navigate (F5, [Recharger]) et NULLE PART AILLEURS : activate_link()
+  // poussait encore INCONDITIONNELLEMENT sur `back`. Un clic sur un lien qui
+  // pointe vers l'URL DÉJÀ affichée -- fragment compris -- empilait donc un
+  // DOUBLON, et le `<` qui suit RECHARGEAIT LA MÊME PAGE au lieu de revenir :
+  // exactement le symptôme que le tour croyait avoir fermé, sur l'autre
+  // chemin. Trouvé par la re-revue, non couvert par le correctif.
+  const std::string page_a = depose("selflien_a.html", "<body><p>PAGE ALPHA</p></body>");
+  const std::string moi = depose(
+      "selflien_moi.html",
+      "<body><p><a href=\"termos_j2_selflien_moi.html\">MOI MEME</a></p></body>");
+
+  RendererCore core;
+  const std::string r1 = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 8}}, ToEngine{Navigate{0, page_a}},
+  }));
+  // ⚠️ LE VECTEUR EST NOMMÉ, JAMAIS UN TEMPORAIRE : `first_grid()` rend un
+  // pointeur DANS le vecteur, et `first_grid(decode_back(r1))` le laisserait
+  // pendre dès la fin de l'expression. ASan l'a dit (heap-use-after-free) --
+  // c'est le troisième pointeur pendant de ce fichier, même motif que les
+  // trois de la tâche 11.
+  const auto msgs_1 = decode_back(r1);
+  const Grid* g1 = first_grid(msgs_1);
+  REQUIRE(g1 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string r2 = core.feed(request_bytes({ToEngine{Navigate{0, moi}}}));
+  const auto msgs_2 = decode_back(r2);
+  const Grid* g2 = first_grid(msgs_2);
+  REQUIRE(g2 != nullptr);
+  {
+    const TabState* st = onglet(core, 0);
+    REQUIRE(st != nullptr);
+    REQUIRE_EQ(st->back.size(), size_t(1));
+  }
+
+  // LE CLIC SUR LE LIEN QUI POINTE SUR SOI-MÊME, aux coordonnées réellement
+  // peintes -- même appareillage que web_renderer_a_click_on_a_link_navigates_to_it.
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g2->rows && !trouve; ++y) {
+    const size_t i = row_text(*g2, y).find("MOI MEME");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string rc = core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+
+  {
+    const TabState* st = onglet(core, 0);
+    REQUIRE(st != nullptr);
+    // UNE SEULE ENTRÉE, PAS DEUX : le lien ne va nulle part.
+    CHECK_EQ(st->back.size(), size_t(1));
+  }
+
+  // ET UN SEUL « < » RAMÈNE À PAGE ALPHA -- pas un premier clic qui recharge
+  // la même page sans que rien ne bouge à l'écran.
+  // LE CRÉDIT D'ABORD : sans lui la fenêtre d'émission reste fermée et le
+  // moteur n'a le droit d'envoyer AUCUNE trame, `first_grid()` rendrait
+  // nullptr et le cas mesurerait la contrepression, pas l'historique.
+  const auto msgs_c = decode_back(rc);
+  const Grid* gc = first_grid(msgs_c);
+  if (gc != nullptr) (void)core.feed(request_bytes({ToEngine{Credit{0, gc->seq}}}));
+  const std::string r3 = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_3 = decode_back(r3);
+  const Grid* g3 = first_grid(msgs_3);
+  REQUIRE(g3 != nullptr);
+  bool revenu = false;
+  for (uint16_t y = 0; y < g3->rows; ++y) {
+    if (row_text(*g3, y).find("PAGE ALPHA") != std::string::npos) revenu = true;
+  }
+  CHECK(revenu);
+}
+
+TEST(web_renderer_clicking_a_fragment_link_to_a_different_anchor_still_pushes_history) {
+  // LA MOITIÉ QUI NE DOIT PAS BOUGER : same_url() compare AUSSI le fragment,
+  // donc un lien vers une ANCRE DIFFÉRENTE du même document reste une VRAIE
+  // entrée d'historique (§12.2 de la spec du jalon : « Un lien qui ne diffère
+  // de l'URL courante QUE par son fragment... empile une entrée
+  // d'historique »). Sans ce cas, une garde trop large -- same_document() au
+  // lieu de same_url() -- passerait inaperçue.
+  const std::string frag = depose(
+      "fraglien.html",
+      "<body><p><a href=\"#bas\">ALLER EN BAS</a></p>"
+      "<p id=\"bas\">LE BAS</p></body>");
+
+  RendererCore core;
+  const std::string r1 = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 8}}, ToEngine{Navigate{0, frag}},
+  }));
+  const auto msgs_1 = decode_back(r1);
+  const Grid* g1 = first_grid(msgs_1);
+  REQUIRE(g1 != nullptr);
+
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g1->rows && !trouve; ++y) {
+    const size_t i = row_text(*g1, y).find("ALLER EN BAS");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  (void)core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->back.size(), size_t(1));
+}

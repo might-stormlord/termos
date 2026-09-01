@@ -314,69 +314,19 @@ std::vector<dom::NodeId> ReadingModeBuilder::block_owners(const dom::Document& d
   return out;
 }
 
-// LE CONTEXTE HÉRITÉ D'UN BLOC.
+namespace {
+// LA CONTRIBUTION PROPRE D'UN NŒUD À SON CONTEXTE -- tout ce que la remontée
+// d'ancêtres ne peut PAS donner parce que ça ne vaut que pour le nœud
+// lui-même : le gras et le filet d'un titre, le verbatim de `<pre>`, le filet
+// plein de `<hr>`, l'état de conteneur de liste, le marqueur d'un `<li>`, le
+// retrait et le préfixe d'un `<blockquote>`.
 //
-// ⚠️ L'INDENTATION DE LISTE COMPTE LES <li> ANCÊTRES, JAMAIS LES <ul>/<ol>
-// ANCÊTRES. Une première rédaction (recopiée du brief) comptait chaque
-// ancêtre `is_list()` : elle donnait un retrait de 2 à un <li> de PREMIER
-// niveau, directement sous son <ul> -- faux, prouvé par
-// web_paint_reading_mode_a_list_hangs_its_continuation_rows, qui attend
-// « • alpha », SANS ESPACE EN TÊTE. Le retrait visuel d'un niveau 1 vient
-// ENTIÈREMENT de son propre marqueur ; ce n'est qu'un niveau d'imbrication
-// PLUS PROFOND -- un <li> sous un <li> -- qui doit pousser de 2 de plus. Une
-// simulation Python des deux formes, avant d'écrire le C++, a confirmé
-// laquelle des deux tient contre les trois cas de test de la liste imbriquée.
-BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeId owner,
-                                            bool premier) {
-  // ⚠️ TOUR DE CORRECTION 1 -- LA PREMIÈRE COURSE D'UN <li> OU D'UN TITRE
-  // MIXTE HÉRITE DE SON CONTEXTE ENTIER. `owner` est un nœud Texte ou un
-  // Élément EN LIGNE (block_owners() ne crée un propriétaire de course QUE
-  // pour ceux-là). Si son parent est un `<li>` ou un titre (`h1`..`h6`) --
-  // les DEUX SEULS cas où le "self-check" de ce parent (le marqueur, ou
-  // Bold+filet) N'A AUCUN ÉQUIVALENT dans la remontée d'ancêtres plus bas,
-  // et où l'entrée PROPRE du parent, mixte, ne produit sinon RIEN (case
-  // (b) de build_block()) -- ET si `owner` est le tout premier enfant
-  // filtré de ce parent, c'est LUI qui porte ce contexte, exactement ce que
-  // le parent recevrait s'il n'était pas mixte. Sans cette délégation,
-  // `<li>a<ul>…</ul></li>` perdait sa puce sur "a" (prouvé par
-  // web_paint_reading_mode_a_nested_list_indents_by_two_more).
-  //
-  // ⚠️ `<ul>`/`<ol>`/`<blockquote>`/`<pre>` N'EN FONT PAS PARTIE, ET C'EST
-  // DÉLIBÉRÉ, PAS UN OUBLI :
-  //  - `<ul>`/`<ol>` : leur entrée PROPRE n'est JAMAIS dead-weight -- la
-  //    quatrième clause de l'interligne (`is_list_container &&
-  //    list_has_items`) lui donne déjà sa rangée séparatrice. Déléguer EN
-  //    PLUS à la première course (souvent un simple texte d'espacement
-  //    entre `<ul>` et son premier `<li>`, dans n'importe quel HTML
-  //    formaté à la main) donnait DEUX rangées vides au lieu d'une --
-  //    trouvé en instrumentant rebuild(), pas en le devinant.
-  //  - `<blockquote>`/`<pre>` : leur contribution (retrait+préfixe,
-  //    verbatim) a DÉJÀ un équivalent dans la remontée d'ancêtres
-  //    ci-dessous (`*an == "blockquote"`, `*an == "pre"`), qui s'applique
-  //    aussi bien à un enfant direct qu'à un descendant plus profond --
-  //    la délégation n'y ajouterait rien, seulement un second chemin vers
-  //    la même valeur.
-  // ⚠️ SEULE LA PREMIÈRE course délègue : une course SUIVANTE (après un
-  // frère de bloc) ne porte PAS une seconde fois le marqueur -- il n'y en a
-  // qu'un par `<li>`.
-  {
-    const std::optional<dom::NodeKind> genre = doc.kind(owner);
-    const bool en_ligne = genre == dom::NodeKind::Text ||
-                          (genre == dom::NodeKind::Element &&
-                           !is_block_name(doc.local_name(owner).value_or(std::string_view{})));
-    if (en_ligne) {
-      const std::optional<dom::NodeId> parent = doc.parent(owner);
-      const std::optional<std::string_view> nom_parent =
-          parent ? doc.local_name(*parent) : std::nullopt;
-      const bool parent_delegue = nom_parent && (*nom_parent == "li" || is_heading(*nom_parent));
-      if (parent_delegue && est_premier_enfant_filtre(doc, owner)) {
-        return context_of(doc, *parent, premier);
-      }
-    }
-  }
-
-  BlockContext ctx;
-  const std::string_view nom = doc.local_name(owner).value_or(std::string_view{});
+// ⚠️ ELLE S'APPLIQUE DU SOMMET DE LA CHAÎNE DE DÉLÉGATION VERS LE
+// PROPRIÉTAIRE, jamais l'inverse : `ctx.prefix` s'allonge PAR LA QUEUE, et le
+// préfixe de citation le plus INTÉRIEUR doit finir en queue -- la remontée
+// d'ancêtres, elle, préfixe PAR LA TÊTE (voir context_of()).
+void appliquer_self(const dom::Document& doc, dom::NodeId n, BlockContext& ctx) {
+  const std::string_view nom = doc.local_name(n).value_or(std::string_view{});
 
   if (is_heading(nom)) {
     ctx.attrs |= sshos::attr::Bold;
@@ -386,10 +336,10 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
   if (nom == "hr") ctx.fill_rule = true;
   if (is_list(nom)) {
     ctx.is_list_container = true;
-    // TOUR DE CORRECTION 1 (minor) : une liste SANS AUCUN <li> ne doit pas
-    // réclamer la quatrième clause de l'interligne -- voir
+    // TOUR DE CORRECTION 1 DE LA TÂCHE 8 (minor) : une liste SANS AUCUN <li>
+    // ne doit pas réclamer la quatrième clause de l'interligne -- voir
     // BlockContext::list_has_items (reading_mode.hpp).
-    for (std::optional<dom::NodeId> c = doc.first_child(owner); c; c = doc.next_sibling(*c)) {
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
       if (doc.kind(*c) == dom::NodeKind::Element && doc.local_name(*c) &&
           *doc.local_name(*c) == "li") {
         ctx.list_has_items = true;
@@ -402,7 +352,7 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
   // <li> FRÈRES. Le compte se refait à chaque reconstruction plutôt que
   // d'être gardé : un compteur mémorisé serait un second état à invalider.
   if (nom == "li") {
-    const std::optional<dom::NodeId> parent = doc.parent(owner);
+    const std::optional<dom::NodeId> parent = doc.parent(n);
     const bool ordonnee =
         parent && doc.local_name(*parent) && *doc.local_name(*parent) == "ol";
     if (ordonnee) {
@@ -413,7 +363,7 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
             *doc.local_name(*c) == "li") {
           ++rang;
         }
-        if (*c == owner) break;
+        if (*c == n) break;
       }
       ctx.marker = std::to_string(rang) + ". ";
     } else {
@@ -421,9 +371,107 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
     }
   }
 
-  // LE RETRAIT ET LE PRÉFIXE, par remontée. La remontée s'arrête à <body>.
+  if (nom == "blockquote") {
+    ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
+    ctx.prefix += "\xe2\x94\x82 ";
+  }
+}
+}  // namespace
+
+// LE CONTEXTE HÉRITÉ D'UN BLOC.
+//
+// ⚠️ L'INDENTATION DE LISTE COMPTE LES <li> ANCÊTRES, JAMAIS LES <ul>/<ol>
+// ANCÊTRES. Une première rédaction (recopiée du brief de la tâche 8) comptait
+// chaque ancêtre `is_list()` : elle donnait un retrait de 2 à un <li> de
+// PREMIER niveau, directement sous son <ul> -- faux, prouvé par
+// web_paint_reading_mode_a_list_hangs_its_continuation_rows, qui attend
+// « • alpha », SANS ESPACE EN TÊTE. Le retrait visuel d'un niveau 1 vient
+// ENTIÈREMENT de son propre marqueur ; ce n'est qu'un niveau d'imbrication
+// PLUS PROFOND -- un <li> sous un <li> -- qui doit pousser de 2 de plus.
+//
+// ⚠️ LA CHAÎNE DE DÉLÉGATION (tâche 8, tour de correction 1 ; GÉNÉRALISÉE À LA
+// TÂCHE 12). Un `<li>` ou un titre MIXTE -- au moins un enfant direct qui
+// rompt une course -- ne produit AUCUNE rangée lui-même (case (b) de
+// build_block()) : son « self-check » (le marqueur d'une puce, le gras et le
+// filet d'un titre) n'a alors AUCUN équivalent dans la remontée d'ancêtres
+// ci-dessous, et disparaîtrait avec lui. Il le DÉLÈGUE donc à son PREMIER
+// enfant filtré, qui, lui, a une entrée à soi. Le parent, en échange, ne le
+// GARDE PAS -- sans ce transfert, la puce serait comptée deux fois le jour où
+// un `<li>` mixte produit quand même une rangée (c'est exactement ce que
+// build_block() fait désormais pour un marqueur sans contenu).
+//
+// ⚠️ LA TÂCHE 8 NE DÉLÉGUAIT QU'À UN PROPRIÉTAIRE DE COURSE (nœud Texte ou
+// élément EN LIGNE), ET TROIS FORMES DE LISTE PERDAIENT SILENCIEUSEMENT LEUR
+// PUCE : `<li><pre>code</pre></li>`, `<li><h1>…</h1></li>`, et le `<li>`
+// extérieur d'une liste imbriquée SANS TEXTE NU DEVANT
+// (`<li><ul>…</ul></li>`) -- le premier enfant filtré y est un BLOC, jamais
+// une course, et rien ne déclenchait la délégation. Le critère de fin écrit du
+// jalon est « un .html local se lit : titres, paragraphes, LISTES » : une
+// liste sans puce en est un échec, pas un point de style. Cas :
+// web_paint_reading_mode_a_list_item_holding_only_a_pre_keeps_its_bullet,
+// …_only_a_heading_keeps_its_bullet, …_an_outer_list_item_without_bare_text…
+//
+// La chaîne est donc bâtie SANS regarder la nature de l'enfant, et les
+// contributions propres de ses membres se CUMULENT (`appliquer_self`
+// ci-dessus) : `<li><pre>` garde le verbatim de `<pre>` ET reçoit la puce du
+// `<li>`. Elle est courte par construction -- son maillon exige un parent
+// `<li>` ou titre, et l'analyseur HTML ferme un `<li>` ouvert sur un `<li>`
+// comme un titre ouvert sur un titre : deux maillons en pratique, jamais une
+// profondeur de document.
+//
+// ⚠️ `<ul>`/`<ol>`/`<blockquote>`/`<pre>` NE DÉLÈGUENT PAS, ET C'EST DÉLIBÉRÉ :
+//  - `<ul>`/`<ol>` : leur entrée PROPRE n'est JAMAIS dead-weight -- la
+//    quatrième clause de l'interligne (`is_list_container && list_has_items`)
+//    lui donne déjà sa rangée séparatrice. Déléguer EN PLUS à la première
+//    course (souvent un simple texte d'espacement entre `<ul>` et son premier
+//    `<li>`, dans n'importe quel HTML formaté à la main) donnait DEUX rangées
+//    vides au lieu d'une -- trouvé en instrumentant rebuild(), pas en le
+//    devinant.
+//  - `<blockquote>`/`<pre>` : leur contribution (retrait+préfixe, verbatim) a
+//    DÉJÀ un équivalent dans la remontée d'ancêtres ci-dessous, qui s'applique
+//    aussi bien à un enfant direct qu'à un descendant plus profond.
+BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeId owner,
+                                            bool premier) {
+  // LA CHAÎNE : `owner`, puis chaque ancêtre qui lui délègue son self-check.
+  // La boucle s'arrête au premier maillon manquant -- parent absent, parent
+  // qui n'est ni `<li>` ni titre, parent PUR (il produit sa propre rangée,
+  // donc il garde son self-check), ou enfant qui n'est pas le PREMIER filtré
+  // (une course SUIVANTE ne porte pas une seconde fois le marqueur : il n'y
+  // en a qu'un par `<li>`).
+  std::vector<dom::NodeId> chaine{owner};
+  for (;;) {
+    const std::optional<dom::NodeId> parent = doc.parent(chaine.back());
+    if (!parent) break;
+    const std::optional<std::string_view> np = doc.local_name(*parent);
+    if (!np || !(*np == "li" || is_heading(*np))) break;
+    if (!a_un_enfant_de_bloc(doc, *parent)) break;
+    if (!est_premier_enfant_filtre(doc, chaine.back())) break;
+    chaine.push_back(*parent);
+  }
+  const dom::NodeId sommet = chaine.back();
+
+  // LE TRANSFERT : si `owner` DÉLÈGUE lui-même (il est un `<li>` ou un titre
+  // MIXTE), il ne garde PAS son self-check -- c'est son premier enfant filtré
+  // qui le porte, et le porter aux deux endroits doublerait la puce.
+  const std::string_view nom_owner = doc.local_name(owner).value_or(std::string_view{});
+  const bool owner_delegue =
+      (nom_owner == "li" || is_heading(nom_owner)) && a_un_enfant_de_bloc(doc, owner);
+
+  BlockContext ctx;
+  for (size_t i = chaine.size(); i > 0; --i) {
+    const dom::NodeId n = chaine[i - 1];
+    if (n == owner && owner_delegue) continue;
+    appliquer_self(doc, n, ctx);
+  }
+
+  // LE RETRAIT ET LE PRÉFIXE, PAR REMONTÉE À PARTIR DU SOMMET DE LA CHAÎNE --
+  // jamais à partir d'`owner` : les maillons intermédiaires ont déjà donné
+  // leur contribution PROPRE ci-dessus, et les recompter ici ajouterait au
+  // `<pre>` d'un `<li>` le retrait de 2 de ce `<li>` EN PLUS de sa puce,
+  // alors que « le retrait visuel d'un niveau 1 vient entièrement de son
+  // propre marqueur ». La remontée s'arrête à <body>.
   bool dans_li = false;
-  for (std::optional<dom::NodeId> a = doc.parent(owner); a; a = doc.parent(*a)) {
+  for (std::optional<dom::NodeId> a = doc.parent(sommet); a; a = doc.parent(*a)) {
     const std::optional<std::string_view> an = doc.local_name(*a);
     if (!an) break;
     if (*an == "body" || *an == "html") break;
@@ -435,27 +483,26 @@ BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeI
       ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
       ctx.prefix = "\xe2\x94\x82 " + ctx.prefix;  // U+2502, prefixe le plus EXTERIEUR en tete
     }
-    // TOUR DE CORRECTION 1 : un propriétaire de COURSE (texte nu ou élément
-    // en ligne, tour de correction 1) n'est jamais nommé "pre" lui-même --
-    // `nom` est vide ou porte le nom d'un élément en ligne -- mais si son
+    // TOUR DE CORRECTION 1 DE LA TÂCHE 8 : un propriétaire de COURSE (texte nu
+    // ou élément en ligne) n'est jamais nommé "pre" lui-même -- mais si son
     // ANCÊTRE l'est (`<pre>texte<div>x</div>encore</pre>`, rare et non testé
     // mais possible), le contenu doit rester verbatim. Sans cette ligne, la
     // course hériterait de la prose (espaces réduits) au lieu du verbatim.
     if (*an == "pre") ctx.pre = true;
   }
-  if (nom == "blockquote") {
-    ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
-    ctx.prefix += "\xe2\x94\x82 ";
-  }
 
   // LA RÈGLE DE L'INTERLIGNE, TROIS CLAUSES ICI (la quatrième se décide dans
-  // build_block(), une fois le nombre de rangées connu) :
+  // build_block(), une fois le nombre de rangées connu), ET ELLE SE LIT SUR LE
+  // SOMMET, jamais sur `owner` : c'est le sommet qui occupe la position dans
+  // la fratrie de blocs.
   //   (1) positionnelle -- jamais devant le premier bloc du document ;
   //   (2) un <li> ne porte jamais d'interligne, il s'enchaîne à son frère ;
   //   (3) une liste imbriquée n'ouvre pas de ligne blanche EN PLEIN MILIEU
   //       d'une autre liste -- seule une liste de PREMIER niveau (pas
   //       `dans_li`) reçoit l'interligne qui la sépare de ce qui précède.
-  ctx.leading_blank = !premier && nom != "li" && !(is_list(nom) && dans_li);
+  const std::string_view nom_sommet = doc.local_name(sommet).value_or(std::string_view{});
+  ctx.leading_blank =
+      !premier && nom_sommet != "li" && !(is_list(nom_sommet) && dans_li);
   return ctx;
 }
 
@@ -844,6 +891,22 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
     // NI CONTENU NI SÉPARATEUR (un bloc réduit à des blancs) -- sauf la
     // rangée vide de l'interligne, posée plus bas si la quatrième clause
     // (propriétaire de liste) le demande.
+    //
+    // ⚠️ TÂCHE 12 -- SAUF UN MARQUEUR, ET CE N'EST PAS DU STYLE. Un `<li>`
+    // dont TOUT le contenu est parti dans des blocs enfants
+    // (`<li><ul>…</ul></li>`) ou qui est réduit à du blanc n'a aucun glyphe à
+    // lui, et sa puce disparaissait donc SILENCIEUSEMENT : le critère de fin
+    // écrit du jalon est « un .html local se lit : titres, paragraphes,
+    // LISTES ». La rangée porte les décorations et RIEN d'autre -- toutes
+    // (Style{}, kNullNode, kNoSource), donc invisible à text_in_range() et à
+    // source_at(), exactement comme n'importe quelle puce.
+    // ⚠️ `b.rows.empty()` : cette branche est REJOUÉE à chaque reprise d'un
+    // bloc interrompu, et sans elle la puce s'empilerait une fois par
+    // tentative. `ctx.marker` n'est non vide que sur un `<li>` (ou sur le
+    // premier enfant filtré auquel il délègue, voir context_of()).
+    if (!ctx.marker.empty() && b.rows.empty()) {
+      b.rows.push_back(make_row(ctx, /*premiere=*/true, std::vector<Glyph>{}, 0, 0));
+    }
   } else if (!continuer_repli(ctx, cols, ctx.pre, in, r, b)) {
     return Halt::Stopped;
   }
