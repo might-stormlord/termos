@@ -323,3 +323,68 @@ TEST(web_host_write_reports_the_quota_instead_of_swallowing_it) {
   CHECK(h.call_method(doc.root(), "write", {HostValue{std::string("x")}}, out)
         == HostStatus::Throws);
 }
+
+TEST(web_host_append_child_with_a_dead_handle_is_rejected) {
+  // GARDE RÉELLE, PAS UN VŒU (tour de correction 1) : sans elle,
+  // insert_before() la refuse déjà, mais avec un statut DIFFÉRENT (Throws
+  // au lieu de StaleHandle) -- ce cas discrimine PRÉCISÉMENT ce statut.
+  Document doc;
+  DomHost h(doc);
+  NodeId parent, mort;
+  {
+    Mutation m(doc);
+    parent = m.create_element("div", SourceSpan{});
+    CHECK(m.insert_before(doc.root(), parent, kNullNode));
+    mort = m.create_element("i", SourceSpan{});
+    CHECK(m.insert_before(parent, mort, kNullNode));
+    CHECK(m.remove(mort));
+    CHECK(m.destroy(mort));
+  }
+  HostValue out;
+  CHECK(h.call_method(parent, "appendChild", {HostValue{mort}}, out) == HostStatus::StaleHandle);
+}
+
+TEST(web_host_remove_child_with_a_dead_handle_is_rejected) {
+  // MÊME RAISON QUE CI-DESSUS, CÔTÉ removeChild.
+  Document doc;
+  DomHost h(doc);
+  NodeId parent, mort;
+  {
+    Mutation m(doc);
+    parent = m.create_element("div", SourceSpan{});
+    CHECK(m.insert_before(doc.root(), parent, kNullNode));
+    mort = m.create_element("i", SourceSpan{});
+    CHECK(m.insert_before(parent, mort, kNullNode));
+    CHECK(m.remove(mort));
+    CHECK(m.destroy(mort));
+  }
+  HostValue out;
+  CHECK(h.call_method(parent, "removeChild", {HostValue{mort}}, out) == HostStatus::StaleHandle);
+}
+
+TEST(web_host_remove_child_refuses_a_child_of_another_parent_and_leaves_it_attached) {
+  // L'EXPLOIT (tour de correction 1) : SANS le garde `parent(c) != self`,
+  // e2.removeChild(c) DÉTACHE SILENCIEUSEMENT c de son VRAI parent e1 --
+  // Mutation::remove() ne vérifie QUE que `c` a un parent, jamais LEQUEL.
+  // Pas une erreur, un détachement muet du MAUVAIS nœud. La garde doit
+  // refuser ET laisser c attaché : c'est CE POINT-LÀ qu'il faut vérifier,
+  // pas seulement le code de retour Throws.
+  Document doc;
+  DomHost h(doc);
+  NodeId e1, e2, c;
+  {
+    Mutation m(doc);
+    e1 = m.create_element("e1", SourceSpan{});
+    e2 = m.create_element("e2", SourceSpan{});
+    c = m.create_element("c", SourceSpan{});
+    CHECK(m.insert_before(doc.root(), e1, kNullNode));
+    CHECK(m.insert_before(doc.root(), e2, kNullNode));
+    CHECK(m.insert_before(e1, c, kNullNode));
+  }
+  HostValue out;
+  CHECK(h.call_method(e2, "removeChild", {HostValue{c}}, out) == HostStatus::Throws);
+  // LE POINT QUE L'EXPLOIT DÉTRUIT : c reste vivant ET attaché à e1, pas à
+  // e2, pas détaché.
+  CHECK(doc.alive(c));
+  CHECK(doc.parent(c) == std::optional<NodeId>(e1));
+}
