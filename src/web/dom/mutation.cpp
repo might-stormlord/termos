@@ -175,8 +175,15 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   // `Document::child_named()` et `ReadingModeBuilder::gather()`, dont AUCUN ne
   // consulte `Interrupt` : ni Halt::Stopped, ni le budget de 100 ms, ni le
   // superviseur du harnais ne s'appliquent. Mesuré : `timeout 5` -> rc=124.
-  // ⚠️ L'APPELANT QUI RENDAIT CE CYCLE ATTEIGNABLE EST NOMMÉ : DomHost::
-  // insertBefore, tâche 10, où `p.insertBefore(x, x)` est un motif ordinaire.
+  // ⚠️ CORRIGÉ À LA TÂCHE 10 : CE PARAGRAPHE NOMMAIT `DomHost::insertBefore`
+  // COMME L'APPELANT QUI RENDRAIT CE CYCLE ATTEIGNABLE, « où p.insertBefore(x,
+  // x) est un motif ordinaire ». Ce verbe N'EXISTE PAS -- la surface posée par
+  // la tâche 10 (host.hpp) n'expose qu'`appendChild`, dont le `before` passé à
+  // `insert_before()` est TOUJOURS `kNullNode`, jamais une référence choisie
+  // par l'appelant : `p.insertBefore(x, x)` reste HORS DE PORTÉE de DomHost.
+  // Ce garde reste donc discriminé comme à la tâche 2, PAR
+  // web_dom_inserting_a_child_before_itself_is_a_no_op_and_never_makes_a_cycle
+  // (tests/test_web_dom.cpp), pas par un chemin de DomHost.
   // NOTER L'ORDRE : ce refus vient APRÈS la validation de `before`, pour qu'un
   // `child` qui n'est pas déjà enfant de `parent` reste REFUSÉ (faux), et non
   // accepté en silence.
