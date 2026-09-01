@@ -1045,3 +1045,67 @@ TEST(web_paint_reading_mode_wraps_at_every_width_down_to_the_floor) {
     CHECK(tout.find("zeta") != std::string::npos);
   }
 }
+
+// ----------------------------------------------------------------------------
+// TOUR DE CORRECTION 1 : L'ORDRE DU TEXTE NU DANS UN CONTENEUR MIXTE.
+// ----------------------------------------------------------------------------
+
+// ⚠️ LE DÉFAUT IMPORTANT DU TOUR DE CORRECTION 1, HÉRITÉ TEL QUEL DU
+// PSEUDOCODE DU BRIEF (comme les trois Critical de la tâche 2) : block_owners()
+// ne traitait QUE les éléments comme propriétaires de bloc, jamais le texte
+// nu. `<body>hello<p>world</p>bye</body>` faisait donc gather() par <body>
+// lui-même sur TOUT son contenu en ligne direct -- « hello » ET « bye »
+// CONCATÉNÉS SANS SÉPARATEUR, et affichés AVANT <p>world</p> puisque <body>
+// est TOUJOURS le premier propriétaire de la liste. Peint « hellobye » /
+// « world » au lieu de « hello » / « world » / « bye » -- un texte qui
+// change d'ordre à l'écran, le pire défaut possible pour un mode lecture.
+TEST(web_paint_reading_mode_bare_text_around_a_block_keeps_its_order) {
+  Lu l("hello<p>world</p>bye", 40);
+  CHECK_EQ(row_text(l.list(), 0), std::string("hello"));
+  CHECK_EQ(row_text(l.list(), 1), std::string(""));
+  CHECK_EQ(row_text(l.list(), 2), std::string("world"));
+  CHECK_EQ(row_text(l.list(), 3), std::string(""));
+  CHECK_EQ(row_text(l.list(), 4), std::string("bye"));
+}
+
+// LE MÊME DÉFAUT, EN LIGNE PLUTÔT QU'AU FIL DU TEXTE NU : un élément en ligne
+// directement sous <body>, entre deux blocs, doit garder sa place et son
+// style -- pas seulement un nœud Texte.
+TEST(web_paint_reading_mode_bare_inline_content_around_a_block_keeps_its_order) {
+  Lu l("<em>hello</em><p>world</p><strong>bye</strong>", 40);
+  CHECK_EQ(row_text(l.list(), 0), std::string("hello"));
+  CHECK((attrs_at(l.list(), 0, 0) & sshos::attr::Italic) != 0);
+  CHECK_EQ(row_text(l.list(), 2), std::string("world"));
+  CHECK_EQ(row_text(l.list(), 4), std::string("bye"));
+  CHECK((attrs_at(l.list(), 4, 0) & sshos::attr::Bold) != 0);
+}
+
+// UN ÉLÉMENT INCONNU NICHÉ DANS UN <p> NE DOIT PAS SCINDER LE PARAGRAPHE : le
+// tour de correction 1 a d'abord scindé `<p>Un element <inconnu>x</inconnu>
+// est un conteneur transparent.</p>` en DEUX blocs séparés -- régression sur
+// le golden web_lecture_emphase, déjà vérifié correct au tour précédent.
+// `rompt_une_course()` distingue un tag NOMMÉ (qui scinde) d'un tag INCONNU
+// (qui gagne sa propre rangée mais NE scinde PAS son conteneur).
+TEST(web_paint_reading_mode_an_unknown_element_does_not_split_its_paragraph) {
+  Lu l("<p>Un debut <inconnu>x</inconnu> une fin.</p>", 40);
+  CHECK_EQ(row_text(l.list(), 0), std::string("Un debut une fin."));
+  CHECK_EQ(row_text(l.list(), 1), std::string(""));
+  CHECK_EQ(row_text(l.list(), 2), std::string("x"));
+}
+
+// MINOR DU TOUR DE CORRECTION 1 : une liste TOTALEMENT VIDE (aucun <li>) ne
+// doit ouvrir QU'UNE seule rangée vide, jamais deux -- un trou de la
+// quatrième clause du brief (`is_list_container` seul, sans vérifier qu'elle
+// a au moins un <li>), qui ouvrait sa propre séparatrice PUIS laissait le
+// bloc suivant, la croyant être du contenu réel, ouvrir la sienne à son tour.
+TEST(web_paint_reading_mode_a_fully_empty_list_opens_only_one_blank_row) {
+  Lu milieu("<p>avant</p><ul></ul><p>apres</p>", 40);
+  CHECK_EQ(row_text(milieu.list(), 0), std::string("avant"));
+  CHECK_EQ(row_text(milieu.list(), 1), std::string(""));
+  CHECK_EQ(row_text(milieu.list(), 2), std::string("apres"));
+  CHECK_EQ(milieu.list().height(), uint32_t(4));
+
+  Lu fin("<p>avant</p><ul></ul>", 40);
+  CHECK_EQ(row_text(fin.list(), 0), std::string("avant"));
+  CHECK_EQ(fin.list().height(), uint32_t(2));
+}

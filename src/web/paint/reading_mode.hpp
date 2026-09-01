@@ -31,6 +31,12 @@ struct BlockContext {
   bool rule_under = false;    // h1 et h2 seulement
   bool fill_rule = false;     // <hr> : la rangée EST le filet
   bool is_list_container = false;  // <ul>/<ol> eux-mêmes
+  // ⚠️ TOUR DE CORRECTION 1. Un <ul>/<ol> SANS AUCUN <li> ne doit PAS
+  // réclamer la quatrième clause de l'interligne : sans ce champ, une liste
+  // vide ouvre sa propre rangée vide (clause 4, "propriétaire <ul>/<ol>")
+  // PUIS le bloc suivant, la croyant être du contenu réel, ouvre LA SIENNE
+  // -- deux rangées vides au lieu d'une, en milieu de document comme en fin.
+  bool list_has_items = false;
 };
 
 class ReadingModeBuilder {
@@ -109,6 +115,18 @@ class ReadingModeBuilder {
   [[nodiscard]] static std::vector<dom::NodeId> block_owners(const dom::Document& doc);
   [[nodiscard]] static BlockContext context_of(const dom::Document& doc, dom::NodeId owner,
                                                bool premier);
+
+  // ⚠️ TOUR DE CORRECTION 1. VRAI ssi `n` a au moins un enfant DIRECT
+  // d'ÉLÉMENT de bloc -- c'est ce qui distingue un conteneur MIXTE (du texte
+  // nu ou de l'inline directement à côté d'un bloc, ex. `<body>hello<p>
+  // world</p>bye</body>`) d'un conteneur PUR (tout son contenu direct est en
+  // ligne, ex. n'importe quel `<p>texte</p>` ordinaire). Un conteneur mixte
+  // se scinde en COURSES (block_owners()) et ne rassemble RIEN lui-même
+  // (build_block()) : sans cette distinction, `<body>` rassemblerait « hello »
+  // et « bye » lui-même, EN PLUS des propriétaires de course qui les
+  // couvrent déjà -- doublé, et dans le mauvais ordre (« hellobye » avant
+  // « world »).
+  [[nodiscard]] static bool a_un_enfant_de_bloc(const dom::Document& doc, dom::NodeId n);
 
   // `dernier` et `contenu_avant` portent la rangée de FIN de document
   // (justifiée empiriquement, voir Block::built_at_last) : le dernier
