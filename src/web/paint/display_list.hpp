@@ -197,7 +197,10 @@ class DisplayList {
   // instant (bloc complet, partiel après un Stop, ou pas encore reconstruit)
   // sans aucun état mis en cache. reindex() existe pour que les points
   // d'appel soient posés au bon endroit le jour où un état qui en a besoin
-  // apparaît -- CE COMMENTAIRE DOIT ÊTRE RETIRÉ ce jour-là, et pas avant.
+  // apparaît -- APPELANT DE PRODUCTION ATTENDU : TÂCHE 8 (le mode lecture
+  // complet, qui ajoute l'interligne et le style par élément à Block, deux
+  // états qui pourraient vouloir un cache de hauteurs). CE COMMENTAIRE DOIT
+  // ÊTRE RETIRÉ ce jour-là, et pas avant.
   void reindex() {}
 
   std::vector<Block> blocks_;

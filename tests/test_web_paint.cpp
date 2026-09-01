@@ -647,19 +647,15 @@ TEST(web_paint_incremental_matches_a_full_rebuild_under_random_mutations) {
 // la source (au 256ᵉ poll(), interrupt.hpp:kPollInterval) trouve déjà un
 // `Stop` en attente.
 //
-// ⚠️ TroisParagraphes NE SUFFIT PAS ICI, ET C'EST MESURÉ (même command que la
-// déviation du cas de reprise, ci-dessus) : à peine 76 appels à poll() pour
-// un rebuild() complet, jamais 256 -- l'interruption ne se déclencherait
-// JAMAIS et ce cas passerait au vert sans avoir rien exercé. Il faut aussi
-// éviter l'écueil inverse : UN SEUL bloc dont la construction dépasse à elle
-// seule 256 polls ne convergerait JAMAIS sous ce pire cas, quel que soit le
-// nombre de tours -- la reprise de cette tâche est GRANULAIRE PAR BLOC, pas
-// par rangée ni par glyphe (§10.2 : « repartir des blocs encore périmés »),
-// et un bloc qu'une seule rafale ne laisse jamais terminer resterait périmé
-// pour toujours. QUARANTE petits paragraphes (24 caractères non-espace
-// chacun, tous individuellement bien sous 256) : chaque tour interrompu
-// achève donc TOUJOURS au moins un bloc de plus avant de buter sur le budget
-// -- MESURÉ : 5 tours pour converger, les 40 blocs rebâtis, jamais plus.
+// ⚠️ TroisParagraphes NE SUFFIT PAS ICI, ET C'EST MESURÉ (même commande que
+// la déviation du cas de reprise, ci-dessus) : à peine 76 appels à poll()
+// pour un rebuild() complet, jamais 256 -- l'interruption ne se
+// déclencherait JAMAIS et ce cas passerait au vert sans avoir rien exercé.
+// QUARANTE petits paragraphes (24 caractères non-espace chacun) : plusieurs
+// blocs, aucun ne dépassant lui seul le budget d'un poll -- MESURÉ : 5 tours
+// pour converger, les 40 blocs rebâtis, jamais plus. Ce cas exerce donc la
+// reprise INTER-blocs ; le cas suivant, avec un unique bloc plus grand
+// qu'un budget de poll, exerce la reprise INTRA-bloc (tour de correction 1).
 TEST(web_paint_reading_mode_a_continuous_burst_of_stop_still_converges) {
   dom::Document doc;
   dom::Mutation mut(doc);
@@ -706,6 +702,71 @@ TEST(web_paint_reading_mode_a_continuous_burst_of_stop_still_converges) {
   paint::DisplayList complete;
   Interrupt libre;
   CHECK(plein.rebuild(doc, 8, libre, complete) == Halt::Done);
+  REQUIRE_EQ(l.height(), complete.height());
+  for (uint32_t y = 0; y < l.height(); ++y) CHECK_EQ(row_text(l, y), row_text(complete, y));
+}
+
+// LE CONTRE-EXEMPLE DU RELECTEUR, TOUR DE CORRECTION 1 : UN SEUL PARAGRAPHE
+// ORDINAIRE, PAS DE BALISE EXOTIQUE. 80 mots (~395 octets, largement plus que
+// les 256 non-espace de kPollInterval) dans un unique <p> : avant ce tour de
+// correction, ce cas ne convergeait JAMAIS sous after_n_polls(0) recréée à
+// chaque tentative -- MESURÉ, 5000 tours, toujours Halt::Stopped,
+// blocks_rebuilt_for_tests() == 0 -- parce que le rassemblement de CE bloc
+// (gather(), à l'époque) dépassait à lui seul le budget d'un poll, et
+// recommençait de zéro à chaque tentative sans qu'aucune estampille ne s'en
+// souvienne. `en_cours_` (reading_mode.hpp) ferme ce trou : le rassemblement
+// ET le repli d'un bloc encore périmé reprennent exactement où ils se sont
+// arrêtés -- le nœud texte, l'octet, la rangée -- au lieu de tout refaire.
+// MESURÉ APRÈS CE TOUR DE CORRECTION : converge en 2 tours.
+TEST(web_paint_reading_mode_an_ordinary_paragraph_survives_a_continuous_burst) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId html = mut.create_element("html", {0, 0});
+  CHECK(mut.insert_before(doc.root(), html, dom::kNullNode));
+  const dom::NodeId head = mut.create_element("head", {0, 0});
+  CHECK(mut.insert_before(html, head, dom::kNullNode));
+  const dom::NodeId body = mut.create_element("body", {0, 0});
+  CHECK(mut.insert_before(html, body, dom::kNullNode));
+
+  // UN TEXTE ORDINAIRE, PAS UNE RÉPÉTITION DÉGÉNÉRÉE D'UN SEUL MOT : vingt
+  // mots français distincts, répétés en boucle jusqu'à quatre-vingts --
+  // exactement la forme du contre-exemple du relecteur.
+  static const char* kMots[] = {"le",    "chat",     "noir",  "dort",       "sur",
+                                "le",    "tapis",    "rouge", "pendant",    "que",
+                                "la",    "pluie",    "tombe", "doucement",  "sur",
+                                "le",    "toit",     "de",    "la",         "maison"};
+  std::string texte;
+  for (int i = 0; i < 80; ++i) {
+    if (i) texte += ' ';
+    texte += kMots[i % 20];
+  }
+  const dom::NodeId p = mut.create_element("p", {0, 3});
+  CHECK(mut.insert_before(body, p, dom::kNullNode));
+  const dom::NodeId t = mut.create_text(texte, {3, 3 + texte.size()});
+  CHECK(mut.insert_before(p, t, dom::kNullNode));
+
+  paint::ReadingModeBuilder b;
+  paint::DisplayList l;
+
+  uint32_t tours = 0;
+  Halt h = Halt::Stopped;
+  while (h == Halt::Stopped) {
+    ++tours;
+    // 200, PAS 1000 : ce cas doit rougir vite s'il régresse. La reprise
+    // inter-blocs (cas précédent) garde 1000 parce qu'elle borne un nombre
+    // de blocs ; celui-ci porte sur UN SEUL bloc, et 2 tours suffisent.
+    REQUIRE(tours < 200u);
+    Interrupt coupe = after_n_polls(0);   // s'arme à la première consultation, CHAQUE tour
+    h = b.rebuild(doc, 30, coupe, l);
+  }
+  CHECK(h == Halt::Done);
+  CHECK(tours < 10u);
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(1));
+
+  paint::ReadingModeBuilder plein;
+  paint::DisplayList complete;
+  Interrupt libre;
+  CHECK(plein.rebuild(doc, 30, libre, complete) == Halt::Done);
   REQUIRE_EQ(l.height(), complete.height());
   for (uint32_t y = 0; y < l.height(); ++y) CHECK_EQ(row_text(l, y), row_text(complete, y));
 }
