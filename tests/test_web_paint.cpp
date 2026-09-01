@@ -1273,11 +1273,25 @@ TEST(web_paint_reading_mode_a_long_ordered_list_is_not_quadratic) {
 // placé après elle, n'était JAMAIS peint -- mesuré : à 3 et à 4 colonnes,
 // six rangées `  │` et ZÉRO caractère de contenu, pendant que le commentaire
 // de continuer_repli() affirmait « rien ne se perd ».
+// ⚠️ IL PASSE PAR LA GRILLE PEINTE, ET C'EST LA MOITIÉ QUI COMPTE : la
+// troncature n'est pas dans la liste d'affichage, elle est dans
+// `HtmlPage::paint()` (`if (x + w > cols_) break;`). Un cas qui lirait
+// `DisplayList::row()` verrait le contenu et resterait VERT pendant que
+// l'écran, lui, ne montre rien -- vérifié en retirant la garde.
 TEST(web_paint_reading_mode_a_quote_keeps_a_column_for_its_content) {
   for (uint16_t cols : {uint16_t(3), uint16_t(4), uint16_t(5), uint16_t(8)}) {
-    Lu l("<blockquote>abc def</blockquote>", cols);
+    HtmlPage page("<blockquote>abc def</blockquote>", "utf-8",
+                  *parse_url("file:///q.html"));
+    Interrupt none;
+    CHECK(page.layout(cols, none) == Halt::Done);
+    Grid g;
+    page.paint(g, 0, 12);
     std::string tout;
-    for (uint32_t y = 0; y < l.list().height(); ++y) tout += row_text(l.list(), y);
+    for (const WireRow& r : g.rows_data) {
+      for (const WireRun& run : r.runs) {
+        for (uint16_t k = 0; k < run.count; ++k) tout += sshos::encode_utf8(run.ch);
+      }
+    }
     bool vu = false;
     for (const char c : tout) {
       if (c == 'a' || c == 'b' || c == 'c' || c == 'd' || c == 'e' || c == 'f') vu = true;
