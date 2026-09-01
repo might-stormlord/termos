@@ -30,22 +30,11 @@ class Mutation {
   // d'Internet ; une limite de ressource est un REFUS, pas une mort.
   [[nodiscard]] NodeId create_element(std::string_view local_name, SourceSpan span);
   [[nodiscard]] NodeId create_text(std::string_view data, SourceSpan span);
-  // ⚠️ ORPHELINE DÉCLARÉE DE PRODUCTION, MAIS EXERCÉE PAR UN CAS. Le tokeniseur
-  // de cette tâche ne produit pas de `CommentToken` -- l'état BogusComment
-  // avale `<!--x-->` --, donc `TreeBuilder` ne l'appelle pas ; son appelant de
-  // production est `TreeBuilder::on(const CommentToken&)`, TÂCHE 6. Elle reste
-  // livrée, à la différence du groupe doctype qui a été coupé (constat I4 de la
-  // revue), parce qu'elle N'EST PAS FERMÉE SUR ELLE-MÊME : elle est le seul
-  // producteur de `NodeKind::Comment`, et la branche `Comment` d'`append_data()`
-  // est un comportement RÉEL qu'un cas fige -- son mutant est TUÉ.
-  // ⚠️ ET LA JUSTIFICATION EST CORRIGÉE : j'avais d'abord invoqué AUSSI le saut
-  // des nœuds Comment dans `ReadingModeBuilder::gather()`. C'était FAUX -- son
-  // mutant SURVIT, parce que ce saut est redondant avec le `if (*k != Text)`
-  // trois lignes plus bas, qui écarte déjà tout ce qui n'est ni Element ni
-  // Text. Seule la branche d'`append_data()` porte l'argument. Un raisonnement
-  // faux qui aboutit à la bonne conclusion se retourne contre le lecteur
-  // suivant, donc il est réécrit plutôt que laissé.
-  // CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6.
+  // APPELANT DE PRODUCTION : `TreeBuilder::on(const CommentToken&)`
+  // (tree_builder.cpp), arrivé à la TÂCHE 6 comme annoncé. Le paragraphe qui
+  // la déclarait sans appelant portait l'exigence explicite de son propre
+  // retrait ce jour-là ; le recompte de la TÂCHE 12 l'a trouvé encore en
+  // place, et l'applique. Elle est le seul producteur de `NodeKind::Comment`.
   [[nodiscard]] NodeId create_comment(std::string_view data, SourceSpan span);
 
   // ---- LE DOCTYPE, RECRÉÉ PAR CETTE TÂCHE AVEC UN CINQUIÈME PARAMÈTRE.
@@ -95,6 +84,12 @@ class Mutation {
   // garde text_in_range() exact sur un texte produit par mille jetons.
   [[nodiscard]] bool append_data(NodeId text_node, std::string_view data, SourceSpan span);
 
+  // ⚠️ ORPHELINE DÉCLARÉE N° 5 DU §15.1, ET IL FAUT DIRE « EN CHAÎNE » :
+  // son unique appelant est `DomHost::set_property(n, "textContent")` sur un
+  // nœud Text/Comment (host.cpp), et `DomHost` lui-même n'a aucun
+  // constructeur de production (voir host.hpp). `atteignabilite.py` la nomme,
+  // et c'est par cette chaîne-là. RETIRER CE PARAGRAPHE le jour où `web/bind`
+  // construit un `DomHost`.
   // APPELANT DE PRODUCTION EN CHAÎNE (tâche 10) : DomHost::set_property(n,
   // "textContent") sur un nœud Text/Comment, lui-même éteint jusqu'au J3 --
   // c'est le SEUL appelant de ce verbe au J2 (host.cpp), et c'est ce qui
@@ -111,7 +106,7 @@ class Mutation {
   // ---- DESTRUCTION DÉFINITIVE : libère le créneau et INCRÉMENTE `gen` (en
   // sautant zéro). C'est elle, et elle seule, qui donne son sens à NodeId::gen.
   //
-  // ⚠️ ORPHELINE DE PRODUCTION PARTIELLEMENT LEVÉE (tâche 10), ET DIVERGENCE
+  // ⚠️ ORPHELINE DÉCLARÉE N° 6 DU §15.1, PARTIELLEMENT LEVÉE (tâche 10), ET DIVERGENCE
   // DÉCLARÉE PAR RAPPORT À CE QU'ANNONÇAIT CE PARAGRAPHE : le brief de la
   // tâche 10 posait `DomHost::set_property(n, "textContent")` sur un
   // Element en termes de `clear_children()`, qui ne fait que DÉTACHER

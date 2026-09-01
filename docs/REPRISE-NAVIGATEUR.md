@@ -1,4 +1,11 @@
-# Reprise du navigateur — jalon 1 « la fenêtre et le tuyau »
+# Reprise du navigateur — jalons 1 et 2
+
+> **Deux jalons, un seul dossier.** Les §1 à §8 sont le **jalon 1**, « la fenêtre et le
+> tuyau » (22 août 2026). Les §9 à §12, après le trait horizontal, sont le **jalon 2**,
+> « l'arbre, et une page qui se lit » (1er septembre 2026). Les pièges du §4 valent encore
+> tous ; le §10 en ajoute, il n'en remplace aucun.
+
+## Jalon 1 — « la fenêtre et le tuyau »
 
 Ce dossier nait le 22 août 2026, à la fin du jalon 1, **pas quand il sera illisible** (§13 de
 la spec). `docs/REPRISE.md` fait déjà près de 1 900 lignes et le chantier navigateur sera,
@@ -306,6 +313,392 @@ cinq rapports de tranche.
 
 ---
 
-*Ce document est tenu par la tâche 12 du plan `2026-08-21-navigateur-j1-fenetre-et-tuyau`.
-Le prochain jalon qui touche `src/web/` ou `src/apps/browser/` doit relire au minimum ce
-fichier et le §6 (bilan) avant d'écrire la moindre ligne — et le recompter, jamais le citer.*
+*Les §1 à §8 sont tenus par la tâche 12 du plan
+`2026-08-21-navigateur-j1-fenetre-et-tuyau`. Ils décrivent l'état à la fin du jalon 1 ; ce qui
+suit les met à jour sans les réécrire.*
+
+---
+
+## Jalon 2 — « l'arbre, et une page qui se lit » (1er septembre 2026)
+
+**État : le jalon 2 est livré.** Un `.html` local s'ouvre dans le Navigateur et **se lit** —
+titres, paragraphes, listes, `blockquote`, `pre`, emphase — et ses liens se suivent **au clic**.
+Le tokeniseur a ses 77 états, le DOM est une arène à poignées dont `Mutation` est la porte
+d'écriture unique, `<script>` **suspend l'analyseur pour de vrai** (sans exécuter quoi que ce
+soit) et le dit à l'écran, le pont d'objet hôte existe, et l'historique (`<`, `>`, F5)
+fonctionne. Treize tâches (0 à 12).
+
+⚠️ **Et ce qu'il ne fait toujours pas, dit ici parce qu'on l'a promis à l'ouverture** : le
+navigateur **lit** des pages, il ne les **peint** pas. Aucune couleur, aucune image, aucune
+feuille de style, **aucun script exécuté**. Une page du web réel s'affiche en noir et blanc,
+sans colonnes. Le mode lecture n'est pas jetable — il reste le repli pour `text/plain`, la base
+de l'arbre d'accessibilité, et le rendu du jour où la mise en page rendra les armes. **La
+première vraie page en couleurs, c'est le jalon 4** ; l'objet du jalon 3 est d'y arriver avec
+chaque couture de celui-ci **enfin appelée**.
+
+**Documents amont du jalon 2 :**
+1. `docs/superpowers/specs/2026-08-23-jalon-2-navigateur-design.md` — la spec du jalon.
+2. `docs/superpowers/plans/2026-08-27-navigateur-j2-larbre.md` — le plan, treize corps.
+3. `.superpowers/sdd/2026-08-27-navigateur-j2-larbre/task-12-report.md` — le rapport de mesure
+   de la tâche 12 (celle qui a écrit ces sections), avec chaque commande et chaque sortie.
+
+---
+
+## 9. Bilan du jalon 2 — mesuré, pas cité
+
+⚠️ **Aucun compte de tests n'est écrit nulle part** dans le code, les scripts ou la CI : le
+critère est « zéro échec ». Le bilan du jalon 1 avait divisé une trame de **terminal entier**
+par un compte de cellules de **contenu seul** et annoncé **1,30×** au lieu de **1,00×**. Les
+commandes ci-dessous sont celles à **rejouer**, jamais des chiffres à recopier.
+
+| Mesure | Valeur (1er septembre 2026) | Commande |
+|---|---|---|
+| Tâches | **13** (0 à 12) | `ls .superpowers/sdd/2026-08-27-navigateur-j2-larbre/task-*-brief.md \| wc -l` |
+| Cas de test, total dépôt | **1 828** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **249** (1 828 − 1 579) | la même commande sur un `git archive ded33ea` déplié dans `/var/tmp/essai_bal` |
+| Suite, Release | **1 828 cas, 0 en échec**, **39,9 s** | `./build-release/termos_tests` |
+| Suite, ASan/UBSan | **1 828 cas, 0 en échec**, **3 min 16 s**, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| Fuzz du tokeniseur, Release | **1 000 000 itérations, 0 plantage**, 99 s | `TERMOS_FUZZ_ITERS=1000000 TERMOS_TEST_TIMEOUT_MS=900000 ./build-release/termos_tests web_html_fuzz_` |
+| Fuzz du tokeniseur, ASan/UBSan | **100 000 itérations, 0 plantage, 0 fuite**, 12 min 31 s | même commande sur `build-debug`, `TERMOS_FUZZ_ITERS=100000` |
+
+⚠️ **`TERMOS_TEST_TIMEOUT_MS` N'EST PAS FACULTATIF SUR LA LIGNE DE FUZZ.** Le superviseur de
+délai du harnais coupe à **30 000 ms** par cas ; à un million de tirages le fuzz met ~99 s et
+**échoue sur le délai, pas sur une propriété** — `FAIL … timeout : le cas n'a pas rendu la main
+en 30000 ms`. Un lecteur pressé lirait ça comme un défaut du tokeniseur.
+
+### Mutations — la campagne du jalon
+
+| | |
+|---|---|
+| Mutations jouées | **23** |
+| … mortes au premier tour | **21** |
+| … survivantes devenues des cas | **1** (M11bis) |
+| … équivalences déclarées sur place | **0** |
+| … invalides (`-Werror`) | **1** (M19, dans sa forme d'origine) |
+| Rejeu après correctifs | **23 jouées, 23 mortes, 0 survivante** |
+
+- **M11bis — `resume_after_script()` ne revalide plus la pile d'éléments ouverts.** Seule
+  survivante réelle, et un **vrai trou de test** : la méthode
+  `TreeBuilder::revalidate_open_elements()` avait son cas direct depuis la tâche 6, mais **son
+  appel** depuis le chemin de reprise n'en avait aucun. Devenue le cas
+  `web_html_parser_resuming_drops_the_open_elements_that_died_meanwhile` — qui suspend sur un
+  `<script>`, tue un élément ouvert **par la porte** (`Mutation::destroy()`, exactement le verbe
+  que `DomHost` prêtera au script au J3), puis reprend.
+  ⚠️ **Et il a fallu deux rédactions**, parce que le commentaire de
+  `revalidate_open_elements()` (`tree_builder.cpp`) affirme « retirer un élément détache tout
+  son sous-arbre, donc tout ce qui est au-dessus de lui dans la pile est mort aussi ».
+  **C'est faux** : `Mutation::destroy()` écrit noir sur blanc « LES ENFANTS SURVIVENT,
+  DÉTACHÉS ». Tuer un ancêtre laisse donc le **sommet** de la pile VIVANT, et le balayage —
+  qui s'arrête au premier vivant en partant du sommet — ne dépile rien. La première version du
+  cas, écrite sur cette phrase, était **verte avec l'appel retiré comme sans lui**. Le cas final
+  tue le sommet.
+- **M19 — `clamp_title(brut)` → `std::string(brut)` NE COMPILE PAS.** `clamp_title()` vit dans
+  un espace de noms **anonyme** ; la priver de son unique appelant déclenche
+  `-Werror=unused-function`. Ce n'est **pas une survivante**, c'est une mutation **invalide** —
+  la distinction que le harnais exige. Reformulée en mutant le **corps**
+  (`return std::string(t.substr(0, n));` → `return std::string(t);`), elle est **morte**.
+- ⚠️ **Aucune mutation ne visait `tokenizer.cpp` ni `tree_builder.cpp`.** La prédiction du §16.4
+  du plan — « taux de mise à mort proche de 100 % dans le tokeniseur, bas dans `TreeBuilder`,
+  où la récupération d'erreur a des branches équivalentes par construction » — **n'est donc ni
+  confirmée ni infirmée par cette campagne**. Dit ici plutôt que laissé croire.
+
+### Deux comptes que le plan rendait douteux, recomptés
+
+| Ce que le plan écrit | Ce que la mesure dit |
+|---|---|
+| « les **37** sites `layout(` de `test_web_page.cpp` » (§5.1 de la spec, table des treize tâches) | **37 est le compte de la CHAÎNE**, à `ded33ea` : `grep -o 'layout(' → 37`, `grep -o '\.layout(' → 29`, et **8** occurrences sur des lignes de commentaire (29 + 8 = 37, sans reste). **Le plan avait raison sur le nombre et flou sur ce qu'il comptait.** Aujourd'hui, après le jalon : **53** / **45** / **8**. |
+| « **neuf sur onze** » (§8.4 : les verbes de `Mutation` qui ont un appelant de production au J2) | **NEUF SUR ONZE, VÉRIFIÉ — le plan a raison.** `create_element`, `create_text`, `create_comment`, `create_doctype`, `insert_before`, `set_attr`, `append_data` (les sept de `TreeBuilder`), plus `clear_children` (`html_page.cpp:125`, redémarrage d'encodage) et `remove` (appelé **en boucle par** `clear_children`). Les deux restants sont `set_data` et `destroy`, dont l'unique appelant est `host.cpp` — **mort en bloc**, faute de constructeur de production pour `DomHost`. |
+
+⚠️ **Et le brief de la tâche 12 se trompait ici** : il annonçait « c'est **huit** sur onze »
+au motif que le redémarrage d'encodage ne donne pas d'appelant à
+`revalidate_open_elements()`. C'est exact **et hors sujet** :
+`revalidate_open_elements()` est une méthode de `TreeBuilder`, **pas un des onze verbes de
+`Mutation`**. La retirer du compte des verbes n'y change rien.
+
+### Bande passante — CONTENU SEUL, 100×36, imputation `bytes_par_rangee()`
+
+**Les deux fixtures portent LE MÊME TEXTE**, l'une en `text/plain`, l'autre balisée en
+`h1`/`p`/`ul`/`blockquote` — c'est ce qui fait de leur rapport la mesure du **coût du mode
+lecture**, et non celle de deux documents différents. Fabriquées par
+`python3 tools/mesure_bande_passante.py --fabrique-j2`.
+
+| Fixture | Trame entière | Contenu seul (rangées 3..38) | o/cellule (3 600 cellules) |
+|---|---|---|---|
+| `text/plain`, repeint complet | 7 649 o | **5 890 o** | **1,636** |
+| `text/html` (mode lecture), idem | 8 622 o | **6 863 o** | **1,906** |
+| **rapport html / plain** | — | 6 863 / 5 890 | **1,165×** (≈ **1,17×**) |
+
+⚠️ **MÊME GÉOMÉTRIE, MÊME IMPUTATION, MÊME CHEMIN DE CODE** (option `--page`, ajoutée par cette
+tâche) : c'est la **seule** raison pour laquelle ce rapport veut dire quelque chose. Le rapport
+se rapporte **avec ses deux numérateurs et ses deux dénominateurs** ; un facteur nu ne se
+vérifie pas.
+
+Contre la référence simulée du §11 (1,63 o/cellule, contenu seul) : `text/plain` = **1,00×**,
+`text/html` = **1,17×**. Le mode lecture coûte ~17 % d'octets de plus par cellule que le texte
+brut — puces, filets de citation, retraits et attributs de gras, tous des transitions SGR ou
+des glyphes non-ASCII de plus.
+
+```
+python3 tools/mesure_bande_passante.py --fabrique-j2
+python3 -u tools/mesure_bande_passante.py --page /var/tmp/termos_j2_mesure.txt
+python3 -u tools/mesure_bande_passante.py --page /var/tmp/termos_j2_mesure.html
+```
+
+### Les deux constantes du §7.6
+
+| | |
+|---|---|
+| `kFeedSlice` (`html_page.hpp:219`) | **512 octets**, **MESURÉ** — `TERMOS_MESURE_FEEDSLICE=1 TERMOS_TEST_TIMEOUT_MS=300000 ./build-release/termos_tests web_html_feedslice`. 10 passes × 4 formes de document × 6 tailles de tranche. **Rapportés séparément, jamais moyennés** : à 512, total **240,6 – 498,5 ms** (prose+entités), **264,0 – 407,2** (`<style>` seul), **52,2 – 121,1** (balise à milliers d'attributs), **54,6 – 75,5** (commentaire seul). **Pire intervalle entre deux `Interrupt::poll()` : 0,21 – 4,83 ms** à 512. |
+| … et ce que le tranchage achète | À **tranche 0** (aucun tranchage), le pire intervalle passe à **16,02 – 58,22 ms** sur les quatre formes. C'est ça, l'effet de `kFeedSlice` : pas le débit — il est du même ordre — mais la **latence de réponse au geste**. |
+| Le cas de garde du budget | `web_html_feedslice_holds_the_hundred_millisecond_budget` : total **~92 – 102 ms**, pire intervalle **~1,0 – 1,2 ms**. |
+| `kMaxWrittenBytes` (`input_stream.hpp:139`) | **8 Mio, NON MESURÉ, NON MESURABLE AU J2** — aucun producteur d'écriture (`document.write` n'a pas d'appelant avant `web/bind`, J3). **Ne pas le citer comme un fait** : le premier relevé de `kMaxFileBytes` avait gravé « 230,0 ms » comme un fait alors que c'était du bruit. |
+
+### Les outils, éprouvés contre une réponse connue
+
+⚠️ **Trois outils de vérification de ce projet ont été pris en défaut, chacun à son tour. C'est
+le motif, pas l'accident.**
+
+| Outil | Épreuve | Résultat |
+|---|---|---|
+| `couches.py --strict` | l'arbre | **0 arête interdite**, 1 exemption nommée (`web/renderer → daemon`, `Journal`) |
+| `couches.py --essai` | trois violations fabriquées, cinq témoins négatifs | **rc = 0**, et l'arête **R-C1** est nommée avec **sa raison** — voir le §10 |
+| `atteignabilite.py --racine <retrait connu>` | `element_by_id()` privée de son unique appelant de production (`HtmlPage::row_of_fragment()`) | **`element_by_id` ressort : OUI** (30 lignes contre 29 sur l'arbre intact) |
+| `balayage.py` | référence `ded33ea` vs arbre | **19 → 30 candidats. 13 candidats NEUFS**, tous des orphelines **déclarées sur place**. Le critère est « aucun candidat neuf **non déclaré** », **jamais « aucun candidat »** |
+| `nm … \| grep _GLOBAL__sub_I_ \| grep web` | l'archive de production | **vide : OUI** (et **0** constructeur global dans toute l'archive) |
+| `verif_navigateur.py` | le vrai bureau | **bureau réel INTACT, même pid (874402)**, avant et après |
+
+```
+python3 tools/couches.py --strict ; python3 tools/couches.py --essai
+python3 tools/atteignabilite.py
+python3 tools/atteignabilite.py --racine /var/tmp/essai_atteignabilite
+python3 tools/balayage.py | tail -1
+nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep web
+python3 -u tools/verif_navigateur.py
+```
+
+---
+
+## 10. Les pièges du jalon 2 — ce qu'ils ont coûté
+
+### Le motif du jalon, en une phrase : **le plan portait les bogues, pas seulement les oublis**
+
+**Douze tâches sur douze ont trouvé de vrais défauts dans leur propre brief** — jusqu'à **six**
+pour une seule. Et ces défauts n'étaient pas des imprécisions de prose : **le plan livrait du
+code faux**. Trois **Critical** à la tâche 2 vivaient dans `mutation.cpp` et
+`reading_mode.cpp`, **les deux fichiers que le brief donnait verbatim** ; la tâche 8 a trouvé
+un défaut d'**ordre du texte visible à l'écran** ; la tâche 11, **trois pointeurs pendants**
+confirmés par ASan. **Un brief qui fournit du code ne dispense pas de l'écrire : il déplace
+seulement l'endroit où les bogues entrent.**
+
+### Six affirmations chiffrées fausses, dans des endroits qui font autorité, **avec du code juste**
+
+C'est le second motif, et il est plus insidieux que le premier : **à chaque fois, le code était
+correct et c'est le CONSTAT qui mentait**. Deux de ces six étaient des **artefacts
+d'instrument** :
+
+1. **`gcov` surcompte** des étiquettes qui partagent un bloc de base.
+2. **`objdump` étiquette** un appel interne du nom de la fonction englobante.
+3. **`atteignabilite.py` nomme des fonctions parfaitement vivantes** quand le compilateur les a
+   **inlinées** : la section d'origine reste vide et `--gc-sections` la jette. **Sept des 29
+   lignes** de la sortie du 1er septembre étaient de cette nature — **presque un quart**. Angle
+   mort désormais **écrit dans la docstring de l'outil**, avec la liste mesurée et la méthode de
+   tri, parce qu'il avait été redécouvert **quatre fois**.
+4. Une **explication qui sonnait experte** et était entièrement fausse.
+5. **Une citation inventée** (voir ci-dessous).
+6. **Le brief de la tâche 12 lui-même**, qui « corrigeait » le « neuf sur onze » du §8.4 en
+   « huit » — voir le §9.
+
+⚠️ **La leçon opératoire** : quand un outil et le code se contredisent, **c'est l'outil qu'il
+faut éprouver d'abord**, contre une réponse connue. C'est exactement ce que
+`couches.py --essai` et `atteignabilite.py --racine <retrait connu>` existent pour faire.
+
+### La citation inventée — et le piège de sa vérification
+
+Le rapport de la tâche 11 justifiait son correctif d'historique en écrivant que « le §7 du même
+document maître exige déjà "pas de relance automatique" **et un chrome qui ne ment jamais sur
+ce qu'il fait** ». **Vérifié : le §7 ne parle que du redémarrage automatique du processus moteur
+après un crash** (`RestartBudget`), et la formule « chrome qui ne ment jamais » **n'existe nulle
+part** — ni dans les deux specs, ni dans ce dossier. Le fond du correctif était juste ; la
+citation était **une extrapolation habillée en référence**. Retirée, remplacée par ce qui le
+justifie vraiment : la **mesure** (`back.size() == 2` après un seul F5) plus un **jugement de
+conception assumé**, dit comme tel, dans le commentaire de `renderer.cpp`.
+
+⚠️ **Et la vérification elle-même a un piège, payé sur ce tour** : `grep -n "pas de relance
+automatique"` sur la spec maîtresse rend **zéro ligne** — la formule est **coupée par un retour
+à la ligne** (`…, pas` / `de relance automatique.`). Conclure « elle n'existe pas » aurait été
+un second constat sourcé et faux, exactement du genre qu'on corrigeait. **Chercher sur le texte
+entier, espaces blancs indifférents**, jamais ligne par ligne :
+
+```
+python3 -c 'import io,re; t=io.open("docs/superpowers/specs/2026-08-21-navigateur-design.md",
+  encoding="utf-8").read(); print(len(re.findall(r"pas\s+de\s+relance\s+automatique",t)),
+  len(re.findall(r"ne\s+ment\s+jamais",t)))'
+-> 1 0
+```
+
+### La délégation de contexte du mode lecture — trois listes perdaient leur puce
+
+`ReadingModeBuilder::context_of()` déléguait le « self-check » d'un `<li>` mixte (son marqueur)
+à son premier enfant filtré **uniquement si cet enfant était une course de texte**. Trois formes
+parfaitement ordinaires perdaient donc leur puce **en silence** :
+`<li><pre>code</pre></li>`, `<li><h1>…</h1></li>`, et le `<li>` extérieur d'une liste imbriquée
+**sans texte nu devant** (`<li><ul>…</ul></li>`). Le critère de fin écrit du jalon est « un
+`.html` local se lit : titres, paragraphes, **LISTES** » : **une liste sans puce en est un
+échec, pas un point de style.**
+
+Le correctif est une **chaîne de délégation** qui ne regarde plus la nature de l'enfant et
+**cumule** les contributions propres de ses maillons (`<li><pre>` garde le verbatim **et**
+reçoit la puce), plus une rangée de **marqueur seul** quand un `<li>` n'a aucun glyphe à lui.
+⚠️ **Le parent qui délègue ne garde plus son marqueur** : sans ce **transfert**, la puce
+compterait deux fois dès que `build_block()` produit une rangée pour un `<li>` mixte.
+
+### L'historique : le même défaut sur deux chemins, corrigé une fois sur deux
+
+La tâche 11 a câblé `same_url()` dans la branche `Navigate` (F5, `[Recharger]`) **et nulle part
+ailleurs**. `activate_link()` — le clic sur un lien — poussait encore **inconditionnellement**
+sur `back` : un lien vers l'URL **déjà affichée** empilait un doublon, et le `<` qui suit
+**rechargeait la même page** au lieu de revenir. Même symptôme, autre chemin, non couvert par
+le correctif. ⚠️ **Un correctif de cette famille se cherche sur TOUS les chemins qui touchent
+la même pile**, pas seulement sur celui qui a produit le rapport de bogue.
+
+### `first_grid(decode_back(x))` — le pointeur pendant qui revient
+
+`first_grid()` rend un pointeur **dans** le vecteur qu'on lui passe. Écrit
+`first_grid(decode_back(r))`, le vecteur est un **temporaire** détruit à la fin de l'expression
+et le pointeur pend. **Trois occurrences à la tâche 11, deux de plus à la tâche 12**, toutes
+mordues par ASan (`heap-use-after-free`) et **jamais** par la Release. Nommer le vecteur.
+⚠️ **Corollaire** : les formes `CHECK(first_grid(decode_back(s)) == nullptr)` qui subsistent
+sont sûres — elles ne déréférencent rien.
+
+### `SIGSTOP`, `-Werror`, et le reste, déjà au §4
+
+Les pièges du jalon 1 (§4 de ce dossier) valent tous encore. Deux ajouts :
+
+- **`grep` sur une seule ligne ne prouve pas une absence** dans un document dont les
+  paragraphes sont repliés à 95 colonnes. Voir la citation inventée, ci-dessus.
+- **La sortie brute d'`atteignabilite.py` n'est pas une liste d'orphelines.** Le tri manuel est
+  obligatoire, et son sens est écrit dans l'outil.
+
+---
+
+## 11. L'inventaire des orphelines, recompté (jamais cité)
+
+⚠️ **Le compte de marqueurs N'EST PAS le compte d'entrées, et confondre les deux est la
+première façon de se tromper ici.** Le §15.1 de la spec du jalon liste **treize entrées** ;
+plusieurs d'entre elles couvrent **plusieurs symboles** (l'entrée n° 1 à elle seule nomme cinq
+choses). Le recensement par `grep` compte des **paragraphes**, pas des entrées.
+
+| Mesure | Valeur | Commande |
+|---|---|---|
+| Paragraphes « ORPHELINE DÉCLARÉE » dans `src/web/` | **21** | `grep -rn "ORPHELINE DÉCLARÉE" src/web/ \| wc -l` |
+| … et dans `tests/` (les deux entrées qui sont des **branches**) | **2** | `grep -rn "ORPHELINE DÉCLARÉE" tests/ \| wc -l` |
+| Entrées du §15.1 couvertes | **13 sur 13** | lecture croisée, ci-dessous |
+| **Quatorzièmes** trouvées et **déclarées** | **5** | idem |
+| Symboles nommés par `atteignabilite.py` | **29** | `python3 tools/atteignabilite.py` |
+| … artefacts d'**inlining** (un appelant de production vivant existe) | **7** | tri manuel, méthode dans la docstring de l'outil |
+| … suffixés `_for_tests` (convention du dépôt) | **4** | idem |
+| … réellement inatteignables | **18** | idem |
+| … **sans explication** | **0** | idem |
+| Paragraphes **retirés** parce que l'appelant est arrivé | **1** (`Mutation::create_comment()`) | voir ci-dessous |
+| Épreuve du retrait connu | **`element_by_id` ressort : OUI** | `atteignabilite.py --racine /var/tmp/essai_atteignabilite` |
+
+### Ce que le recompte a corrigé
+
+1. **`Mutation::create_comment()` — paragraphe RETIRÉ.** Son texte portait l'exigence explicite
+   « CE COMMENTAIRE DOIT ÊTRE RETIRÉ à la tâche 6 » ; l'appelant
+   (`TreeBuilder::on(const CommentToken&)`, `tree_builder.cpp:219`) **est bien arrivé à la
+   tâche 6**, et le paragraphe était **resté**. C'est exactement le mode de pourrissement que la
+   discipline existe pour empêcher.
+2. **`InputStream::unconsume()` — paragraphe CORRIGÉ, pas retiré.** Il promettait un appelant
+   « à la tâche 5, la référence de caractère » et exigeait son propre retrait ce jour-là. **La
+   tâche 5 n'a produit aucun appelant** — la référence de caractère passe par `peek()` et
+   `temp_`, jamais par un retour en arrière. **Une exigence de retrait datée d'une tâche qui n'a
+   pas livré l'appelant se périme en silence** ; elle est remplacée par la vraie, sans date.
+3. **Six entrées du §15.1 n'avaient AUCUN marqueur sur place** et ont reçu le leur : n° 4 (la
+   classe `DomHost` entière), n° 5 (`Mutation::set_data`), n° 6 (`Mutation::destroy`), n° 9 (la
+   branche « frontière de réseau » de `ParseStatus::NeedInput`), n° 10 (`PendingScript::src`),
+   n° 11 (`Document::doctype()`), n° 12 (`PendingScript::element`).
+
+### Les cinq **quatorzièmes** — déclarées, pas supprimées
+
+Aucune n'est du code à supprimer ; chacune porte désormais son paragraphe.
+
+| Symbole | Pourquoi elle n'était dans aucune liste |
+|---|---|
+| `InputStream::unconsume()` | son propre paragraphe le dit : « ELLE N'ÉTAIT DANS AUCUNE LISTE ». ⚠️ **Définie EN LIGNE dans l'en-tête** : `atteignabilite.py` ne la verra **jamais**. Le seul filet est le paragraphe. |
+| La branche de compaction d'`InputStream::compact()` | « orpheline d'un genre particulier » : atteignable au J2 **seulement** sous `set_compact_at_for_tests()`. Son producteur de production est le J3/J5a. |
+| `Document::Document()` (constructeur par défaut) | découverte **par l'outil**, pas par le plan. Le seul constructeur de production est `Document(Url)`. Appelant futur : `about:blank`, J4. |
+| `HtmlParser::suspended()` | `HtmlPage::layout()` sait déjà qu'il est suspendu **par la valeur de retour** de `pump()`. Lecteur plausible : un diagnostic, J3+. |
+| `HtmlParser::pending_script()` / `TreeBuilder::pending_script()` | les accesseurs du champ de l'entrée n° 12. Appelant : `bind::run_script()`, J3. |
+
+### ⚠️ **`DomHost` n'a AUCUN constructeur de production — le défaut signature du projet, à
+l'échelle d'une classe entière**
+
+Rien, dans `src/`, n'écrit `DomHost h(doc)` : les seuls constructeurs vivent dans
+`tests/test_web_host.cpp` et `tests/test_web_reentrance.cpp`. Le constructeur, **les cinq
+virtuelles**, `set_write_hook()` et le helper `collect_text()` sont donc morts **en bloc** — et
+c'est par **cette chaîne-là** que `Mutation::set_data()` et `Mutation::destroy()` restent les
+deux verbes sur onze sans appelant vivant. **C'est planifié** (entrée n° 4 du §15.1, close par
+l'oracle **O5**) **et c'est la plus grosse orpheline du jalon.** À surveiller si le J3 tarde :
+plus la classe reste morte, plus sa surface publique risque d'avoir été conçue contre rien.
+
+```
+grep -rn "DomHost " src/ --include=*.cpp --include=*.hpp | grep -v "host.hpp\|host.cpp"
+-> rien
+```
+
+### ⚠️ Un angle mort **supposé** qui n'en est pas un ici — et la mesure qui le dit
+
+La doctrine du dépôt (et la docstring de l'outil, et le §15.3) donne **les cinq virtuelles de
+`HostObject`** comme **l'exemple canonique** de ce qu'`atteignabilite.py` ne peut **pas** voir :
+la vtable les référence même si personne ne les appelle. **C'est faux sur cet arbre**, et pour
+une raison qui est exactement le défaut ci-dessus : la vtable de `DomHost` n'est référencée que
+par son constructeur, qui est lui-même mort, donc `--gc-sections` **jette la vtable et les cinq
+virtuelles avec elle**. **L'outil les nomme toutes les cinq**, plus le constructeur, plus
+`collect_text()`. Le filet **O5** reste le bon filet — mais « hors de portée de l'outil » **ne
+se cite pas ici : ça se mesure, et la mesure dit l'inverse.** Le jour où `web/bind` construira
+un `DomHost`, l'angle mort redeviendra réel.
+
+### Delta d'atteignabilité — comparé **par ENSEMBLES**, jamais par tailles
+
+⚠️ **À la tâche 9, l'arbre et la référence faisaient tous deux 23 entrées avec 5 neuves et 5
+disparues.** Comparer des tailles n'apprend rien.
+
+| | |
+|---|---|
+| Référence (`.superpowers/…/atteignabilite-reference.txt`, état tâche 10) | **31** entrées |
+| Arbre à la clôture | **29** entrées |
+| **Neuves** | **0** |
+| **Disparues** | **2** : `Document::element_by_id()` et `Document::title()` |
+
+Les deux disparitions sont **expliquées** : la tâche 11 a donné à `element_by_id()` son appelant
+de production (`HtmlPage::row_of_fragment()`) et à `title()` le sien (le `<title>` réel dans la
+barre de titre). **Aucune régression : rien n'est mort qui vivait.**
+
+---
+
+## 12. Ce qui reste ouvert à la fin du J2
+
+⚠️ **Toute citation « fichier:ligne » de ces sections est datée du commit qui les a écrites.**
+Vérifier au `grep`, jamais au `sed -n Np`.
+
+| Point | Pourquoi il n'est pas fait |
+|---|---|
+| **`DomHost` sans constructeur de production** (voir §11) | Entrée n° 4 du §15.1, close par O5. Son appelant est `web/bind`, J3. |
+| **Le nettoyage de la table d'identifiants dans `destroy()`** n'est masqué que par le `alive()` d'`element_by_id()` ; deux mutants y survivaient à la tâche 2. Fuite annoncée au J3. | Porté au J3 par l'implémenteur de la tâche 2. |
+| **`element_by_id()` peut rendre `kNullNode` pour un élément VIVANT** — si un élément **antérieur** a réservé le même `id` (premier arrivé garde la table, §8.3) et a été détruit depuis, la table garde une poignée morte et `alive()` la rejette au lieu de chercher le suivant. Résidu déclaré N-M3, tâche 2. | Aucun producteur au J2 : il faut un script pour détruire un élément pendant la vie d'une page. **Le J3 le rendra atteignable** — à corriger avec le point ci-dessus, même fichier, même cause. |
+| **`revalidate_open_elements()` balaie depuis le SOMMET et s'arrête au premier vivant** — exact seulement si tuer un nœud tue ce qui est au-dessus de lui dans la pile. **`Mutation::destroy()` laisse les enfants VIVANTS, détachés.** Un nœud mort **au milieu** de la pile est donc possible, et il y resterait. | Aucun producteur au J2 (il faut un script). Le commentaire de la méthode affirme le contraire ; **il est faux et il est signalé ici**. À trancher au J3, avec le premier script qui retire un élément ouvert. |
+| **Sous rafale continue de `Stop`** (un pair qui ne ferme jamais le socket), le document piétine sans converger. | Documenté à la tâche 1, porté à la tâche 7 (reprise incrémentale) : la reprise à deux grains fait qu'un `Stop` ne coûte qu'un tour, mais un `Stop` **par tour** reste un pied de nez que rien ne borne. |
+| **La garde `restarted_` de `HtmlPage`** est une défense en profondeur qu'aucun test ne discrimine, déclarée telle avec sa mesure. | Retenue par la revue de la tâche 3. |
+| **`mutation.cpp:99` (`child == parent`) et `:166` (`it->second == n`)** sont des gardes que **rien ne discrimine** (leurs mutants survivent). | Déclarées telles à la tâche 2. Le premier producteur réel est un script, J3. |
+| **`balayage.py` indexe par nom NU** — et le J2 en donne une illustration nette : `Page::text_in_range` / `source_at`, orphelines déclarées n° 13, **ont DISPARU de sa liste** parce que `DisplayList::text_in_range()` porte le même nom nu et **a**, lui, un appelant. **Une disparition de sa liste n'est pas une preuve d'appelant.** | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse). |
+| **Le fuzz du tokeniseur dépasse le délai par défaut du harnais** à partir de ~300 000 itérations. | `TERMOS_TEST_TIMEOUT_MS` est la manette ; écrit au §9 pour qu'on ne lise pas un `timeout` comme un défaut du tokeniseur. |
+| **`apps/browser` : la liste blanche est désormais dans l'outil.** Le plan écrivait « `apps/browser → web/wire` **SEUL** » alors que `browser.cpp:15` inclut `web/url/url.hpp` **depuis le jalon 1**, et que `couches.py` n'interdisait que `web/engine`. **C'est la prose qui avait tort** : elle décrivait un état qui n'a jamais existé. `couches.py` porte maintenant une **liste blanche explicite** (`web/wire` + `web/url`, tout le reste de `web/` interdit à l'application), les deux specs sont alignées, et un module neuf sous `web/` (J3, J4) sera interdit **par défaut** plutôt qu'autorisé par oubli. | — |
+
+---
+
+*Les §9 à §12 sont tenus par la tâche 12 du plan `2026-08-27-navigateur-j2-larbre`. Le prochain
+jalon qui touche `src/web/` ou `src/apps/browser/` doit relire au minimum ce fichier, son §6
+(bilan du J1) et son §9 (bilan du J2) avant d'écrire la moindre ligne — et **les recompter,
+jamais les citer**. Chaque case porte la commande qui l'a produite : elle est là pour être
+rejouée.*

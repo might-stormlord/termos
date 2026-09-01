@@ -167,6 +167,106 @@ def main():
         check("BUG_REPORT_URL (une ligne longue) est bien COUPEE par le repli, "
              "preuve qu'un repli a vraiment lieu", idx_bug >= 0 and replie_reellement)
 
+        print("\n== 4. Un .html local SE LIT, ses liens se suivent, et « < » revient")
+
+        # DEUX FIXTURES, DEPOSEES DANS /var/tmp -- JAMAIS /tmp (tmpfs de
+        # 2,7 Go deja rempli une fois par une compilation d'essai).
+        cible = "/var/tmp/termos_j2_sonde_cible.html"
+        depart = "/var/tmp/termos_j2_sonde_depart.html"
+        with open(cible, "w", encoding="utf-8") as f:
+            f.write("<html><head><title>PAGE CIBLE</title></head>"
+                    "<body><h1>ARRIVEE</h1><p>Le lien a bien ete suivi.</p></body></html>")
+        with open(depart, "w", encoding="utf-8") as f:
+            f.write("<html><head><title>PAGE DEPART</title></head><body>"
+                    "<h1>DEPART</h1>"
+                    "<ul><li>une puce</li><li><pre>bloc</pre></li></ul>"
+                    "<blockquote>une citation</blockquote>"
+                    "<p><a href=\"termos_j2_sonde_cible.html\">SUIVRE LE LIEN</a></p>"
+                    "<script>var jamais_execute = 1;</script>"
+                    "</body></html>")
+
+        # PLEIN ECRAN AVANT DE NAVIGUER. La fenetre par defaut fait 44x14
+        # (kDefaultRect, wm/manager.cpp), donc content_rect() vaut 42x10 --
+        # la page ci-dessus fait plus de dix rangees une fois mise en page,
+        # et le lien ou la rangee du script tomberaient HORS de la grille
+        # sans qu'aucune assertion ne puisse le distinguer d'une absence.
+        # C'est du CADRAGE, pas le geste teste : le geste teste, lui, est
+        # le CLIC sur le lien et le CLIC sur « < », plus bas.
+        os.write(fd, b"\x01f")
+        sonde.suivre(fd, 1.2)
+
+        # ON CLIQUE LE TEXTE DE LA BARRE (souris d'abord), on tape, Entree.
+        lignes = sonde.suivre(fd, 0.5)
+        x_barre, y_barre = sonde.trouve(lignes, "file:///etc/os-release")
+        if not check("la barre d'URL est reperable pour y cliquer",
+                     x_barre >= 6 and y_barre >= 0):
+            return
+        # LE BOUTON « < » EST DEDUIT, JAMAIS CHERCHE. UrlBar::layout()
+        # (urlbar.cpp) place trois boutons d'UNE cellule espaces de deux
+        # colonnes, PUIS le texte : `text_.x == row.x + 6`, donc
+        # `back_.x == x_barre - 6`. Chercher le caractere « < » dans la
+        # grille rendrait la PREMIERE occurrence de l'ecran -- qui peut
+        # etre n'importe quoi d'autre, y compris un « < » du contenu de la
+        # page. Une position deduite d'une geometrie lue dans le code est
+        # une preuve ; un `trouve(lignes, "<")` est une coincidence.
+        x_retour, y_retour = x_barre - 6, y_barre
+
+        sonde.clic(fd, x_barre + 2, y_barre, bouton=0)
+        sonde.suivre(fd, 0.5)
+        # ⚠️ PAS DE grid_has() ENTRE LE CLIC ET « Entree » : il envoie
+        # `\x01r`, qui est une FRAPPE, et une frappe referme la saisie en
+        # cours. On n'observe qu'avec suivre(), qui n'ecrit rien.
+        os.write(fd, ("file://" + depart).encode())
+        sonde.suivre(fd, 0.4)
+        os.write(fd, b"\r")
+        sonde.suivre(fd, 1.5)
+
+        vu_h1, texte4 = sonde.grid_has(fd, "DEPART", seconds=4.0)
+        sonde.montre(texte4.split("\n") if isinstance(texte4, str) else [],
+                     "la page HTML mise en forme")
+        check("le titre <h1> de la page est peint", vu_h1)
+        # LE MODE LECTURE, PAS UNE PAGE DE TEXTE BRUT : la puce et le filet
+        # de citation ne peuvent venir que de web/paint.
+        vu_puce, _ = sonde.grid_has(fd, "\u2022", seconds=2.0)
+        check("les <li> portent bien un marqueur de liste", vu_puce)
+        # ET LE <li> QUI NE CONTIENT QU'UN BLOC GARDE SA PUCE (tache 12) :
+        # « • bloc » sur une seule rangee. Sans le correctif de la chaine
+        # de delegation (reading_mode.cpp), cette rangee est « bloc » nu.
+        vu_puce_bloc, _ = sonde.grid_has(fd, "\u2022 bloc", seconds=2.0)
+        check("un <li> qui ne contient qu'un <pre> garde sa puce", vu_puce_bloc)
+        vu_filet, _ = sonde.grid_has(fd, "\u2502 une citation", seconds=2.0)
+        check("le <blockquote> porte son filet de citation", vu_filet)
+        # LA DECLARATION DU <script>, ET C'EST LA SORTIE VISIBLE DE LA
+        # TACHE 9 : le corps du script, lui, ne doit apparaitre NULLE PART.
+        vu_script, texte_s = sonde.grid_has(fd, "script ignor", seconds=2.0)
+        check("la page DIT qu'un script a ete ignore", vu_script)
+        check("le CORPS du script n'est jamais peint",
+              "jamais_execute" not in (texte_s if isinstance(texte_s, str) else ""))
+        # LE <title> REEL, A LA PLACE DE LA CONSTANTE (tache 11).
+        vu_titre, _ = sonde.grid_has(fd, "PAGE DEPART", seconds=2.0)
+        check("la barre de titre porte le <title> de la page", vu_titre)
+
+        # LE CLIC SUR LE LIEN -- ⚠️ CHERCHE DANS LA GRILLE REJOUEE, JAMAIS
+        # DANS LE FLUX BRUT : une trame positionne le curseur, elle n'a
+        # aucun retour a la ligne.
+        lignes = texte4.split("\n") if isinstance(texte4, str) else []
+        x_lien, y_lien = sonde.trouve(lignes, "SUIVRE LE LIEN")
+        if not check("le lien est repere dans la grille", x_lien >= 0 and y_lien >= 0):
+            return
+        sonde.clic(fd, x_lien + 3, y_lien, bouton=0)
+        sonde.suivre(fd, 1.5)
+        vu_arrivee, _ = sonde.grid_has(fd, "ARRIVEE", seconds=4.0)
+        check("le clic sur le lien a charge la page cible", vu_arrivee)
+        vu_url, _ = sonde.grid_has(fd, "termos_j2_sonde_cible.html", seconds=2.0)
+        check("la barre d'URL montre la nouvelle adresse", vu_url)
+
+        # ET ON REVIENT PAR « < » -- le bouton, pas le raccourci : ce sont
+        # les trois sites morts de l'App qui sont en jeu.
+        sonde.clic(fd, x_retour, y_retour, bouton=0)
+        sonde.suivre(fd, 1.5)
+        vu_retour, _ = sonde.grid_has(fd, "DEPART", seconds=4.0)
+        check("« < » a ramene a la page de depart", vu_retour)
+
     try:
         corps()
     finally:

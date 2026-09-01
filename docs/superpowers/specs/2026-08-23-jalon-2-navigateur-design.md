@@ -215,7 +215,7 @@ web/paint    ->  web/dom, {interrupt.hpp, halt.hpp}, render
 web/loader   ->  web/url, web/text, {interrupt.hpp}
 web/engine   ->  web/{text,dom,html,paint,loader,url,wire}
 web/renderer ->  tout web/
-apps/browser ->  web/wire SEUL                  <- jamais web/engine
+apps/browser ->  web/wire + web/url SEULS       <- jamais le moteur (T12)
 ```
 
 `couches.py` compare des **répertoires**. Deux cycles d'en-têtes sont à portée de main dans ce

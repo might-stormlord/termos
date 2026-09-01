@@ -39,7 +39,7 @@ Ces règles lient **toutes** les tâches. Les exigences de chaque tâche les inc
   web/loader   ->  web/url, web/text, {interrupt.hpp}
   web/engine   ->  web/{text,dom,html,paint,loader,url,wire}
   web/renderer ->  tout web/
-  apps/browser ->  web/wire SEUL                   <- jamais web/engine
+  apps/browser ->  web/wire + web/url SEULS        <- jamais le moteur (T12)
   ```
 
   - **R-C1** — `web/dom`, `web/html` et `web/paint` n'incluent de `web/engine` que **`interrupt.hpp` et `halt.hpp`**, jamais `page.hpp`. `page.hpp` inclut `web/wire/wire.hpp` (`page.hpp:11`) : l'inclure depuis `web/dom` traînerait le protocole du fil dans l'arbre.
@@ -16569,7 +16569,7 @@ cas ne discrimine se déclare telle dans le rapport de tâche.**
 cmake --build build-release -j"$(nproc)" \
   && ./build-release/termos_tests web_ && ./build-release/termos_tests browser_
 cmake --build build-debug -j"$(nproc)" && ./build-debug/termos_tests web_
-python3 tools/couches.py --strict          # apps/browser -> web/wire SEUL, toujours vrai
+python3 tools/couches.py --strict          # apps/browser -> wire + url, jamais le moteur
 grep -rn "J7" src/apps/browser/            # ATTENDU : plus une seule mention d'historique
 ```
 

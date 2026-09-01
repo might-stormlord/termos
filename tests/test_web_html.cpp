@@ -1039,6 +1039,12 @@ TEST(web_html_tree_discovers_a_meta_charset) {
 // que seul un script peut retirer un élément que la pile tient encore. Ce cas
 // la produit À LA MAIN, par la porte, ce qui est le seul moyen d'exercer la
 // branche avant le J3. CE PARAGRAPHE DOIT ÊTRE RETIRÉ quand web/js arrive.
+// ⚠️ ET LA TÂCHE 12 A FERMÉ L'AUTRE MOITIÉ : ce cas-ci exerçait la MÉTHODE,
+// pas son APPEL depuis `HtmlParser::resume_after_script()` -- retirer cet
+// appel ne faisait échouer aucun cas (mutation M11bis de la campagne du
+// jalon, SURVIVANTE). Le cas
+// web_html_parser_resuming_drops_the_open_elements_that_died_meanwhile,
+// plus bas dans ce fichier, tue désormais ce mutant.
 TEST(web_html_tree_revalidate_pops_the_dead_handles_only) {
   dom::Document doc;
   dom::Mutation mut(doc);
@@ -1916,4 +1922,62 @@ TEST(web_html_a_script_end_tag_split_across_two_slices_still_closes_it) {
   while (p.pump(in) != html::ParseStatus::Done) { /* jusqu'au bout */ }
   // « b » est bien SORTI du script : il est du texte, pas du corps de W.
   CHECK(serialize_tree(doc, doc.root()).find("\"b\"") != std::string::npos);
+}
+
+// LA SURVIVANTE DE LA CAMPAGNE DU JALON (tâche 12, mutation M11bis) DEVENUE
+// UN CAS. Retirer `tb_.revalidate_open_elements();` de
+// `HtmlParser::resume_after_script()` ne faisait échouer AUCUN des 362 cas
+// `web_` : la méthode avait son cas direct (…tree_revalidate_pops_the_dead_
+// handles_only, tâche 6) mais son APPEL depuis le chemin de reprise n'en
+// avait aucun. Une orpheline déclarée dont l'appelant existe n'est pas
+// couverte pour autant.
+//
+// ⚠️ CE CAS N'ATTEND PAS LE J3 POUR EXISTER. Ce qu'il faut, c'est un élément
+// que la pile d'éléments ouverts tient ET qui meurt PENDANT la suspension.
+// Le J3 le fera avec `parentNode.removeChild(this)` ; ici on passe par la
+// MÊME PORTE (`Mutation::destroy()`), qui est exactement celle que
+// `DomHost` prêtera au script -- pas une simulation, le vrai verbe.
+TEST(web_html_parser_resuming_drops_the_open_elements_that_died_meanwhile) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  p.append("<div><span><script>x</script>");
+
+  Interrupt in;
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  REQUIRE(p.suspended());
+  const size_t avant = p.tree_builder().open_elements_for_tests();
+  CHECK(avant >= 3);   // html, body, div, span au moins
+
+  // ON TUE `span` PAR LA PORTE -- L'ÉLÉMENT LE PLUS PROFOND ENCORE OUVERT.
+  // ⚠️ ET C'EST `span`, PAS `div`, POUR UNE RAISON MESURÉE, PAS PAR GOÛT :
+  // `Mutation::destroy()` LAISSE LES ENFANTS VIVANTS, seulement détachés
+  // (« LES ENFANTS SURVIVENT, DÉTACHÉS », mutation.cpp) -- tuer `div`
+  // laisse donc `span` VIVANT au SOMMET de la pile, et le balayage de
+  // `revalidate_open_elements()`, qui s'arrête au premier vivant EN PARTANT
+  // DU SOMMET, ne dépile alors rien du tout. Écrit ici parce que le
+  // commentaire de `revalidate_open_elements()` (tree_builder.cpp) affirme
+  // l'inverse -- « retirer un élément détache tout son sous-arbre, donc tout
+  // ce qui est au-dessus de lui dans la pile est mort aussi » -- et que la
+  // première rédaction de ce cas, écrite sur cette phrase, était verte avec
+  // l'appel retiré comme sans lui.
+  const dom::NodeId div = *doc.first_child(doc.body());
+  CHECK_EQ(std::string(doc.local_name(div).value_or("?")), std::string("div"));
+  const dom::NodeId span = *doc.first_child(div);
+  CHECK_EQ(std::string(doc.local_name(span).value_or("?")), std::string("span"));
+  CHECK(mut.destroy(span));
+  CHECK(!doc.alive(span));
+  CHECK(doc.alive(div));
+  // LA PILE N'A PAS ENCORE BOUGÉ -- sans cette moitié, le cas ne saurait pas
+  // dire si c'est `destroy()` ou `resume_after_script()` qui dépile, et il
+  // resterait vert avec l'appel retiré.
+  CHECK_EQ(p.tree_builder().open_elements_for_tests(), avant);
+
+  p.resume_after_script();
+
+  const size_t apres = p.tree_builder().open_elements_for_tests();
+  CHECK(apres < avant);
+  // ET ELLE S'ARRÊTE AU PREMIER VIVANT : <body> et <html> tiennent encore.
+  CHECK(apres >= 2);
+  CHECK(doc.alive(doc.body()));
 }

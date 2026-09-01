@@ -95,6 +95,29 @@ class HostObject {
 // QUI NE CONNAÎT NI L'UN NI L'AUTRE. `final` : rien ne dérive de `DomHost`
 // au J2, et le déclarer ferme la porte à un lecteur qui se demanderait si un
 // second pont DOM existe quelque part.
+// ⚠️ ORPHELINE DÉCLARÉE N° 4 DU §15.1 -- ET C'EST LA PLUS GROSSE DU JALON :
+// PAS UNE MÉTHODE, UNE CLASSE ENTIÈRE. `DomHost` n'a AUCUN CONSTRUCTEUR DE
+// PRODUCTION. Rien, dans `src/`, n'écrit `DomHost h(doc)` : ses seuls
+// constructeurs vivent dans `tests/test_web_host.cpp` et
+// `tests/test_web_reentrance.cpp`. Les cinq virtuelles, `set_write_hook()` et
+// le constructeur lui-même sont donc morts EN BLOC. Son appelant de
+// production est `web/bind` -> `js::Interpreter`, au J3 : c'est la raison même
+// pour laquelle « JS passe avant CSS » (§13 du maître). La différer, c'est
+// concevoir la surface publique du DOM contre les seuls besoins du
+// constructeur d'arbre, qui n'a besoin d'AUCUN des trois verbes.
+// RETIRER CE PARAGRAPHE le jour où `web/bind` construit un `DomHost`.
+//
+// ⚠️ ET UN ANGLE MORT SUPPOSÉ QUI N'EN EST PAS UN ICI, MESURÉ PAR LA TÂCHE 12.
+// La doctrine du dépôt dit que `tools/atteignabilite.py` ne peut PAS voir une
+// virtuelle : la vtable la référence même si personne ne l'appelle, et le §15.3
+// comme la docstring de l'outil en font l'exemple canonique. C'EST FAUX SUR CET
+// ARBRE, et pour une raison qui est exactement le défaut ci-dessus : la vtable
+// de `DomHost` n'est référencée que par son constructeur, qui est lui-même
+// mort, donc `--gc-sections` jette la vtable ET les cinq virtuelles avec elle.
+// L'outil les nomme toutes les cinq, plus le constructeur, plus
+// `collect_text()`. Le filet O5 reste le bon filet -- mais « hors de portée de
+// l'outil » ne se cite pas ici : ça se mesure, et la mesure dit l'inverse. Le
+// jour où `web/bind` construira un `DomHost`, l'angle mort redeviendra réel.
 class DomHost final : public HostObject {
  public:
   explicit DomHost(Document& doc);

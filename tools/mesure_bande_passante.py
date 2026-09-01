@@ -238,6 +238,67 @@ def texte_plein(chemin, paragraphes=48, largeur_visee=280):
         fh.write("\n".join(lignes) + "\n")
 
 
+def lignes_synthetiques(paragraphes=48, largeur_visee=280):
+    """LE TEXTE, SANS LE FICHIER -- extrait de `texte_plein()` (tâche 12) pour
+    que les DEUX fixtures de `--page` portent LE MÊME TEXTE, mot pour mot.
+    C'est la SEULE raison pour laquelle leur rapport veut dire quelque chose :
+    deux documents différents mesurés au même endroit ne mesurent rien."""
+    mots = ("le navigateur tisse une page de texte plein sans images ni "
+            "reseau tandis que le moteur replie chaque ligne a la largeur "
+            "du viewport fourni par le chrome qui possede la barre et la "
+            "ligne d etat seule la zone de contenu traverse le fil sous "
+            "forme d une grille complete jamais d un differentiel car le "
+            "demon possede deja le seul diffeur du projet et un second "
+            "etage serait un etat de plus a garder synchronise de part et "
+            "d autre d une frontiere faillible").split()
+    etat = [0x2545F4914F6CDD1D]
+
+    def xs():
+        x = etat[0]
+        x ^= (x << 13) & 0xFFFFFFFFFFFFFFFF
+        x ^= (x >> 7)
+        x ^= (x << 17) & 0xFFFFFFFFFFFFFFFF
+        etat[0] = x & 0xFFFFFFFFFFFFFFFF
+        return etat[0]
+
+    lignes = []
+    for _ in range(paragraphes):
+        ligne = ""
+        while len(ligne) < largeur_visee:
+            mot = mots[xs() % len(mots)]
+            ligne = (ligne + " " + mot) if ligne else mot
+        lignes.append(ligne)
+    return lignes
+
+
+def fabrique_les_deux_fixtures(base="/var/tmp/termos_j2_mesure"):
+    """`base`.txt et `base`.html, MÊME TEXTE, deux types MIME -- c'est
+    `guess_mime_from_extension()` (loader.cpp) qui décide, donc l'extension
+    EST le branchement de `make_page()` et le `.html` passe par le vrai
+    tokeniseur, le vrai arbre et le vrai mode lecture.
+
+    ⚠️ LE BALISAGE N'AJOUTE AUCUN MOT. Les paragraphes sont les MÊMES lignes,
+    enveloppées de `<p>` ; le `<h1>`, le `<ul>` et le `<blockquote>` reprennent
+    des lignes déjà présentes. Ce que le rapport des deux mesure est donc le
+    COÛT DU MODE LECTURE (puce, filet de citation, gras, retraits, rangées
+    d'interligne), jamais la différence entre deux documents."""
+    lignes = lignes_synthetiques()
+    with open(base + ".txt", "w", encoding="ascii") as fh:
+        fh.write("\n".join(lignes) + "\n")
+    corps = ["<h1>" + lignes[0] + "</h1>"]
+    corps.append("<ul>")
+    for l in lignes[1:4]:
+        corps.append("<li>" + l + "</li>")
+    corps.append("</ul>")
+    corps.append("<blockquote>" + lignes[4] + "</blockquote>")
+    for l in lignes[5:]:
+        corps.append("<p>" + l + "</p>")
+    with open(base + ".html", "w", encoding="ascii") as fh:
+        fh.write("<html><head><title>mesure</title></head><body>\n"
+                 + "\n".join(corps) + "\n</body></html>\n")
+    return base + ".txt", base + ".html"
+
+
 def nouveau_client(boot, rows, cols):
     """Un client de PLUS attaché au MÊME démon -- jamais sonde.spawn(), qui
     tuerait le démon existant. Même technique que spawn(), sans le
@@ -269,8 +330,28 @@ def fermer_client(pid, fd):
 
 
 def main():
+    import argparse
     import re
     import subprocess
+
+    ap = argparse.ArgumentParser(description="mesure de bande passante, sur le vrai bureau")
+    ap.add_argument("--page", default=None,
+                    help="mesurer CE fichier local au lieu du texte synthetique -- "
+                         "le MEME chemin de code, la MEME geometrie, la MEME imputation ; "
+                         "c'est la seule facon de comparer deux fixtures entre elles")
+    ap.add_argument("--fabrique-j2", action="store_true",
+                    help="ecrit /var/tmp/termos_j2_mesure.{txt,html} -- MEME TEXTE, deux "
+                         "types MIME -- puis sort sans rien mesurer")
+    ap.add_argument("--motif", default="navigateur",
+                    help="le mot cherche DANS LA GRILLE REJOUEE pour prouver que la page "
+                         "est reellement peinte (jamais dans le flux brut)")
+    args = ap.parse_args()
+
+    if args.fabrique_j2:
+        t, h = fabrique_les_deux_fixtures()
+        print("fixtures ecrites :\n  %s (%d o)\n  %s (%d o)"
+              % (t, os.path.getsize(t), h, os.path.getsize(h)))
+        return 0
 
     def pid_du_bureau_installe():
         lanceur = os.path.expanduser("~/.local/bin/termos")
@@ -283,10 +364,18 @@ def main():
     avant = pid_du_bureau_installe()
     print("== Bureau reel de la machine, AVANT la sonde : pid %s" % avant)
 
-    chemin_texte = "/var/tmp/t12_texte_plein.txt"
-    texte_plein(chemin_texte)
-    print("== Texte synthetique ecrit : %s (%d octets)" %
-          (chemin_texte, os.path.getsize(chemin_texte)))
+    if args.page:
+        chemin_texte = args.page
+        if not os.path.exists(chemin_texte):
+            print("!! %s n'existe pas -- abandon" % chemin_texte)
+            return 1
+        print("== Page mesuree (--page) : %s (%d octets)" %
+              (chemin_texte, os.path.getsize(chemin_texte)))
+    else:
+        chemin_texte = "/var/tmp/t12_texte_plein.txt"
+        texte_plein(chemin_texte)
+        print("== Texte synthetique ecrit : %s (%d octets)" %
+              (chemin_texte, os.path.getsize(chemin_texte)))
 
     client_a, fd_a = sonde.spawn(BOOT)
     resize_pty(fd_a, ROWS_TERME, COLS_TERME)
@@ -353,7 +442,7 @@ def main():
         os.write(fd_a, ("file://" + chemin_texte).encode())
         suivre_local(fd_a, 0.4)
         os.write(fd_a, b"\r")
-        vu, _ = grid_has_local(fd_a, "navigateur", seconds=5.0)  # un mot du texte
+        vu, _ = grid_has_local(fd_a, args.motif, seconds=5.0)  # un mot du texte
         if not vu:
             print("!! le texte synthetique n'est jamais apparu -- abandon")
             return None
@@ -377,7 +466,7 @@ def main():
         # jamais une garde -- une page blanche (moteur mort avant d'avoir
         # rien peint, chargement qui echoue silencieusement...) aurait
         # rapporte un o/cellule et un rc=0 sans que rien ne le signale.
-        contenu_present = "moteur" in grille_b
+        contenu_present = args.motif in grille_b
         print("   contenu attendu present dans la grille rejouee ? %s" % contenu_present)
         if not contenu_present:
             print("!! LA GRILLE REJOUEE NE CONTIENT PAS LE TEXTE ATTENDU -- abandon plutot")

@@ -109,6 +109,13 @@ class Document {
   // ⚠️ CECI EST LE POINT DE REPRISE : quand le mode quirks (J4) ou un futur
   // lecteur des identifiants publics/système les réclame, C'EST À CE MOMENT
   // qu'ils reviennent -- avec leur appelant, jamais avant.
+  // ⚠️ ORPHELINE DÉCLARÉE N° 11 DU §15.1 (la moitié `Document` de l'entrée) :
+  // `atteignabilite.py` la nomme, et aucun `src/` ne la lit -- son lecteur de
+  // production est le MODE QUIRKS de la cascade, J4, comme `force_quirks()`
+  // plus bas. Elle est VÉRIFIÉE sans être lue, et le §15.1 exige qu'elle
+  // existe : « Document DOIT exposer leurs accesseurs, sinon c'est de la
+  // mémoire en écriture seule -- un défaut pire qu'une méthode sans
+  // appelant ». RETIRER CE PARAGRAPHE le jour où web/css la lit.
   [[nodiscard]] std::optional<NodeId> doctype() const;
 
   // POSÉ PAR `DoctypeToken::force_quirks` (tokeniseur, tâche 5, sept

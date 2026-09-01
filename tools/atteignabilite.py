@@ -44,6 +44,23 @@ ANGLES MORTS, a connaitre AVANT de croire une sortie vide :
   - `[[gnu::used]]`, `__attribute__((retain))`, les constructeurs globaux.
   - LTO : les sections disparaissent avant la passe de gc et la sortie
     devient muette. Ce script NE PASSE PAS -flto, et ne doit pas.
+  - L'INLINING D'UNE FONCTION DEFINIE DANS UN .cpp -- L'ANGLE MORT LE PLUS
+    COUTEUX, ET IL A ETE PROUVE QUATRE FOIS AVANT D'ETRE ECRIT ICI (taches 2,
+    9 et 12 du jalon 2). Une fonction qui a un appelant de production BIEN
+    VIVANT, dans la MEME unite de traduction, peut n'avoir aucune section a
+    elle : le compilateur l'a inlinee partout, la section d'origine reste
+    vide, et --gc-sections la jette. Elle ressort alors ici, indiscernable
+    d'une vraie orpheline. Mesure du 1er septembre 2026, sur 29 lignes de
+    sortie : SEPT etaient de cette nature -- Document::head() (appelee par
+    Document::title(), meme .cpp), HtmlPage::next_slice(),
+    Tokenizer::attr_value(), Tokenizer::in_attribute_return_state(),
+    TreeBuilder::current(), TreeBuilder::switch_to(),
+    ReadingModeBuilder::push_deco(). SOIT PRESQUE UN QUART.
+    ⚠️ LE TRI SE FAIT A LA MAIN, ET DANS CE SENS-LA : pour chaque ligne,
+    chercher un appelant dans src/ ; s'il en existe un et qu'il est lui-meme
+    atteignable, c'est un artefact d'inlining, PAS une orpheline. Un
+    inventaire qui prendrait la sortie brute pour une liste d'orphelines
+    serait un constat sourcE et faux -- ce depot en a deja produit un.
   - LES FONCTIONS EN LIGNE ET LES TEMPLATES. Definies dans un en-tete, elles
     atterrissent dans une section COMDAT (`.text.NOM[NOM]`) ou ne sont pas
     emises du tout. Le filtre les ecarte volontairement : ce ne sont pas des

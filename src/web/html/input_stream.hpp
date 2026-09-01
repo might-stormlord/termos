@@ -72,14 +72,23 @@ class InputStream {
   }
 
   // ⚠️ ORPHELINE DÉCLARÉE, ET ELLE N'ÉTAIT DANS AUCUNE LISTE : le tokeniseur
-  // de cette tâche ne l'appelle JAMAIS. Il « reconsomme » comme la norme le
-  // dit -- en NE consommant pas : il lit par `peek()` et n'avance qu'une fois
-  // l'état choisi, donc il n'a jamais à revenir en arrière. Le premier
-  // appelant de production est la RÉFÉRENCE DE CARACTÈRE (`&amp` sans point-
-  // virgule oblige à rendre les octets déjà lus), TÂCHE 5. Elle est livrée ici
-  // parce que `pos_` est le seul état du flux et que le sens de « revenir en
-  // arrière » se décide avec lui, pas après. CE COMMENTAIRE DOIT ÊTRE RETIRÉ à
-  // la tâche 5.
+  // ne l'appelle JAMAIS. Il « reconsomme » comme la norme le dit -- en NE
+  // consommant pas : il lit par `peek()` et n'avance qu'une fois l'état
+  // choisi, donc il n'a jamais à revenir en arrière. Elle est livrée ici parce
+  // que `pos_` est le seul état du flux et que le sens de « revenir en
+  // arrière » se décide avec lui, pas après.
+  // ⚠️ ET CE PARAGRAPHE EST CORRIGÉ PAR LE RECOMPTE DE LA TÂCHE 12 : il
+  // promettait un appelant de production « à la TÂCHE 5, la référence de
+  // caractère », et exigeait son propre retrait ce jour-là. LA TÂCHE 5 N'A
+  // PRODUIT AUCUN APPELANT -- `grep -rn unconsume src/` ne rend que cette
+  // définition et deux commentaires ; la référence de caractère, écrite, passe
+  // par `peek()` et `temp_`, jamais par un retour en arrière. Une exigence de
+  // retrait datée d'une tâche qui n'a pas livré l'appelant se périme en
+  // silence : elle est remplacée par la vraie, sans date.
+  // ⚠️ ET `atteignabilite.py` NE LA VERRA JAMAIS -- elle est définie EN LIGNE
+  // dans cet en-tête (angle mort documenté de l'outil). Le seul filet est ce
+  // paragraphe. RETIRER CE PARAGRAPHE le jour où un appelant de production
+  // existe.
   void unconsume(size_t n = 1) { pos_ -= (n < pos_ ? n : pos_); }
 
   // LE DÉCALAGE DOCUMENT DU CURSEUR -- `base_ + pos_`, jamais `pos_` seul :

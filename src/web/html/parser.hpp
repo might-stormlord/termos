@@ -25,6 +25,16 @@ namespace sshos::web::html {
 //     -Werror` oblige HtmlPage::layout() (et tout autre switch exhaustif sur
 //     ce type) à écrire sa branche. Les deux vivent dans la même énumération
 //     précisément pour qu'un lecteur ne puisse pas les confondre sans le voir.
+// ⚠️ ORPHELINE DÉCLARÉE N° 9 DU §15.1, ET C'EST UNE BRANCHE, PAS UNE MÉTHODE
+// -- donc hors de portée d'`atteignabilite.py`, qui compte des sections et
+// jamais des chemins. `NeedInput` EST produit et consommé en production au J2 ;
+// ce qui est éteint, c'est son sens de FRONTIÈRE DE RÉSEAU -- « le tokeniseur
+// possède un CURSEUR dans un flux qui grandit » plutôt que « il possède le
+// document ». Son producteur de production est `web/http` en tronçons, J5a.
+// ⚠️ MITIGATION RÉELLE ET FORTE, dite ici pour qu'on ne la redécouvre pas :
+// `kFeedSlice` produit cette branche EN PRODUCTION, sur chaque page, et le
+// harnais O1 des milliers de fois par exécution. RETIRER CE PARAGRAPHE quand
+// les tranches viendront de la socket.
 enum class ParseStatus : uint8_t { Done, NeedInput, AwaitingScript, Interrupted };
 
 class HtmlParser {

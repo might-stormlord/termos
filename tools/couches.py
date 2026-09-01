@@ -48,6 +48,33 @@ INTERDIT = {
 # disparaître l'exception au passage.
 INTERDIT.add(("apps/browser", "daemon"))
 
+# L'INCOHERENCE PLAN/OUTIL TRANCHEE PAR LA TACHE 12 DU JALON 2, ET C'EST LA
+# PROSE QUI AVAIT TORT -- pas d'un peu : elle decrivait un etat qui n'a JAMAIS
+# existe. Le plan du jalon ecrit « apps/browser -> web/wire SEUL », une regle
+# de LISTE BLANCHE ; INTERDIT est une LISTE NOIRE et ne nommait que
+# ("apps/browser", "web/engine"), donc l'outil laissait passer web/text,
+# web/dom, web/paint, web/loader, web/renderer sans un mot. Et
+# `src/apps/browser/browser.cpp:15` inclut `web/url/url.hpp` DEPUIS LE JALON 1
+# -- la prose etait donc deja fausse le jour ou elle a ete ecrite, et
+# l'appliquer telle quelle aurait casse la branche.
+#
+# La regle vraie, celle que le code tient : L'APPLICATION NE VOIT QUE LE
+# PROTOCOLE ET LES VALEURS, JAMAIS LE MOTEUR. `web/wire` est le protocole
+# (browser.hpp:14) ; `web/url` est un type-valeur FEUILLE, qui n'inclut rien de
+# web/ et que la barre d'adresse doit pouvoir analyser et reserialiser sans
+# demander au moteur. Tout le reste de web/ est le moteur, et il vit dans un
+# AUTRE PROCESSUS : une inclusion depuis apps/browser signifierait que le
+# bureau embarque une moitie de moteur.
+#
+# Ecrit en LISTE BLANCHE explicite plutot qu'en ajoutant une paire de plus :
+# un module neuf sous web/ (web/js au J3, web/css au J4) doit etre interdit
+# PAR DEFAUT a l'application, jamais autorise par oubli.
+_BROWSER_AUTORISE = {"web/wire", "web/url"}
+for _m in ("web/text", "web/dom", "web/html", "web/paint", "web/engine",
+           "web/loader", "web/renderer", "web/wire", "web/url"):
+    if _m not in _BROWSER_AUTORISE:
+        INTERDIT.add(("apps/browser", _m))
+
 # LES ONZE ARETES DU JALON 2 (§4.3 de la spec du jalon). couches.py savait
 # DEJA deriver web/text, web/dom, web/html et web/paint -- couche() rend
 # "web/" + parts[1] pour n'importe quel chemin sous src/web/, et le dire
@@ -226,13 +253,26 @@ def essai():
     web/dom d'inclure halt.hpp, c'est-à-dire en cassant le jalon entier
     dès sa tâche 2. Les négatifs sont ce qui distingue « la règle est
     écrite » de « la règle est écrite JUSTE »."""
+    # ⚠️ CHAQUE POSITIF PORTE LA RAISON QU'ON ATTEND, ET PAS SEULEMENT LE FAIT
+    # QU'IL RESSORTE (minor différé de la tâche 0, fermé à la tâche 12).
+    # L'épreuve ne comparait que des LONGUEURS : deux positifs attrapés tous
+    # les deux par le jeu de paires auraient donné le même `2`, et R-C1
+    # n'aurait plus été éprouvée du tout sans qu'une seule ligne ne change de
+    # couleur. Un compte n'est pas une raison -- c'est la leçon que ce dépôt a
+    # payée trois fois.
     positifs = [
         # L'ancien, conservé : une paire d'INTERDIT.
-        ("src/web/js/faux.cpp", "web/js", "web/dom", "web/dom/document.hpp"),
+        ("src/web/js/faux.cpp", "web/js", "web/dom", "web/dom/document.hpp",
+         "arete interdite"),
         # LE NEUF, ET C'EST EXACTEMENT R-C1 : page.hpp inclut web/wire/wire.hpp
         # (page.hpp:11) ; l'inclure depuis web/dom traînerait le protocole du
         # fil dans l'arbre, et web/engine reviendrait en sens inverse.
-        ("src/web/dom/faux.cpp", "web/dom", "web/engine", "web/engine/page.hpp"),
+        ("src/web/dom/faux.cpp", "web/dom", "web/engine", "web/engine/page.hpp",
+         "en-tete hors table (R-C1)"),
+        # LA LISTE BLANCHE DE apps/browser (tâche 12) : le moteur vit dans un
+        # AUTRE processus, l'application n'en inclut aucune moitié.
+        ("src/apps/browser/faux.cpp", "apps/browser", "web/paint",
+         "web/paint/reading_mode.hpp", "arete interdite"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
@@ -240,11 +280,23 @@ def essai():
         ("src/web/dom/vrai.cpp", "web/dom", "web/engine", "web/engine/halt.hpp"),
         # LA SEULE ARÊTE SORTANTE DE web/dom : Document::base_url() rend un Url&.
         ("src/web/dom/vrai.cpp", "web/dom", "web/url", "web/url/url.hpp"),
+        # LES DEUX ARÊTES QUE L'APPLICATION A LE DROIT D'AVOIR, et elles sont
+        # RÉELLES : browser.hpp:14 et browser.cpp:15. Sans ces deux témoins,
+        # la liste blanche ci-dessus pourrait se refermer sur elle-même et
+        # casser la branche sans qu'aucune épreuve ne le dise.
+        ("src/apps/browser/vrai.hpp", "apps/browser", "web/wire", "web/wire/wire.hpp"),
+        ("src/apps/browser/vrai.cpp", "apps/browser", "web/url", "web/url/url.hpp"),
     ]
-    v = refus(positifs)
+    v = refus([(f, a, b, inc) for f, a, b, inc, _ in positifs])
     if len(v) != len(positifs):
         print("ECHEC DE L'EPREUVE : %d violation(s) sur %d ressortent" % (len(v), len(positifs)))
         return 1
+    # ET LA RAISON, PAS SEULEMENT LE COMPTE.
+    for (_f, _a, _b, _i, attendue), (f, a, b, inc, obtenue) in zip(positifs, v):
+        if obtenue != attendue:
+            print("ECHEC DE L'EPREUVE : %s (%s -> %s) via %s ressort pour la MAUVAISE "
+                  "raison -- attendu \"%s\", obtenu \"%s\"" % (f, a, b, inc, attendue, obtenue))
+            return 1
     faux = refus(negatifs)
     if faux:
         for f, a, b, inc, _p in faux:

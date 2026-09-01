@@ -16,9 +16,23 @@ namespace sshos::web::html {
 // LE SCRIPT QUE `TreeBuilder` VIENT DE RENCONTRER, ET QUE PERSONNE N'EXÉCUTE
 // AU J2 (décision 5 de l'utilisateur -- suspendre quand même, pour de vrai).
 struct PendingScript {
+  // ⚠️ ORPHELINE DÉCLARÉE N° 12 DU §15.1 -- UN CHAMP, PAS UNE MÉTHODE, donc
+  // hors de portée d'`atteignabilite.py`, qui compte des SECTIONS. La boucle
+  // du J2 lit `text` et `offset` pour compter ; elle ne lit JAMAIS `element`.
+  // Son lecteur de production est `bind::run_script()` -> `document.currentScript`
+  // et le nœud sous lequel `document.write` réinsère, au J3. Indifférable :
+  // l'information n'existe qu'à l'instant où le script est rencontré, et la
+  // pile d'éléments ouverts est revalidée entre-temps. RETIRER CE PARAGRAPHE
+  // le jour où web/bind le lit.
   dom::NodeId element;   // le <script> DÉJÀ inséré dans l'arbre
   std::string text;      // son contenu textuel
-  std::string src;       // l'attribut src ; TOUJOURS VIDE au J2 -- porté, jamais suivi (§14.2, J5a)
+  // ⚠️ ORPHELINE DÉCLARÉE N° 10 DU §15.1 -- UN CHAMP, hors de portée de
+  // l'outil pour la même raison qu'`element`. TOUJOURS VIDE au J2 : PORTÉ,
+  // jamais suivi. L'omettre ferait qu'un `<script src>` deviendrait
+  // indistinguable d'un `<script>` vide -- un silence là où la doctrine du
+  // module exige un refus nommé. Son lecteur de production est le chargement
+  // d'un script externe, J5a. RETIRER CE PARAGRAPHE ce jour-là.
+  std::string src;       // l'attribut src ; TOUJOURS VIDE au J2 (§14.2, J5a)
   size_t offset = 0;
 };
 
