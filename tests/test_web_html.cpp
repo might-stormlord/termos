@@ -9,9 +9,11 @@
 
 #include "common/utf8.hpp"
 #include "harness.hpp"
+#include "html_oracles.hpp"
 #include "web/dom/document.hpp"
 #include "web/dom/mutation.hpp"
 #include "web/engine/interrupt.hpp"
+#include "web/html/entities.hpp"
 #include "web/html/tokenizer.hpp"
 #include "web/html/tree_builder.hpp"
 #include "web/text/sniff.hpp"
@@ -70,6 +72,16 @@ namespace {
 // écrit le flux tel qu'un humain le lit, donc une différence de découpage se
 // voit sur une chaîne, pas sur une structure.
 std::string show_token(const Token& t) {
+  // ⚠️ SIX BRANCHES DÉSORMAIS -- QUATRE JUSQU'À LA TÂCHE 5. Sans les deux
+  // premières, un DoctypeToken ou un CommentToken réel (les jetons que cette
+  // tâche fait naître) tombaient dans le `return "EOF";` du bas -- même défaut
+  // que le `std::get_if` implicite de `TreeBuilder::accept()`, mais CELUI-CI
+  // cassait deux cas déjà commités (`…swallows_a_doctype…`, dont le nom même
+  // est devenu faux) au lieu de rester une branche morte invisible.
+  if (const auto* d = std::get_if<DoctypeToken>(&t)) {
+    return "<!DOCTYPE " + d->name + (d->force_quirks ? " QUIRKS" : "") + ">";
+  }
+  if (const auto* cm = std::get_if<CommentToken>(&t)) return "<!--" + cm->data + "-->";
   if (const auto* s = std::get_if<StartTagToken>(&t)) {
     std::string out = "<" + s->name;
     for (const Attribute& a : s->attrs) out += " " + a.name + "=" + a.value;
@@ -145,21 +157,30 @@ TEST(web_html_tokenizer_handles_the_four_shapes_of_attribute_value) {
   CHECK_EQ(joined(f.jetons), std::string("<a href=/x t=y u=z v=/>|EOF|"));
 }
 
-TEST(web_html_tokenizer_drops_an_attribute_with_no_name_and_reads_a_form_feed) {
-  // ⚠️ DEUX GARDES QUE LE CONSTAT I3 DE LA REVUE A TROUVÉES À DÉCOUVERT.
-  //
-  // 1. UN ATTRIBUT SANS NOM EST JETÉ. `<p ="x">` est du balisage réel et mal
-  //    formé : `BeforeAttributeName` voit `=`, ouvre un `Attribute` vide, puis
-  //    `AttributeName` bascule aussitôt sur la valeur. Sans `if (a.name.empty())
-  //    continue;` dans dedupe(), `set_attr(e, "", "x")` pose dans le DOM un
-  //    attribut SANS NOM, que rien ne peut plus ni lire ni écraser.
+TEST(web_html_tokenizer_reads_a_form_feed_as_whitespace) {
+  // ⚠️ RENOMMÉ ET LA PREMIÈRE MOITIÉ REVUE À LA TÂCHE 5 : « un attribut sans
+  // nom est jeté » décrivait le tokeniseur RÉDUIT des tâches 2/4, qui traitait
+  // `=` comme un simple séparateur nom/valeur -- une simplification DÉLIBÉRÉE
+  // du « constat I3 de la revue » de l'époque, mais PAS la norme. Le
+  // tokeniseur COMPLET (cette tâche) suit le WHATWG à la lettre : « before
+  // attribute name state », `=` -- « Start a new attribute … Set that
+  // attribute's name to the current input character » -- le `=` devient le
+  // PREMIER caractère du NOM, jamais un séparateur, et `"`/`x`/`"` s'y
+  // ajoutent ensuite (« attribute name state » les traite comme n'importe
+  // quel caractère, erreur d'analyse ou pas). `<p ="x">` produit donc un
+  // attribut RÉEL nommé `="x"`, jamais jeté -- et plus aucun attribut ne peut
+  // avoir un nom vide avec cette machine (BeforeAttributeName ne pousse
+  // jamais d'Attribute sans RECONSOMMER un caractère qui finira par s'y
+  // ajouter), donc `finish_tag()` n'a plus besoin du garde `if
+  // (a.name.empty()) continue;` que `dedupe()` portait -- il a été RETIRÉ
+  // avec cette tâche, pas oublié.
   const Flux f = tokenize_all("<p =\"x\" id=vrai>t</p>");
-  CHECK_EQ(joined(f.jetons), std::string("<p id=vrai>|'t'|</p>|EOF|"));
+  CHECK_EQ(joined(f.jetons), std::string("<p =\"x\"= id=vrai>|'t'|</p>|EOF|"));
 
-  // 2. LE SAUT DE PAGE EST UN BLANC POUR LA NORME, au même titre que l'espace
-  //    et la tabulation. Sans `'\f'` dans `is_space()`, il est avalé DANS le nom
-  //    de l'attribut qui suit, et `<a\fhref=x>` produit un attribut nommé
-  //    « \fhref » -- illisible et invisible.
+  // LE SAUT DE PAGE EST UN BLANC POUR LA NORME, au même titre que l'espace et
+  // la tabulation. Sans `'\f'` dans `ws()`, il est avalé DANS le nom de
+  // l'attribut qui suit, et `<a\fhref=x>` produit un attribut nommé « \fhref »
+  // -- illisible et invisible.
   const Flux g = tokenize_all("<a\fhref=x\fy=1>z</a>");
   CHECK_EQ(joined(g.jetons), std::string("<a href=x y=1>|'z'|</a>|EOF|"));
 }
@@ -198,14 +219,16 @@ TEST(web_html_tokenizer_partitions_the_source_exactly) {
   CHECK_EQ(f.etendues.back().second, doc.size());
 }
 
-TEST(web_html_tokenizer_swallows_a_doctype_and_never_paints_it) {
-  // ⚠️ PAS DE CommentToken NI DE DoctypeToken À CETTE TÂCHE (tâches 5 et 6,
-  // avec leurs sept transitions de récupération et les champs public/system).
-  // `<!…>` est AVALÉ : un fichier .html ordinaire commence par un DOCTYPE, et
-  // sans cet état il sortirait à l'écran comme du texte. L'avaler n'est PAS un
-  // bouchon -- c'est l'état BogusComment de la norme, privé de son jeton.
+TEST(web_html_tokenizer_produces_a_real_doctype_token) {
+  // ⚠️ RENOMMÉ ET REVU À LA TÂCHE 5 : jusqu'ici le DOCTYPE était AVALÉ SANS
+  // JETON (`BogusComment`, privé de son jeton) -- un bouchon assumé en
+  // attendant les sept transitions de récupération de cette tâche. Elles
+  // existent désormais : `<!DOCTYPE html>` produit un DoctypeToken RÉEL, et
+  // c'est ce que ce cas vérifie maintenant. Un fichier .html ordinaire
+  // commence par un DOCTYPE ; le constructeur d'arbre (tâche 6) est celui qui
+  // décidera de ne rien en peindre, pas le tokeniseur.
   const Flux f = tokenize_all("<!DOCTYPE html>\n<p>a</p>");
-  CHECK_EQ(joined(f.jetons), std::string("'\n'|<p>|'a'|</p>|EOF|"));
+  CHECK_EQ(joined(f.jetons), std::string("<!DOCTYPE html>|'\n'|<p>|'a'|</p>|EOF|"));
 }
 
 TEST(web_html_tokenizer_treats_a_lone_less_than_as_text) {
@@ -900,4 +923,281 @@ TEST(web_html_parser_document_write_without_an_insertion_point_says_so) {
   HtmlParser p(mut, doc.root());
   CHECK(!p.has_insertion_point());
   CHECK(p.document_write("<b>x</b>") == WriteOutcome::NoInsertionPoint);
+}
+
+// ============================================================================
+// TÂCHE 5 : les 77 états, les entités, les cinq ContentMode.
+// ============================================================================
+
+namespace {
+// Tokenise en un bloc et rend le flux aplati : le même pilote qu'oracles::drive
+// avec un plan vide, mais nommé ici pour que les cas se lisent.
+std::vector<oracles::Flat> jetons(std::string_view doc) {
+  return oracles::drive(doc, {}).tokens;
+}
+// Le texte des CharacterToken, concaténé en UTF-8.
+// ⚠️ `sshos::encode_utf8()` (common/utf8.hpp), JAMAIS `th::show()`. Le `show()`
+// du harnais est une représentation de DÉBOGAGE : il rend « U'A' » pour un
+// ASCII imprimable et « U+00AC » sinon (tests/harness.hpp:107-120). Avec lui,
+// `texte("&#65;")` rendrait la chaîne de six caractères « U'A' » et AUCUNE des
+// quatorze assertions d'entités de cette étape ne pourrait passer, ni
+// maintenant ni jamais. `encode_utf8()` est déjà dans le bloc Consomme de la
+// tâche 2 ; le fichier gagne `#include "common/utf8.hpp"`.
+std::string texte(std::string_view doc) {
+  std::string s;
+  for (const oracles::Flat& f : jetons(doc)) {
+    if (f.kind == oracles::Kind::Character) s += sshos::encode_utf8(f.ch);
+  }
+  return s;
+}
+}  // namespace
+
+TEST(web_html_tokenizer_has_seventy_seven_states) {
+  // ⚠️ QUATRE-VINGTS DANS LA NORME, SOIXANTE-DIX-SEPT ICI. CdataSection,
+  // CdataSectionBracket et CdataSectionEnd sont COUPÉS (décision 6) : la norme
+  // n'y entre QUE si le nœud courant ajusté est dans un espace de noms
+  // étranger, condition INATTEIGNABLE sans SVG ni MathML. Ce compte est le
+  // seul endroit du dépôt où « WHATWG complet SAUF ces trois-là » est
+  // exécutable ; sans lui, en ajouter un quatrième par erreur ne se verrait
+  // nulle part.
+  CHECK(static_cast<size_t>(html::TokState::NumericCharacterReferenceEnd) + 1 == size_t{77});
+}
+
+TEST(web_html_tokenizer_a_markup_declaration_split_by_a_slice_waits_for_more) {
+  // LE DÉFAUT CLASSIQUE D'UN TOKENISEUR REPRENABLE : une comparaison
+  // multi-octets qui ne lit pas closed(). Invisible si le corps arrivait d'un
+  // bloc -- et c'est pourquoi kFeedSlice existe.
+  oracles::FeedPlan un;
+  un.slices = {3};   // « <!- » puis « -co » puis…
+  const oracles::Run a = oracles::drive("<!--commentaire-->apres", un);
+  CHECK(!a.stuck);
+  CHECK_EQ(oracles::same_stream(oracles::drive("<!--commentaire-->apres", {}), a), std::string());
+  const std::vector<oracles::Flat> t = jetons("<!--commentaire-->apres");
+  REQUIRE(t.size() >= 1);
+  CHECK(t[0].kind == oracles::Kind::Comment);
+  CHECK_EQ(t[0].data, std::string("commentaire"));
+  CHECK_EQ(t[0].offset, size_t{0});
+  CHECK_EQ(t[0].end, size_t{18});
+}
+
+TEST(web_html_tokenizer_an_end_tag_split_by_a_slice_still_closes_rawtext) {
+  // « </scr » + « ipt> » à cheval sur deux tranches. Le seul état qui le tient
+  // est ScriptDataEndTagName, avec son « temporary buffer » en MEMBRE.
+  const std::string doc = "<script>a</script>b";
+  oracles::FeedPlan coupe;
+  coupe.slices = {13, 2, 2, 2};
+  const oracles::Run a = oracles::drive(doc, coupe);
+  CHECK(!a.stuck);
+  CHECK_EQ(oracles::same_stream(oracles::drive(doc, {}), a), std::string());
+}
+
+TEST(web_html_tokenizer_rawtext_keeps_a_foreign_tag_as_text) {
+  // set_content_mode() est POSÉ PAR LE CONSTRUCTEUR D'ARBRE, jamais deviné ici.
+  // Ce cas le pose à la main : le tokeniseur ne connaît pas la liste des
+  // éléments concernés, et c'est ce qui rend les deux modules séparables.
+  html::InputStream in;
+  in.append("x</styl>y</style>z");
+  in.close();
+  html::Tokenizer tok(in);
+  tok.set_content_mode(html::ContentMode::Rawtext, "style");
+  Interrupt intr;
+  std::string txt;
+  std::string fermante;
+  for (;;) {
+    html::Token t;
+    const html::Yield y = tok.next(t, intr);
+    if (y != html::Yield::Token) break;
+    if (const auto* c = std::get_if<html::CharacterToken>(&t)) {
+      txt += static_cast<char>(c->ch);
+    } else if (const auto* e = std::get_if<html::EndTagToken>(&t)) {
+      fermante = e->name;
+    }
+  }
+  // ⚠️ « x</styl>y » PUIS `z`, PAS SEULEMENT « x</styl>y » : `</styl>` (fausse
+  // fermante, nom ≠ appropriate_end_tag_) reste du TEXTE et NE fait PAS sortir
+  // du RAWTEXT -- vérifié par la boucle qui continue de lire ensuite `y`,
+  // PUIS la VRAIE fermante `</style>`. Mais celle-ci, une fois trouvée, fait
+  // repasser l'état à `Data` INCONDITIONNELLEMENT (norme WHATWG, « RAWTEXT end
+  // tag name state » : sur `>` avec la fermante appropriée, « switch to the
+  // data state and emit the current tag token » -- jamais un retour au mode
+  // RAWTEXT). Le `z` qui suit est donc lu en Data, comme tout texte ordinaire
+  // après un élément fermé, et cette boucle -- qui ne s'arrête pas à la
+  // fermante -- le récolte aussi. Un tokeniseur qui laisserait `z` de côté
+  // resterait à tort en RAWTEXT après la fermante réelle.
+  CHECK_EQ(txt, std::string("x</styl>yz"));
+  CHECK_EQ(fermante, std::string("style"));
+}
+
+TEST(web_html_tokenizer_script_data_survives_a_nested_script_tag) {
+  // Les six états « double escaped » existent pour cette seule forme, et elle
+  // est RÉELLE : c'est le motif de tous les scripts qui écrivent du HTML.
+  const std::string doc = "<script><!--<script>x</script>--></script>fin";
+  const std::vector<oracles::Flat> t = jetons(doc);
+  size_t fermantes_script = 0;
+  for (const oracles::Flat& f : t) {
+    if (f.kind == oracles::Kind::EndTag && f.name == "script") ++fermantes_script;
+  }
+  CHECK_EQ(fermantes_script, size_t{1});   // UNE seule, la seconde
+  CHECK_EQ(oracles::check_partition(oracles::drive(doc, {})), std::string());
+}
+
+TEST(web_html_tokenizer_plaintext_never_leaves_its_state) {
+  html::InputStream in;
+  in.append("<b>tout ceci</b> est du texte");
+  in.close();
+  html::Tokenizer tok(in);
+  tok.set_content_mode(html::ContentMode::Plaintext, "");
+  Interrupt intr;
+  std::string txt;
+  for (;;) {
+    html::Token t;
+    if (tok.next(t, intr) != html::Yield::Token) break;
+    if (const auto* c = std::get_if<html::CharacterToken>(&t)) txt += static_cast<char>(c->ch);
+  }
+  CHECK_EQ(txt, std::string("<b>tout ceci</b> est du texte"));
+  CHECK(tok.state_for_tests() == html::TokState::Plaintext);
+}
+
+TEST(web_html_tokenizer_state_for_tests_names_where_it_stopped) {
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR. Un `state()`
+  // nu aurait échappé aux DEUX passages de balayage.py, comme
+  // vt::Parser::state() y échappe aujourd'hui. Ce cas est le lecteur qui
+  // justifie le suffixe.
+  html::InputStream in;
+  in.append("<div ");   // PAS de close() : le flux n'est pas fini
+  html::Tokenizer tok(in);
+  Interrupt intr;
+  html::Token t;
+  CHECK(tok.next(t, intr) == html::Yield::NeedInput);
+  CHECK(tok.state_for_tests() == html::TokState::BeforeAttributeName);
+}
+
+TEST(web_html_entities_the_table_is_complete_and_sorted) {
+  // ⚠️ LE COMPTE EN DUR EST LA GARDE : un entities.json tronqué, ou une page
+  // d'erreur renommée .json, produirait une table courte et le tokeniseur
+  // passerait au vert en résolvant MOINS d'entités.
+  CHECK_EQ(html::entities::kTable.size(), size_t{2231});
+  CHECK_EQ(html::entities::kCount, size_t{2231});
+  bool trie = true;
+  size_t plus_long = 0;
+  for (size_t i = 0; i < html::entities::kTable.size(); ++i) {
+    plus_long = std::max(plus_long, html::entities::kTable[i].name.size());
+    if (i > 0 && !(html::entities::kTable[i - 1].name < html::entities::kTable[i].name)) {
+      trie = false;
+    }
+  }
+  CHECK(trie);   // sans le tri, la dichotomie rend n'importe quoi, en silence
+  CHECK_EQ(plus_long, html::entities::kMaxNameBytes);
+  const auto* amp = html::entities::find("amp;");
+  REQUIRE(amp != nullptr);
+  CHECK_EQ(amp->a, U'&');
+  CHECK(html::entities::find("pasuneentite;") == nullptr);
+  CHECK(html::entities::has_prefix("Counter"));
+  CHECK(!html::entities::has_prefix("zzzz"));
+}
+
+TEST(web_html_entities_the_longest_prefix_wins_and_notit_is_the_trap) {
+  // `&notit;` rend « ¬it; » -- la référence `&not` SANS point-virgule gagne, et
+  // c'est la norme. Un tokeniseur qui exige le point-virgule casse des pages
+  // réelles ; un tokeniseur qui l'ignore casse `&lang;` vs `&lang`. LES DEUX.
+  CHECK_EQ(texte("&notit;"), std::string("\xC2\xACit;"));
+  CHECK_EQ(texte("&not"), std::string("\xC2\xAC"));
+  CHECK_EQ(texte("&amp;x"), std::string("&x"));
+  CHECK_EQ(texte("&amp x"), std::string("& x"));
+  CHECK_EQ(texte("&lang;"), std::string("\xE2\x9F\xA8"));
+  CHECK_EQ(texte("&lang"), std::string("&lang"));   // pas d'entité `lang` sans `;`
+  CHECK_EQ(texte("&unknown;"), std::string("&unknown;"));
+}
+
+TEST(web_html_entities_in_an_attribute_follow_the_attribute_rule) {
+  // DANS UN ATTRIBUT, une référence sans point-virgule suivie de `=` ou d'un
+  // alphanumérique n'est PAS résolue : c'est la seule différence de la norme
+  // entre le texte et les attributs, et elle existe pour les URL héritées.
+  // ⚠️ `&notit;` EN EST UN CAS, PAS UNE EXCEPTION : le plus long préfixe
+  // RÉELLEMENT dans la table est `not` (« notit » n'est le début d'aucune
+  // entrée -- ni `notin;`, ni `notni;`, rien) ; le caractère qui suit
+  // IMMÉDIATEMENT ce préfixe dans le flux est `i`, alphanumérique, et le `;`
+  // trois octets plus loin n'y change rien -- la règle regarde le caractère
+  // qui suit le préfixe RETENU, pas un `;` plus lointain. C'est exactement le
+  // garde-fou historique (« &notice=1 » dans une URL ne doit pas devenir
+  // « ¬ice=1 ») : `&notit;` reste donc littéral dans un attribut, alors que
+  // `texte("&notit;")` (hors attribut, cas ci-dessus) résout bien `¬` + `it;`
+  // -- LA MÊME chaîne, DEUX résultats, et c'est la règle qui le veut.
+  const std::vector<oracles::Flat> t = jetons("<p a=\"&amp;\" b='&notit;' c=x&amp=y>");
+  REQUIRE(t.size() >= 1);
+  REQUIRE_EQ(t[0].attrs.size(), size_t{3});
+  CHECK_EQ(t[0].attrs[0].second, std::string("&"));
+  CHECK_EQ(t[0].attrs[1].second, std::string("&notit;"));
+  CHECK_EQ(t[0].attrs[2].second, std::string("x&amp=y"));
+}
+
+TEST(web_html_tokenizer_numeric_references_take_their_five_fixups) {
+  CHECK_EQ(texte("&#65;"), std::string("A"));
+  CHECK_EQ(texte("&#x41;"), std::string("A"));
+  // ⚠️ LA PLAGE C1 PASSE PAR LA TABLE windows-1252, ET C'EST LA NORME : la
+  // MÊME table que celle de web/text, appelée et non recopiée.
+  CHECK_EQ(texte("&#128;"), std::string("\xE2\x82\xAC"));  // U+20AC
+  CHECK_EQ(texte("&#0;"), std::string("\xEF\xBF\xBD"));    // U+FFFD
+  CHECK_EQ(texte("&#xD800;"), std::string("\xEF\xBF\xBD"));
+  CHECK_EQ(texte("&#x110000;"), std::string("\xEF\xBF\xBD"));
+}
+
+TEST(web_html_tokenizer_a_doctype_records_what_the_quirks_mode_will_read) {
+  // ⚠️ public_id / system_id / force_quirks SONT DES ORPHELINES DÉCLARÉES
+  // (§15.1, n° 11) : leur lecteur est le mode quirks de la cascade, au J4. Ils
+  // sont posés MAINTENANT parce qu'ils sont le RÉSULTAT de sept transitions du
+  // tokeniseur -- ne pas les poser, c'est ne pas écrire ces sept transitions,
+  // et rien ne les redemandera au J4. Ils sont VÉRIFIÉS sans être lus.
+  const std::vector<oracles::Flat> t =
+      jetons("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://x/y.dtd\">");
+  REQUIRE(t.size() >= 1);
+  CHECK(t[0].kind == oracles::Kind::Doctype);
+  CHECK_EQ(t[0].name, std::string("html"));
+  CHECK_EQ(t[0].public_id, std::string("-//W3C//DTD HTML 4.01//EN"));
+  CHECK_EQ(t[0].system_id, std::string("http://x/y.dtd"));
+  CHECK(!t[0].force_quirks);
+  const std::vector<oracles::Flat> b = jetons("<!DOCTYPE>");
+  REQUIRE(b.size() >= 1);
+  CHECK(b[0].force_quirks);   // un DOCTYPE sans nom force le mode quirks
+}
+
+TEST(web_html_tokenizer_a_duplicate_attribute_keeps_the_first) {
+  // La règle WHATWG, et c'est elle qui rend l'ORDRE des attributs observable :
+  // c'est aussi pourquoi Slot::attrs est un vector et pas une map.
+  const std::vector<oracles::Flat> t = jetons("<p id=un id=deux class=c>");
+  REQUIRE(t.size() >= 1);
+  REQUIRE_EQ(t[0].attrs.size(), size_t{2});
+  CHECK_EQ(t[0].attrs[0].first, std::string("id"));
+  CHECK_EQ(t[0].attrs[0].second, std::string("un"));
+  CHECK_EQ(t[0].attrs[1].first, std::string("class"));
+}
+
+TEST(web_html_tokenizer_polls_interrupt_once_par_octet_consomme) {
+  // ⚠️ UNE FOIS PAR OCTET CONSOMMÉ, PAS UNE FOIS PAR JETON ÉMIS. Trois familles
+  // d'états peuvent avaler 8 Mio SANS produire un seul jeton
+  // (RAWTEXT/ScriptData, Comment, BogusComment) ; un poll() par jeton ne les
+  // couvrirait pas du tout. Le cas ci-dessous EST une de ces trois familles.
+  html::InputStream in;
+  in.append("<!--" + std::string(100000, 'x') + "-->");
+  in.close();
+  html::Tokenizer tok(in);
+  size_t consultations = 0;
+  Interrupt intr([&] { ++consultations; return false; });
+  for (;;) {
+    html::Token t;
+    if (tok.next(t, intr) == html::Yield::Done) break;
+  }
+  // 100 008 octets / kPollInterval = ~390 consultations. La borne basse suffit :
+  // c'est l'ordre de grandeur qui distingue « par octet » de « par jeton »
+  // (lequel en donnerait DEUX pour ce document).
+  CHECK(consultations > 100u);
+}
+
+TEST(web_html_tokenizer_an_interruption_leaves_the_state_resumable) {
+  const std::string doc = "<!--" + std::string(5000, 'y') + "--><p>a</p>";
+  oracles::FeedPlan hache;
+  hache.interrupt_always = true;
+  const oracles::Run a = oracles::drive(doc, hache);
+  CHECK(a.interruptions > 0);
+  CHECK_EQ(oracles::same_stream(oracles::drive(doc, {}), a), std::string());
 }

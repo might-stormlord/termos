@@ -54,13 +54,15 @@ struct Rng {
 // d'ordonnancement, et on chercherait dans le mauvais fichier. C'est pourquoi
 // same_value() ignore offset/end et que same_stream() les compare SÉPARÉMENT,
 // avec son propre message.
-// ⚠️ `kind` EST UN ÉNUMÉRATEUR NOMMÉ, PAS `t.index()`. À la tâche 5 le variant
-// passe de quatre à six alternatives et `CharacterToken` glisse de l'index 2 à
-// l'index 4 : un cas qui comparerait `f.kind == 2` changerait de sens sans
-// changer d'une ligne, et aucun compilateur ne le dirait. Les quatre champs
-// `data`/`public_id`/`system_id`/`force_quirks` sont posés DÈS MAINTENANT et
-// restent inertes jusqu'à la tâche 5 : ils ne coûtent rien, et les ajouter
-// plus tard obligerait à retoucher `same_value()` et `show()`.
+// ⚠️ `kind` EST UN ÉNUMÉRATEUR NOMMÉ, PAS `t.index()`. DEPUIS LA TÂCHE 5 LE
+// VARIANT PORTE SIX ALTERNATIVES (quatre à la tâche 4) et `CharacterToken` a
+// glissé de l'index 2 à l'index 4 : un cas qui comparerait `f.kind == 2`
+// changerait de sens sans changer d'une ligne, et aucun compilateur ne le
+// dirait. Les quatre champs `data`/`public_id`/`system_id`/`force_quirks`,
+// posés dès la tâche 4, sont VIVANTS depuis la tâche 5 : `flatten()` les
+// remplit désormais sans qu'une seule ligne de `same_value()` ni des cas
+// d'oracle n'ait eu à bouger -- c'était tout l'intérêt de les avoir posés
+// d'avance.
 enum class Kind : uint8_t { Doctype, StartTag, EndTag, Comment, Character, Eof };
 
 struct Flat {
@@ -88,15 +90,23 @@ struct Flat {
   }
 };
 
-// ⚠️ QUATRE BRANCHES, PARCE QUE LE VARIANT A QUATRE ALTERNATIVES À CETTE
-// TÂCHE. LA TÂCHE 5 EN AJOUTE DEUX -- `DoctypeToken` et `CommentToken` -- ET
-// C'EST LA SEULE LIGNE DE CE FICHIER QU'ELLE AIT À TOUCHER AVEC `corpus()`.
-// Le `std::get_if` sur un type absent du variant ne compile pas : le garde
-// est mécanique, pas une convention.
+// ⚠️ SIX BRANCHES DÉSORMAIS -- QUATRE À LA TÂCHE 4. LA TÂCHE 5 EN A AJOUTÉ
+// DEUX, `DoctypeToken` et `CommentToken`, EN TÊTE DE CHAÎNE (l'ordre suit
+// celui du variant, pour que ce fichier se relise contre tokenizer.hpp) : ET
+// C'ÉTAIT LA SEULE LIGNE DE CE FICHIER QU'ELLE AVAIT À TOUCHER AVEC
+// `corpus()`. Le `std::get_if` sur un type absent du variant ne compile pas :
+// le garde est mécanique, pas une convention.
 inline Flat flatten(const sshos::web::html::Token& t) {
   namespace h = sshos::web::html;
   Flat f;
-  if (const auto* s = std::get_if<h::StartTagToken>(&t)) {
+  if (const auto* d = std::get_if<h::DoctypeToken>(&t)) {
+    f.kind = Kind::Doctype;
+    f.name = d->name; f.public_id = d->public_id; f.system_id = d->system_id;
+    f.force_quirks = d->force_quirks; f.offset = d->offset; f.end = d->end;
+  } else if (const auto* c0 = std::get_if<h::CommentToken>(&t)) {
+    f.kind = Kind::Comment;
+    f.data = c0->data; f.offset = c0->offset; f.end = c0->end;
+  } else if (const auto* s = std::get_if<h::StartTagToken>(&t)) {
     f.kind = Kind::StartTag;
     f.name = s->name; f.self_closing = s->self_closing;
     for (const h::Attribute& a : s->attrs) f.attrs.emplace_back(a.name, a.value);
@@ -300,11 +310,14 @@ inline std::string check_partition(const Run& r) {
   return {};
 }
 
-// LE CORPUS. À la tâche 4 il n'emploie que ce que le tokeniseur RÉDUIT de la
-// tâche 2 sait faire (texte, balise ouvrante, attributs, balise fermante) : un
-// oracle qui échoue parce que le code n'existe pas encore ne prouve rien.
+// LE CORPUS. À la tâche 4 il n'employait que ce que le tokeniseur RÉDUIT de la
+// tâche 2 savait faire (texte, balise ouvrante, attributs, balise fermante) :
+// un oracle qui échoue parce que le code n'existe pas encore ne prouve rien.
 // ⚠️ LA TÂCHE 5 L'ÉLARGIT ICI MÊME -- commentaires, DOCTYPE, RAWTEXT,
-// références de caractères -- et n'a AUCUN autre fichier à toucher.
+// `<script>` échappé, références de caractères -- et c'est la SEULE ligne de
+// ce fichier qu'elle a eu à toucher avec `flatten()` : les sept cas d'oracle
+// de la tâche 4 balaient automatiquement ce qui s'ajoute ici, sous les cinq
+// calendriers.
 inline const std::vector<std::string>& corpus() {
   static const std::vector<std::string> c = [] {
     std::vector<std::string> v = {
@@ -346,6 +359,25 @@ inline const std::vector<std::string>& corpus() {
           }
           return t;
         }(),
+        // ---- ce que la tâche 5 ajoute : DOCTYPE, commentaires, RAWTEXT,
+        // <script> echappe et double-echappe, references de caracteres ----
+        "<!DOCTYPE html><p>a</p>",
+        "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://x/y.dtd\">",
+        "<!doctype>", "<!DOCTYPE html SYSTEM 'x'>",
+        "<!-- un commentaire -->texte<!--->", "<!-->", "<!--<!-->", "<!--a--!>b",
+        "<? bogus comment ?>", "</>", "</ >",
+        "<style>a { x: '</styl' }</style>fin",
+        "<title>&amp; dans du RCDATA</title>",
+        "<script>var a = 1 < 2;</script>",
+        "<script><!-- <script> imbrique </script> --></script>",
+        "<script>a</scr" "ipt>b</script>",
+        "<plaintext>tout <ce> qui suit est du texte",
+        "&amp; &amp &notit; &not &lang &lang; &#65; &#x41; &#128; &#xD800; &#0; &unknown;",
+        "<p a=\"&amp;\" b='&notit;' c=&amp>x</p>",
+        "<textarea></textarea >",
+        "<p>" + std::string(200, '&') + "</p>",
+        "<!--" + std::string(4096, '-') + "-->",
+        "<a " + std::string(300, 'b') + "=" + std::string(300, 'c') + ">",
     };
     return v;
   }();

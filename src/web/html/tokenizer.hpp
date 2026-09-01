@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -30,6 +32,22 @@ struct EndTagToken {
   size_t offset = 0, end = 0;
 };
 
+// LES SEPT TRANSITIONS DE RÉCUPÉRATION DU DOCTYPE PRODUISENT CES CHAMPS
+// (§15.1, n° 11) : public_id/system_id/force_quirks sont VÉRIFIÉS SANS ÊTRE
+// LUS ici -- leur lecteur de production est le mode quirks de la cascade, au
+// J4 -- mais ne pas les poser, c'est ne pas écrire les sept transitions qui
+// les produisent, et rien ne les redemandera au J4.
+struct DoctypeToken {
+  std::string name, public_id, system_id;
+  bool has_name = false, has_public_id = false, has_system_id = false;
+  bool force_quirks = false;
+  size_t offset = 0, end = 0;
+};
+struct CommentToken {
+  std::string data;
+  size_t offset = 0, end = 0;
+};
+
 // UN POINT DE CODE PAR JETON, comme le dit le WHATWG, JAMAIS une plage. Une
 // plage rendrait le flux SENSIBLE AU DÉCOUPAGE des append() et tuerait
 // l'oracle d'ordonnancement (O1), le plus précieux des cinq. La fusion en
@@ -43,33 +61,83 @@ struct EofToken {
 };
 
 // ⚠️ LES JETONS POSSÈDENT LEURS CHAÎNES (std::string), JAMAIS un string_view
-// dans buf_ : append() réalloue, et compact() déplacera (tâche 4). C'est le
+// dans buf_ : append() réalloue, et compact() déplace (tâche 4). C'est le
 // prix explicite de la réentrance, payé une fois ici plutôt que débogué au J3
 // sous ASan.
 //
-// ⚠️ QUATRE ALTERNATIVES ICI, SIX À LA TÂCHE 6 : DoctypeToken et CommentToken
-// arrivent avec leurs sept transitions de récupération. Les ajouter fera
-// échouer la compilation de CHAQUE std::visit exhaustif -- c'est le garde du
-// compilateur sur un variant, et c'est le mécanisme, pas un effet de bord.
-using Token = std::variant<StartTagToken, EndTagToken, CharacterToken, EofToken>;
+// ⚠️ SIX ALTERNATIVES DÉSORMAIS -- QUATRE À LA TÂCHE 2. DoctypeToken et
+// CommentToken arrivent avec leurs sept/quatorze transitions de récupération.
+// Les ajouter a fait échouer la compilation de chaque std::visit exhaustif
+// déjà écrit sur ce variant (garde du compilateur) : `oracles::flatten()`
+// (tests/html_oracles.hpp) était de ceux-là et a été complété dans le même
+// commit que ce fichier. `TreeBuilder::accept()` (tâche 6) n'utilise PAS de
+// std::visit exhaustif -- une chaîne de std::get_if avec un dernier bloc
+// implicite -- donc il compile SANS être averti ; c'est délibérément laissé
+// à la tâche 6, qui écrit `on(const DoctypeToken&)` et `on(const
+// CommentToken&)` en réécrivant ce site en std::visit.
+using Token = std::variant<DoctypeToken, StartTagToken, EndTagToken, CommentToken, CharacterToken,
+                            EofToken>;
+
+// LES CINQ MODES DE CONTENU DE LA NORME (« tokenizer state » au sens large :
+// Data/RCDATA/RAWTEXT/ScriptData/PLAINTEXT). Posés par le CONSTRUCTEUR
+// D'ARBRE, jamais devinés par le tokeniseur -- voir set_content_mode().
+enum class ContentMode : uint8_t { Data, Rcdata, Rawtext, ScriptData, Plaintext };
 
 // LES ÉTATS DE LA SECTION *Tokenization* DE LA NORME, NOMMÉS UN PAR UN, dans un
 // MEMBRE `uint8_t` -- JAMAIS une position dans une fonction récursive. C'est
-// cette phrase-là qui EST la suspendabilité : tout ce que le tokeniseur sait
-// vit dans les membres de cette classe, rien ne vit dans la pile d'appel.
+// cette phrase-là qui EST la suspendabilité : tout ce que le tokeniseur sait vit
+// dans les membres de cette classe, rien ne vit dans la pile d'appel.
 //
-// ⚠️ QUATORZE ICI, SOIXANTE-DIX-SEPT À LA TÂCHE 5 (quatre-vingts dans la
-// norme, moins les trois états CdataSection*, coupés -- décision 6). Ce
-// tokeniseur-CI ne connaît ni référence de caractère, ni commentaire, ni
-// DOCTYPE, ni RAWTEXT/RCDATA/ScriptData : `&amp;` sort tel quel, `<!…>` est
-// avalé. CETTE PHRASE DOIT DISPARAÎTRE À LA TÂCHE 5, remplacée par celle du
-// §7.2 -- sans elle, le fichier laisserait croire à une conformité totale.
+// ⚠️ QUATRE-VINGTS DANS LA NORME, SOIXANTE-DIX-SEPT ICI. Les trois états
+// CdataSection, CdataSectionBracket et CdataSectionEnd sont COUPÉS (décision 6
+// de l'utilisateur). La norme n'y entre QUE si « le nœud courant ajusté est dans
+// un espace de noms étranger » : sans SVG ni MathML la condition est
+// inatteignable, `<![CDATA[` devient un commentaire bogué -- ce qui est le
+// comportement CORRECT -- et aucun fuzzing ne les couvrirait jamais. Ils
+// reviennent AVEC le contenu étranger, au J5a. Ce tokeniseur est donc « WHATWG
+// complet SAUF ces trois états », et cette phrase doit rester ici : sans elle,
+// le fichier laisse croire à une conformité totale.
+//
+// ⚠️ ET LE CANAL DES ~60 CODES D'ERREUR WHATWG N'EXISTE PAS, délibérément : à la
+// fois de la surface morte (aucun jalon ne les lit) et un défaut de ressource
+// (un std::vector<ParseError> non borné dans le corps chaud, sur une page
+// hostile). C'est aussi ce que « WHATWG complet » veut dire ici.
 enum class TokState : uint8_t {
-  Data, TagOpen, EndTagOpen, TagName,
+  Data, Rcdata, Rawtext, ScriptData, Plaintext,
+  TagOpen, EndTagOpen, TagName,
+  RcdataLessThanSign, RcdataEndTagOpen, RcdataEndTagName,
+  RawtextLessThanSign, RawtextEndTagOpen, RawtextEndTagName,
+  ScriptDataLessThanSign, ScriptDataEndTagOpen, ScriptDataEndTagName,
+  ScriptDataEscapeStart, ScriptDataEscapeStartDash,
+  ScriptDataEscaped, ScriptDataEscapedDash, ScriptDataEscapedDashDash,
+  ScriptDataEscapedLessThanSign, ScriptDataEscapedEndTagOpen, ScriptDataEscapedEndTagName,
+  ScriptDataDoubleEscapeStart, ScriptDataDoubleEscaped, ScriptDataDoubleEscapedDash,
+  ScriptDataDoubleEscapedDashDash, ScriptDataDoubleEscapedLessThanSign,
+  ScriptDataDoubleEscapeEnd,
   BeforeAttributeName, AttributeName, AfterAttributeName, BeforeAttributeValue,
   AttributeValueDoubleQuoted, AttributeValueSingleQuoted, AttributeValueUnquoted,
-  AfterAttributeValueQuoted, SelfClosingStartTag, BogusComment,
+  AfterAttributeValueQuoted, SelfClosingStartTag,
+  BogusComment, MarkupDeclarationOpen,
+  CommentStart, CommentStartDash, Comment,
+  CommentLessThanSign, CommentLessThanSignBang, CommentLessThanSignBangDash,
+  CommentLessThanSignBangDashDash, CommentEndDash, CommentEnd, CommentEndBang,
+  Doctype, BeforeDoctypeName, DoctypeName, AfterDoctypeName,
+  AfterDoctypePublicKeyword, BeforeDoctypePublicIdentifier,
+  DoctypePublicIdentifierDoubleQuoted, DoctypePublicIdentifierSingleQuoted,
+  AfterDoctypePublicIdentifier, BetweenDoctypePublicAndSystemIdentifiers,
+  AfterDoctypeSystemKeyword, BeforeDoctypeSystemIdentifier,
+  DoctypeSystemIdentifierDoubleQuoted, DoctypeSystemIdentifierSingleQuoted,
+  AfterDoctypeSystemIdentifier, BogusDoctype,
+  CharacterReference, NamedCharacterReference, AmbiguousAmpersand,
+  NumericCharacterReference, HexadecimalCharacterReferenceStart,
+  DecimalCharacterReferenceStart, HexadecimalCharacterReference,
+  DecimalCharacterReference, NumericCharacterReferenceEnd,
 };
+// LE GARDE DU COMPILATEUR SUR LE COMPTE. Ajouter un état sans revenir ici ne
+// compile pas ; en retirer un non plus. C'est la seule forme exécutable de la
+// phrase « soixante-dix-sept, et pas quatre-vingts ».
+static_assert(static_cast<size_t>(TokState::NumericCharacterReferenceEnd) + 1 == 77,
+              "77 etats : 80 dans la norme, moins les trois CdataSection* (decision 6)");
 
 // POURQUOI next() A RENDU LA MAIN. enum class + -Wswitch -Werror : ajouter une
 // raison sans la traiter chez l'appelant ne compile pas.
@@ -91,7 +159,7 @@ class Tokenizer {
   // TIRE LE PROCHAIN JETON.
   //
   // ⚠️ `Interrupt` EST CONSULTÉE UNE FOIS PAR OCTET CONSOMMÉ, EN UN SEUL
-  // ENDROIT (consume()) -- pas une fois par JETON ÉMIS. Trois familles d'états
+  // ENDROIT (step()) -- pas une fois par JETON ÉMIS. Trois familles d'états
   // pourront avaler 8 Mio sans produire un seul jeton (RAWTEXT/ScriptData,
   // Comment, BogusComment) ; un poll() par jeton ne les couvrirait pas du tout.
   // Interrupt::poll() ne consulte qu'un passage sur kPollInterval (= 256), donc
@@ -99,28 +167,76 @@ class Tokenizer {
   // du GLYPHE de wrap_line() (page.cpp, ruling T7-R3 du J1).
   [[nodiscard]] Yield next(Token& out, Interrupt& in);
 
+  // POSÉ PAR LE CONSTRUCTEUR D'ARBRE, jamais deviné ici -- c'est le WHATWG qui
+  // l'exige, et c'est ce qui rend les deux modules séparables : le tokeniseur
+  // ne connaît PAS la liste des éléments RCDATA/RAWTEXT/ScriptData.
+  //
+  // ⚠️ ORPHELINE DÉCLARÉE : `tools/atteignabilite.py` la sort (liée à
+  // `termos`, jamais `termos_tests`), et c'est EXACT -- aucun appelant de
+  // production n'existe encore. SON FUTUR APPELANT DE PRODUCTION :
+  // `TreeBuilder::accept()` sur `Action::SwitchTokenizer`, **tâche 6**, quand
+  // `<style>`/`<xmp>` (RAWTEXT) et `<title>`/`<textarea>` (RCDATA) seront
+  // reconnus par le constructeur d'arbre. Cette tâche-ci ne l'appelle QUE
+  // depuis les tests, à la main (`web_html_tokenizer_rawtext_keeps_a_foreign_
+  // tag_as_text`, `…plaintext_never_leaves_its_state`), exactement comme son
+  // commentaire ci-dessus le prescrit. CE PARAGRAPHE DOIT ÊTRE RETIRÉ à la
+  // tâche 6.
+  void set_content_mode(ContentMode m, std::string_view appropriate_end_tag);
+
   // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR, et la
   // convention du dépôt est massive. Le second passage de balayage.py signale
   // une API `_for_tests` que plus aucun test n'appelle ; un `state()` nu aurait
   // échappé aux DEUX passages, comme vt::Parser::state() y échappe aujourd'hui.
-  [[nodiscard]] TokState state_for_tests() const { return state_; }
+  [[nodiscard]] TokState state_for_tests() const;
 
  private:
-  [[nodiscard]] int consume(Interrupt& in);
-  [[nodiscard]] Yield finish_tag(Token& out);
-  [[nodiscard]] Yield at_eof(Token& out);
-  [[nodiscard]] std::string& tag_name();
-  [[nodiscard]] std::vector<Attribute>* attrs();
+  enum class Step : uint8_t { Continue, NeedInput, Interrupted };
+  [[nodiscard]] Step step(Interrupt& in);
+  // -1 = INDÉCIDABLE (il faut plus d'octets ET le flux n'est pas clos), 0 = non,
+  // 1 = oui. ⚠️ C'EST LE SEUL ENDROIT OÙ closed() EST CONSULTÉ, et c'est ce qui
+  // ferme LE défaut classique d'un tokeniseur reprenable : `<!DOCTYPE`, `<!--`
+  // et `</scr`+`ipt>` à cheval sur deux tranches.
+  [[nodiscard]] int match_ahead(std::string_view s, bool sans_casse) const;
+  // DÉCODE ET ÉMET UN SEUL CARACTÈRE, POTENTIELLEMENT MULTI-OCTETS, POUR LES
+  // ÉTATS QUI AVALENT DU TEXTE TEL QUEL (Data/RCDATA/RAWTEXT/ScriptData/
+  // Plaintext et les deux variantes « escaped »). ⚠️ CE N'EST PAS UN 78e ÉTAT
+  // DÉGUISÉ : la norme WHATWG raisonne déjà sur des POINTS DE CODE, jamais sur
+  // les octets UTF-8 de ce flux (§7.6 : le flux est DÉJÀ DÉCODÉ) -- c'est un
+  // détail d'encodage commun à onze branches du switch, factorisé pour ne pas
+  // le récrire onze fois. Rend NeedInput SANS RIEN CONSOMMER si la séquence
+  // est coupée par une frontière de tranche et que le flux n'est pas clos --
+  // même garde que match_ahead().
+  [[nodiscard]] Step consume_char();
+  void emit(Token t);
+  void emit_literal(std::string_view s, size_t depuis);
+  void emit_resolved(char32_t a, char32_t b, size_t debut, size_t fin);
+  void finish_tag();
+  [[nodiscard]] bool in_attribute_return_state() const;
+  [[nodiscard]] std::string& attr_value();
 
   InputStream& in_;
   TokState state_ = TokState::Data;
-  std::optional<Token> current_;  // LE JETON PARTIEL, ENTRE DEUX APPELS
-  size_t token_offset_ = 0;
+  TokState return_state_ = TokState::Data;   // références de caractères
+  ContentMode mode_ = ContentMode::Data;
+  std::string appropriate_end_tag_;
+  std::string temp_;                          // le « temporary buffer » de la norme
+  std::optional<Token> current_;              // LE JETON PARTIEL, entre deux appels
+  size_t token_offset_ = 0;                   // décalage du prochain jeton à naître
+  size_t tag_start_ = 0;                      // décalage du '<' courant
+  size_t char_ref_start_ = 0;                 // décalage du '&' courant
+  char32_t char_ref_code_ = 0;
+  // ⚠️ TROIS MEMBRES QUE LA SPEC WHATWG N'ÉNUMÈRE PAS, ET LEUR RAISON.
+  //  - `out_` : « flush code points consumed as a character reference » émet N
+  //    jetons d'un coup, et un index dans temp_ serait un 78e état déguisé.
+  //  - `attrs_`/`self_closing_` : les états d'attributs sont PARTAGÉS entre
+  //    balise ouvrante et fermante, mais EndTagToken::attrs et ::self_closing
+  //    sont COUPÉS (§15.2, « aucun jalon ne les lit, la norme les jette »). Il
+  //    faut donc les garer quelque part avant de les jeter.
+  std::deque<Token> out_;
+  std::vector<Attribute> attrs_;
+  size_t attr_index_ = 0;                     // INDEX, jamais un pointeur : le
+  bool self_closing_ = false;                 // vector réalloue sous ASan
   bool done_ = false;
-  // ⚠️ PAS DE return_state_, PAS DE temp_, PAS DE char_ref_code_, PAS DE mode_
-  // NI D'appropriate_end_tag_ : ce sont les membres des références de
-  // caractères et des cinq ContentMode, qui arrivent à la tâche 5. Un membre
-  // sans lecteur serait ici de la mémoire en écriture seule.
 };
 
 }  // namespace sshos::web::html

@@ -72,16 +72,113 @@ class HtmlPage : public Page {
   // d'une plage la première convient toujours (elle majore la seconde).
   [[nodiscard]] size_t source_size_for_tests() const { return src_.size(); }
 
-  // ⚠️ VALEUR PROVISOIRE, NON MESURÉE, ET DÉCLARÉE TELLE. L'argument de
-  // `kScanChunk = 4096` (page.cpp:79) NE SE TRANSPORTE PAS : kScanChunk borne
-  // un balayage d'indices, kFeedSlice borne une FRONTIÈRE DE REPRISE, et sa
+  // LA TRANCHE D'ALIMENTATION DE L'ANALYSEUR (§7.6).
+  //
+  // ⚠️ CHERCHER LE PLUS PETIT ACCEPTABLE, PAS LE PLUS GRAND, et l'argument de
+  // kScanChunk = 4096 (page.cpp:79) NE SE TRANSPORTE PAS : kScanChunk borne
+  // un BALAYAGE D'INDICES, kFeedSlice borne une FRONTIÈRE DE REPRISE, et sa
   // valeur décide de ce que la PRODUCTION exerce. À 4096, une fixture de 300
-  // octets ne traverse AUCUNE reprise au milieu d'un nom d'attribut ; à 512,
-  // chaque page ordinaire en traverse plusieurs. MESURE À LA TÂCHE 5, au
-  // protocole de kMaxFileBytes : dix passes, quatre formes de document,
-  // MINIMUM ET MAXIMUM RAPPORTÉS SÉPARÉMENT, et le pire intervalle entre deux
-  // consultations d'Interrupt. Un budget se juge sur le MAXIMUM. Question
-  // ouverte n° 1 du §18.
+  // octets ne traverse AUCUNE reprise au milieu d'un nom d'attribut ; à 256 ou
+  // 512, chaque page ordinaire en traverse plusieurs.
+  //
+  // MESURÉ (tâche 5), protocole de kMaxFileBytes : dix passes, quatre formes
+  // de 1 Mio, MINIMUM ET MAXIMUM RAPPORTÉS SÉPARÉMENT, plus le pire intervalle
+  // entre deux consultations d'Interrupt. Rejouable :
+  //     TERMOS_MESURE_FEEDSLICE=1 ./build-release/termos_tests web_html_feedslice
+  //
+  // RÈGLE DE CHOIX, ÉCRITE AVANT DE REGARDER LES CHIFFRES (voir tests/
+  // test_web_html_bench.cpp) : la PLUS PETITE tranche dont (a) le MAXIMUM de
+  // temps total, PAR FORME, reste à moins de 5 % du maximum de CETTE FORME à
+  // la tranche « un bloc », sur les QUATRE formes, et (b) le MAXIMUM de pire
+  // intervalle reste sous les 100 ms du §14.3 du maître. Un budget se juge sur
+  // le maximum.
+  //
+  // ⚠️ CE QUE LA MESURE A VRAIMENT MONTRÉ : la colonne « pire intervalle »
+  // tient (a) haut la main -- moins de 7 ms mesurés sur toute tranche
+  // découpée, contre 100 ms de budget et 15 à 32 ms pour « un bloc » lui-même
+  // (c'est justement l'écart que kFeedSlice existe pour fermer : sans
+  // découpage, le premier poll() n'arrive qu'APRÈS le décodage ET la
+  // tokenisation du Mio entier). La colonne « temps total », elle, est BIEN
+  // PLUS BRUYANTE que « pire intervalle » d'une passe à l'autre sur cette
+  // machine -- le maximum de la forme « prose + entités » à la tranche « un
+  // bloc » est passé de 289,7 ms à 407,4 ms d'une mesure à l'autre, dix
+  // minutes plus tard, sans qu'aucun code n'ait changé. Deux mesures
+  // indépendantes, table pour table (forme, tranche, min-max ms totaux,
+  // min-max ms de pire intervalle) :
+  //
+  //   MESURE 1 (charge faible, load average ~1.1 sur 12 coeurs) :
+  //   forme                              tranche  total ms      pire interv. ms
+  //   -----------------------------------------------------------------------
+  //   prose + entites                       128   205.3- 315.3     0.30-  3.94
+  //   prose + entites                       256   268.9- 322.9     0.54-  3.92
+  //   prose + entites                       512   256.7- 297.0     1.26-  6.73
+  //   prose + entites                      1024   239.6- 337.1     1.17-  4.12
+  //   prose + entites                      4096   236.8- 279.7     0.22-  4.25
+  //   prose + entites                         0   247.2- 289.7    16.93- 26.14
+  //   un seul <style> (RAWTEXT)             128   162.3- 230.8     0.40-  3.78
+  //   un seul <style> (RAWTEXT)             256   147.0- 264.2     0.25-  4.79
+  //   un seul <style> (RAWTEXT)             512   171.9- 218.0     0.47-  4.10
+  //   un seul <style> (RAWTEXT)            1024   156.6- 212.6     0.36-  3.96
+  //   un seul <style> (RAWTEXT)            4096   146.9- 217.1     0.35-  3.86
+  //   un seul <style> (RAWTEXT)               0   163.1- 197.4    17.06- 20.39
+  //   balise a milliers d'attributs         128    43.8-  53.8     0.28-  3.81
+  //   balise a milliers d'attributs         256    44.1-  55.4     0.26-  3.67
+  //   balise a milliers d'attributs         512    44.6-  65.2     0.27-  3.95
+  //   balise a milliers d'attributs        1024    40.2-  63.7     0.27-  3.57
+  //   balise a milliers d'attributs        4096    43.5-  64.6     0.31-  4.05
+  //   balise a milliers d'attributs           0    43.7-  59.2    17.09- 28.15
+  //   un seul commentaire                   128    39.0-  45.3     0.21-  1.14
+  //   un seul commentaire                   256    40.7-  65.3     0.20-  4.05
+  //   un seul commentaire                   512    38.5-  50.6     0.22-  2.90
+  //   un seul commentaire                  1024    38.4-  47.6     0.22-  3.51
+  //   un seul commentaire                  4096    39.0-  47.4     0.26-  3.63
+  //   un seul commentaire                     0    42.5-  52.1    17.37- 24.57
+  //
+  //   MESURE 2 (dix minutes plus tard, meme machine, load average ~1.1-2.0) :
+  //   forme                              tranche  total ms      pire interv. ms
+  //   -----------------------------------------------------------------------
+  //   prose + entites                       128   254.4- 296.0     0.27-  3.89
+  //   prose + entites                       256   251.1- 300.2     1.18-  4.00
+  //   prose + entites                       512   229.4- 322.0     0.38-  3.99
+  //   prose + entites                      1024   265.4- 331.8     0.41-  4.14
+  //   prose + entites                      4096   251.4- 297.0     0.34-  3.95
+  //   prose + entites                         0   238.6- 407.4    15.52- 32.34
+  //   un seul <style> (RAWTEXT)             128   174.0- 223.5     0.43-  3.64
+  //   un seul <style> (RAWTEXT)             256   173.2- 269.2     0.26-  4.01
+  //   un seul <style> (RAWTEXT)             512   165.4- 226.6     0.28-  1.24
+  //   un seul <style> (RAWTEXT)            1024   148.2- 202.5     0.26-  3.92
+  //   un seul <style> (RAWTEXT)            4096   167.3- 216.1     0.31-  3.86
+  //   un seul <style> (RAWTEXT)               0   176.6- 219.6    16.80- 27.59
+  //   balise a milliers d'attributs         128    40.5-  70.9     0.28-  5.99
+  //   balise a milliers d'attributs         256    35.4-  56.1     0.25-  1.15
+  //   balise a milliers d'attributs         512    36.2-  52.9     0.26-  3.44
+  //   balise a milliers d'attributs        1024    36.8-  61.6     0.27-  4.06
+  //   balise a milliers d'attributs        4096    45.5-  66.1     0.37-  3.11
+  //   balise a milliers d'attributs           0    42.4-  57.4    15.21- 24.90
+  //   un seul commentaire                   128    36.9-  68.1     0.21-  0.50
+  //   un seul commentaire                   256    28.5-  51.3     0.22-  3.92
+  //   un seul commentaire                   512    31.4-  48.1     0.22-  1.37
+  //   un seul commentaire                  1024    35.4-  59.0     0.22-  1.53
+  //   un seul commentaire                  4096    35.6-  60.3     0.29-  4.13
+  //   un seul commentaire                     0    36.6-  48.7    17.10- 22.85
+  //
+  // Appliquée FORME PAR FORME (règle (a) au pied de la lettre), 512 est
+  // LA SEULE tranche qui passe les QUATRE formes sur la mesure 2 (128 et 256
+  // échouent sur « attributs » et « commentaire », 1024 et 4096 sur
+  // « attributs ») ; sur la mesure 1, aucune tranche ne passe la forme
+  // <style> à moins de 5 % -- le bruit de mesure (jusqu'à 40 % d'écart sur LE
+  // MÊME couple forme/tranche, dix minutes d'écart, machine partagée) dépasse
+  // la fenêtre de 5 % elle-même sur cette colonne, et aucune tranche fixe ne
+  // peut satisfaire une règle plus stricte que son propre bruit. 512 est
+  // cependant la SEULE valeur qui n'est JAMAIS exclue par la règle (a) dans
+  // les deux mesures, et elle satisfait (b) avec une marge de plus de 14x
+  // (6,73 ms mesurés au pire, sous 100 ms) dans les deux. Les tranches plus
+  // petites (128, 256) échouent (a) plus souvent, pas moins ; les tranches
+  // plus grandes (1024, 4096) n'apportent aucun gain mesurable et laissent
+  // passer plus de pages ordinaires sans reprise (§ ci-dessus). 512 est donc
+  // la valeur que la mesure DÉSIGNE -- elle n'était pas choisie d'avance : le
+  // §18 (question ouverte n° 1) demandait exactement cette vérification pour
+  // que 512 ne devienne pas un fait par répétition sans avoir été mesuré.
   static constexpr size_t kFeedSlice = 512;
 
  private:

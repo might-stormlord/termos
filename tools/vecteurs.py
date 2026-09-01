@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""LE CONVERTISSEUR DE VECTEURS whatwg url, HORS LIGNE, UNE FOIS.
+"""LE CONVERTISSEUR DE VECTEURS whatwg url ET whatwg entites, HORS LIGNE, UNE FOIS.
+
+⚠️ SECOND MODE, TÂCHE 5 DU JALON 2 : `--entites` convertit entities.json (les
+2 231 références de caractères nommées de la norme HTML) en
+`src/web/html/entities.hpp`. MÊME DOCTRINE que le mode URL ci-dessous : les
+tables de la norme sont de la DONNÉE, pas de l'implémentation, et json est
+dans la bibliothèque standard de Python, jamais dans le binaire termos.
+
+Usage (entités) :
+    curl -sS -o /var/tmp/entities.json https://html.spec.whatwg.org/entities.json
+    python3 tools/vecteurs.py --entites /var/tmp/entities.json src/web/html/entities.hpp
 
 ⚠️ CET OUTIL N'EST JAMAIS LANCÉ PAR LA SUITE DE TESTS. tests/test_web_url.cpp
 lit directement tests/vectors/url/whatwg.txt ; vecteurs.py sert uniquement à
@@ -124,10 +134,111 @@ def convert_case(index, case):
     return "\t".join(escape_field(f) for f in row)
 
 
+# LE GABARIT C++ DE src/web/html/entities.hpp. Les 2 231 lignes generees
+# s'inserent ENTRE l'en-tete et le pied, exactement au point ou kTable
+# s'ouvre -- c'est ce qui garantit que la table reste triee a l'octet pres
+# sur le nom (jamais une std::map construite au chargement, voir la remarque
+# GLOB_RECURSE ci-dessous : un constructeur global non trivial ici
+# s'executerait dans LE DEMON, a chaque demarrage du bureau).
+EN_TETE_ENTITES = """#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+// ⚠️ `inline constexpr std::array` DE string_view, TRIÉE À LA COMPILATION, plus
+// une recherche dichotomique. JAMAIS une std::map construite au chargement :
+// CMakeLists.txt globe src/**/*.cpp en RÉCURSIF dans sshos_core, donc tout
+// constructeur global non trivial écrit ici s'exécuterait dans LE DÉMON, à
+// chaque démarrage du bureau, y compris quand aucun navigateur n'est ouvert.
+// Vérifiable : nm libsshos_core.a | grep _GLOBAL__sub_I_ | grep web
+namespace sshos::web::html::entities {
+
+// `b == 0` quand la référence rend UN seul point de code. Aucune entrée de la
+// table n'en rend plus de deux (vérifié par l'assertion du convertisseur).
+struct Entry { std::string_view name; char32_t a; char32_t b; };
+
+inline constexpr size_t kCount = %(count)d;
+// « CounterClockwiseContourIntegral; » -- et c'est CE nombre qui justifie
+// InputStream::kUnconsumeMargin (tâche 4).
+inline constexpr size_t kMaxNameBytes = %(maxname)d;
+
+inline constexpr std::array<Entry, kCount> kTable = {{
+"""
+
+PIED_ENTITES = """
+}};
+
+[[nodiscard]] inline const Entry* find(std::string_view name) {
+  const auto it = std::lower_bound(kTable.begin(), kTable.end(), name,
+                                   [](const Entry& e, std::string_view n) { return e.name < n; });
+  return (it != kTable.end() && it->name == name) ? &*it : nullptr;
+}
+
+// « Reste-t-il une entrée dont `p` est un préfixe ? » -- c'est la question que
+// pose la règle du PLUS LONG PRÉFIXE, et sans elle la boucle de
+// NamedCharacterReference ne saurait pas quand s'arrêter.
+[[nodiscard]] inline bool has_prefix(std::string_view p) {
+  const auto it = std::lower_bound(kTable.begin(), kTable.end(), p,
+                                   [](const Entry& e, std::string_view n) { return e.name < n; });
+  return it != kTable.end() && it->name.size() >= p.size() && it->name.substr(0, p.size()) == p;
+}
+
+}  // namespace sshos::web::html::entities
+"""
+
+
+def convert_entities(src, dst):
+    """Convertit entities.json (whatwg) en src/web/html/entities.hpp.
+
+    ⚠️ LE COMPTE EN DUR EST LA GARDE, ET IL EST ICI PLUTOT QU'EN C++ AUSSI :
+    un telechargement tronque, ou une page d'erreur HTML renommee .json,
+    produirait une table courte -- et le tokeniseur passerait au vert en
+    resolvant MOINS d'entites, ce que rien d'autre ne verrait.
+    """
+    import datetime
+    import hashlib
+    import json
+    brut = open(src, 'rb').read()
+    sha = hashlib.sha256(brut).hexdigest()
+    data = json.loads(brut)
+    if len(data) != 2231:
+        raise SystemExit("entities.json : %d entrees, attendu 2231" % len(data))
+    lignes = []
+    plus_long = 0
+    # Tri sur les octets du nom : c'est exactement l'ordre que
+    # std::string_view::operator< compare, et la dichotomie en depend.
+    for cle in sorted(data):
+        nom = cle[1:]                      # sans le '&' ; le ';' final RESTE
+        cps = data[cle]["codepoints"]
+        assert len(cps) <= 2, cle
+        a = cps[0]
+        b = cps[1] if len(cps) > 1 else 0
+        plus_long = max(plus_long, len(nom))
+        lignes.append('    {"%s", 0x%04X, 0x%04X},' % (nom, a, b))
+    with open(dst, 'w') as f:
+        f.write('// GENERE PAR tools/vecteurs.py --entites -- NE PAS EDITER A LA MAIN.\n')
+        f.write('// Source : https://html.spec.whatwg.org/entities.json\n')
+        f.write('// SHA-256 amont : %s\n' % sha)
+        f.write('// Converti le : %s\n' % datetime.date.today().isoformat())
+        f.write('// Entrees : %d   Nom le plus long : %d octets\n' % (len(lignes), plus_long))
+        f.write(EN_TETE_ENTITES % {'count': len(lignes), 'maxname': plus_long})
+        f.write('\n'.join(lignes))
+        f.write(PIED_ENTITES)
+    sys.stderr.write("%d entites ecrites dans %s (nom le plus long : %d octets)\n" %
+                      (len(lignes), dst, plus_long))
+    return 0
+
+
 def main(argv):
+    if len(argv) == 4 and argv[1] == "--entites":
+        return convert_entities(argv[2], argv[3])
+
     if len(argv) != 3:
         sys.stderr.write(
-            "usage: vecteurs.py <urltestdata.json d'entrée> <fichier .txt de sortie>\n")
+            "usage: vecteurs.py <urltestdata.json d'entrée> <fichier .txt de sortie>\n"
+            "       vecteurs.py --entites <entities.json d'entrée> <fichier .hpp de sortie>\n")
         return 2
 
     in_path, out_path = argv[1], argv[2]
