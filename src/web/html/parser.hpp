@@ -93,6 +93,14 @@ class HtmlParser {
   void resume_after_script();
 
   // VRAI ENTRE `Action::RunScript` ET `resume_after_script()`.
+  // ⚠️ ORPHELINE DÉCLARÉE : aucun appelant de production au J2 --
+  // `HtmlPage::layout()` sait déjà qu'il est suspendu par la VALEUR DE
+  // RETOUR de `pump()` (`ParseStatus::AwaitingScript`), donc il n'a pas
+  // besoin de la redemander. Lecteur plausible : un diagnostic ou une barre
+  // d'état qui interrogerait l'état d'une page depuis l'EXTÉRIEUR de la
+  // boucle de layout, au J3 ou au-delà. Mesuré : `atteignabilite.py` la
+  // rapporte JETÉE (rapport de la tâche 9). RETIRER CE PARAGRAPHE le jour
+  // où un appelant de production existe.
   [[nodiscard]] bool suspended() const;
 
   // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR : sans lui,
