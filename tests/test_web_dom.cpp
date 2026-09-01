@@ -677,3 +677,63 @@ TEST(web_dom_a_move_stops_early_at_the_common_ancestor) {
   // que g et root portent DÉJÀ la révision. Quatre, jamais six.
   CHECK_EQ(pas, size_t(4));
 }
+
+// ---------------------------------------------------------------------
+// TÂCHE 12 -- LES DEUX GARDES QUE « RIEN NE DISCRIMINAIT » (minors différés
+// de la tâche 2, dont le rapport annonçait que leurs mutants SURVIVENT).
+// Elles sont discriminées ici, et ce n'étaient pas des équivalences.
+// ---------------------------------------------------------------------
+
+TEST(web_dom_inserting_a_leaf_under_itself_is_refused) {
+  // ⚠️ `if (child == parent) return false;` (mutation.cpp) EST PORTEUSE, et
+  // la précondition qui la suit explique pourquoi personne ne s'en
+  // apercevait : la remontée `is_ancestor_or_self()` n'est tentée QUE si
+  // `child` a au moins un enfant. Un nœud SANS ENFANT inséré sous LUI-MÊME
+  // ne rencontre donc AUCUN autre garde -- et sans celui-ci, `detach()`
+  // puis le rattachement écrivent `parent.first = child` avec
+  // `child.parent = child` : le nœud devient son propre parent, et tout
+  // parcours d'arbre (`Document::child_named()`, `ReadingModeBuilder::
+  // gather()`) boucle POUR TOUJOURS -- aucun des deux ne consulte
+  // `Interrupt`, donc ni Halt::Stopped, ni le budget de 100 ms, ni le
+  // superviseur de délai du harnais ne s'appliquent. Même mode d'échec que
+  // le constat C1 de la revue de la tâche 2.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId feuille = mut.create_element("feuille", {0, 1});
+  CHECK(mut.insert_before(doc.root(), feuille, dom::kNullNode));
+  CHECK(!doc.first_child(feuille).has_value());   // VRAIMENT une feuille
+
+  CHECK(!mut.insert_before(feuille, feuille, dom::kNullNode));
+  // ET L'ARBRE N'A PAS BOUGÉ -- la sérialisation, jamais un simple booléen :
+  // un refus qui aurait quand même détaché le nœud rendrait `false` en ayant
+  // cassé le document.
+  CHECK_EQ(serialize_tree(doc, doc.root()), std::string("#document(<feuille>())"));
+  CHECK(doc.parent(feuille) == std::optional<dom::NodeId>(doc.root()));
+}
+
+TEST(web_dom_destroying_a_late_duplicate_id_leaves_the_first_owner_in_the_table) {
+  // ⚠️ `if (it != doc_.ids_.end() && it->second == n)` (Mutation::forget_id)
+  // EST PORTEUSE : la table d'identifiants garde LE PREMIER ARRIVÉ (§8.3),
+  // donc un SECOND élément qui porte le même `id` n'y entre jamais. Sans la
+  // seconde moitié de la garde, détruire ce second élément effacerait
+  // l'entrée du PREMIER -- qui est vivant, qui possède légitimement cet
+  // identifiant, et qui deviendrait introuvable par `element_by_id()`.
+  // Conséquence de production directe : `HtmlPage::row_of_fragment()` rend
+  // alors `nullopt`, et un lien `#ancre` défile à zéro au lieu d'aller à
+  // l'ancre (§13 : « introuvable -> scroll = 0 »).
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  const dom::NodeId premier = mut.create_element("p", {0, 1});
+  CHECK(mut.insert_before(doc.root(), premier, dom::kNullNode));
+  CHECK(mut.set_attr(premier, "id", "ancre"));
+  const dom::NodeId second = mut.create_element("p", {1, 2});
+  CHECK(mut.insert_before(doc.root(), second, dom::kNullNode));
+  CHECK(mut.set_attr(second, "id", "ancre"));
+
+  // LE PREMIER ARRIVÉ TIENT LA TABLE, avant comme après.
+  CHECK(doc.element_by_id("ancre") == premier);
+  CHECK(mut.destroy(second));
+  CHECK(!doc.alive(second));
+  CHECK(doc.alive(premier));
+  CHECK(doc.element_by_id("ancre") == premier);
+}

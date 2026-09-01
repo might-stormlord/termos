@@ -354,10 +354,10 @@ commandes ci-dessous sont celles à **rejouer**, jamais des chiffres à recopier
 | Mesure | Valeur (1er septembre 2026) | Commande |
 |---|---|---|
 | Tâches | **13** (0 à 12) | `ls .superpowers/sdd/2026-08-27-navigateur-j2-larbre/task-*-brief.md \| wc -l` |
-| Cas de test, total dépôt | **1 828** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
-| Cas ajoutés par ce jalon | **249** (1 828 − 1 579) | la même commande sur un `git archive ded33ea` déplié dans `/var/tmp/essai_bal` |
-| Suite, Release | **1 828 cas, 0 en échec**, **39,9 s** | `./build-release/termos_tests` |
-| Suite, ASan/UBSan | **1 828 cas, 0 en échec**, **3 min 16 s**, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| Cas de test, total dépôt | **1 830** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **251** (1 830 − 1 579) | la même commande sur un `git archive ded33ea` déplié dans `/var/tmp/essai_bal` |
+| Suite, Release | **1 830 cas, 0 en échec**, **38,3 s** | `./build-release/termos_tests` |
+| Suite, ASan/UBSan | **1 830 cas, 0 en échec**, **3 min 20 s**, 0 rapport sanitizer | `./build-debug/termos_tests` |
 | Fuzz du tokeniseur, Release | **1 000 000 itérations, 0 plantage**, 99 s | `TERMOS_FUZZ_ITERS=1000000 TERMOS_TEST_TIMEOUT_MS=900000 ./build-release/termos_tests web_html_fuzz_` |
 | Fuzz du tokeniseur, ASan/UBSan | **100 000 itérations, 0 plantage, 0 fuite**, 12 min 31 s | même commande sur `build-debug`, `TERMOS_FUZZ_ITERS=100000` |
 
@@ -368,14 +368,14 @@ en 30000 ms`. Un lecteur pressé lirait ça comme un défaut du tokeniseur.
 
 ### Mutations — la campagne du jalon
 
-| | |
-|---|---|
-| Mutations jouées | **23** |
-| … mortes au premier tour | **21** |
-| … survivantes devenues des cas | **1** (M11bis) |
-| … équivalences déclarées sur place | **0** |
-| … invalides (`-Werror`) | **1** (M19, dans sa forme d'origine) |
-| Rejeu après correctifs | **23 jouées, 23 mortes, 0 survivante** |
+| | Campagne du jalon | Campagne de discrimination (deux gardes différées de la tâche 2) | Total |
+|---|---|---|---|
+| Mutations jouées | **23** | **2** | **25** |
+| … mortes au premier tour | **21** | **1** (M21) | **22** |
+| … survivantes devenues des cas | **1** (M11bis) | **0** | **1** |
+| … équivalences déclarées sur place | **0** | **0** | **0** |
+| … formes invalides (`-Werror`), reformulées puis mortes | **1** (M19) | **1** (M22) | **2** |
+| Rejeu après correctifs | **23 jouées, 23 mortes** | **2 jouées, 2 mortes** | **25 mortes, 0 survivante** |
 
 - **M11bis — `resume_after_script()` ne revalide plus la pile d'éléments ouverts.** Seule
   survivante réelle, et un **vrai trou de test** : la méthode
@@ -397,6 +397,21 @@ en 30000 ms`. Un lecteur pressé lirait ça comme un défaut du tokeniseur.
   `-Werror=unused-function`. Ce n'est **pas une survivante**, c'est une mutation **invalide** —
   la distinction que le harnais exige. Reformulée en mutant le **corps**
   (`return std::string(t.substr(0, n));` → `return std::string(t);`), elle est **morte**.
+- **M21 / M22 — les deux gardes que la tâche 2 déclarait « que rien ne discrimine ».** Elles
+  n'étaient **pas** des équivalences, juste des trous : `if (child == parent) return false;`
+  (`insert_before()`) est la **seule** garde qu'un nœud SANS ENFANT inséré sous lui-même
+  rencontre — la remontée `is_ancestor_or_self()` n'est tentée que si `child` a un enfant — et
+  sans elle le nœud devient son propre parent, donc `Document::child_named()` et
+  `ReadingModeBuilder::gather()` bouclent **pour toujours** (aucun des deux ne consulte
+  `Interrupt` : ni `Halt::Stopped`, ni le budget de 100 ms, ni le superviseur du harnais ne
+  s'appliquent). Et la moitié `it->second == n` de `Mutation::forget_id()` protège l'entrée du
+  **premier arrivé** quand un second élément porte le même `id` : sans elle, détruire le
+  doublon rend le premier — vivant — **introuvable** par `element_by_id()`, donc un lien
+  `#ancre` défile à zéro. Deux cas neufs dans `tests/test_web_dom.cpp`, les deux mutants
+  meurent.
+  ⚠️ **M22 dans sa première forme ne compilait pas non plus** (`-Werror=unused-parameter` sur
+  `n`) — deux mutations sur vingt-cinq, soit **8 %**, ont d'abord été des formes **invalides**.
+  C'est un taux à connaître avant d'écrire « survivante ».
 - ⚠️ **Aucune mutation ne visait `tokenizer.cpp` ni `tree_builder.cpp`.** La prédiction du §16.4
   du plan — « taux de mise à mort proche de 100 % dans le tokeniseur, bas dans `TreeBuilder`,
   où la récupération d'erreur a des branches équivalentes par construction » — **n'est donc ni
@@ -690,7 +705,6 @@ Vérifier au `grep`, jamais au `sed -n Np`.
 | **`revalidate_open_elements()` balaie depuis le SOMMET et s'arrête au premier vivant** — exact seulement si tuer un nœud tue ce qui est au-dessus de lui dans la pile. **`Mutation::destroy()` laisse les enfants VIVANTS, détachés.** Un nœud mort **au milieu** de la pile est donc possible, et il y resterait. | Aucun producteur au J2 (il faut un script). Le commentaire de la méthode affirme le contraire ; **il est faux et il est signalé ici**. À trancher au J3, avec le premier script qui retire un élément ouvert. |
 | **Sous rafale continue de `Stop`** (un pair qui ne ferme jamais le socket), le document piétine sans converger. | Documenté à la tâche 1, porté à la tâche 7 (reprise incrémentale) : la reprise à deux grains fait qu'un `Stop` ne coûte qu'un tour, mais un `Stop` **par tour** reste un pied de nez que rien ne borne. |
 | **La garde `restarted_` de `HtmlPage`** est une défense en profondeur qu'aucun test ne discrimine, déclarée telle avec sa mesure. | Retenue par la revue de la tâche 3. |
-| **`mutation.cpp:99` (`child == parent`) et `:166` (`it->second == n`)** sont des gardes que **rien ne discrimine** (leurs mutants survivent). | Déclarées telles à la tâche 2. Le premier producteur réel est un script, J3. |
 | **`balayage.py` indexe par nom NU** — et le J2 en donne une illustration nette : `Page::text_in_range` / `source_at`, orphelines déclarées n° 13, **ont DISPARU de sa liste** parce que `DisplayList::text_in_range()` porte le même nom nu et **a**, lui, un appelant. **Une disparition de sa liste n'est pas une preuve d'appelant.** | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse). |
 | **Le fuzz du tokeniseur dépasse le délai par défaut du harnais** à partir de ~300 000 itérations. | `TERMOS_TEST_TIMEOUT_MS` est la manette ; écrit au §9 pour qu'on ne lise pas un `timeout` comme un défaut du tokeniseur. |
 | **`apps/browser` : la liste blanche est désormais dans l'outil.** Le plan écrivait « `apps/browser → web/wire` **SEUL** » alors que `browser.cpp:15` inclut `web/url/url.hpp` **depuis le jalon 1**, et que `couches.py` n'interdisait que `web/engine`. **C'est la prose qui avait tort** : elle décrivait un état qui n'a jamais existé. `couches.py` porte maintenant une **liste blanche explicite** (`web/wire` + `web/url`, tout le reste de `web/` interdit à l'application), les deux specs sont alignées, et un module neuf sous `web/` (J3, J4) sera interdit **par défaut** plutôt qu'autorisé par oubli. | — |
