@@ -227,14 +227,32 @@ TEST(web_html_oracle_o3_the_spans_partition_the_document_under_insertion) {
   // LA DÉGRADATION ANNONCÉE PAR LE §16.1 (« non décroissante ») N'A PAS LIEU :
   // le tampon est PLAT, l'insertion renumérote la queue, et la partition reste
   // EXACTE, sur [0, |D| + |B|). Exercé, et non supposé.
-  const std::string d = "<p>un</p><p>deux</p><p>trois</p>";
+  //
+  // ⚠️ ET LE DOCUMENT EST LONG EXPRÈS. Une rédaction posait `compact_at = 96`
+  // sur un document de 31 octets : la compaction exige `pos_ > kUnconsumeMargin`
+  // (64), donc elle n'y survenait JAMAIS, et le paramètre était décoratif --
+  // l'oracle annonçait « sous compaction » et ne compactait rien. Mesuré : 0
+  // compaction sur les 31 plans. Les compteurs ci-dessous ferment ce trou de la
+  // même façon que `mid_total` ferme celui d'O2 : par une statistique, pas par
+  // une intention.
+  std::string d;
+  for (int i = 0; i < 20; ++i) d += "<p>bloc" + std::to_string(i) + "</p>";
+  size_t compactions = 0, mid_total = 0;
   for (size_t s = 1; s < d.size(); ++s) {
     oracles::FeedPlan plan;
     plan.write = "<i>x</i>";
     plan.write_at = s;
-    plan.compact_at = 96;
+    plan.compact_at = 80;
     const oracles::Run r = oracles::drive(d, plan);
     CHECK(!r.stuck);
     CHECK_EQ(oracles::check_partition(r), std::string());
+    compactions += r.compactions;
+    mid_total += r.midbuffer_insertions;
   }
+  std::fprintf(stderr,
+               "  [O3] sous insertion : %zu compactions, %zu insertions a "
+               "`at < buf_.size()` sur %zu plans\n",
+               compactions, mid_total, d.size() - 1);
+  CHECK(compactions > 0);   // sinon « sous compaction » est un mot, pas un fait
+  CHECK(mid_total > 0);     // sinon c'est un append nu
 }
