@@ -387,31 +387,27 @@ TEST(web_dom_inserting_a_child_before_itself_is_a_no_op_and_never_makes_a_cycle)
   CHECK(!d.parent(ailleurs).has_value());
 }
 
-TEST(web_dom_building_a_deep_tree_does_not_walk_the_ancestors_each_time) {
-  // ⚠️ CONSTAT C3 DE LA REVUE (tâche 2). Le corps de la tâche 2 appelait
-  // `is_ancestor_or_self()` à CHAQUE insertion, ce qui remonte jusqu'à la
-  // racine. Or le constructeur d'arbre n'insère que des nœuds fraîchement
-  // créés, SANS PARENT : la remontée ne trouvait jamais rien et coûtait O(n²).
+TEST(web_dom_a_deep_chain_keeps_the_cycle_guard_biting) {
+  // ⚠️ RENOMMÉ PAR LA VAGUE DE CORRECTION FINALE, ET LE NOM D'AVANT ÉTAIT LE
+  // DÉFAUT. Il s'appelait `..._does_not_walk_the_ancestors_each_time` et
+  // n'assertait plus rien de tel depuis que la tâche 7 a ramené la profondeur
+  // de 80 000 à 2 000 : un nom qui reste la spécification qu'un lecteur croit,
+  // au-dessus d'un corps qui ne l'épingle plus. Ce corps assert le compte de
+  // nœuds et LES DEUX REFUS DE CYCLE AU FOND DE L'ARBRE -- rien d'autre, et il
+  // s'appelle désormais comme ça.
   //
-  // ⚠️ LA PROFONDEUR A ÉTÉ RÉDUITE DE 80 000 À 2 000 PAR LA TÂCHE 7, ET LE
-  // CHIFFRE-TÉMOIN AVEC ELLE -- CE N'EST PAS UN RELÂCHEMENT DE CETTE GARDE-CI.
-  // `Mutation::touch()` (§9) marche AUSSI la chaîne d'ancêtres à CHAQUE
-  // insertion, par construction (O4 en dépend, voir test_web_dom.cpp) -- un
-  // coût O(profondeur) par mutation qui n'existait pas à la tâche 2 et qui
-  // DOMINE désormais celui d'is_ancestor_or_self(). MESURÉ, à 80 000 niveaux,
-  // touch() SEUL (garde d'is_ancestor_or_self() intacte) dépasse les 30 000 ms
-  // du harnais EN RELEASE DÉJÀ -- ce cas rougirait même SANS aucune
-  // régression, ce qui serait un test qui ment. Un premier repli à 12 000
-  // niveaux (≈ 1,6 s en Release) tenait sous -O2 mais PAS sous ASan/UBSan
-  // (-O0) : MESURÉ, 30,46 s -- rouge, et pour la MAUVAISE raison encore.
-  // 2 000 niveaux : ≈ 3,5 s sous ASan/UBSan (marge ≈ 8x), ≈ 40 ms en Release
-  // -- mesuré dans les deux configurations.
-  // ⚠️ CETTE RÉDUCTION NE DISCRIMINE PLUS is_ancestor_or_self() DANS CE CAS-CI
-  // : à ce coût désormais dominé par touch(), retirer la garde d'
-  // is_ancestor_or_self() ne produit plus qu'un ralentissement d'environ 1,8x
-  // (les deux coûts sont O(n²) de constantes voisines), une marge trop fine
-  // pour un CHECK de délai fiable sous charge. La garde reste VÉRIFIÉE, mais
-  // MANUELLEMENT, hors suite automatisée -- voir le rapport de la tâche 7.
+  // ⚠️ CE QUI N'EST PAS ASSERTÉ ICI, ET POURQUOI. La garde de coût d'
+  // `is_ancestor_or_self()` (`...first.valid() &&`, mutation.cpp) est une
+  // ÉQUIVALENCE EXACTE, donc invisible à toute assertion de RÉSULTAT ; et son
+  // coût est désormais borné par `TreeBuilder::kMaxProfondeur` sur le chemin
+  // de production, ce qui retire aussi toute marge à une assertion de DÉLAI.
+  // Elle est donc DÉCLARÉE NON DISCRIMINÉE, ici, plutôt que couverte par un
+  // cas complaisant. Ce qui EST discriminé -- et c'était le vrai défaut, celui
+  // que la revue finale a mesuré à 94 512 ms -- c'est la remontée de
+  // `touch()`, par
+  // web_html_tree_a_deep_document_does_not_pay_the_square_of_its_size, qui
+  // compte des PAS et non des millisecondes.
+  //
   // ⚠️ NE PAS APPELER serialize_tree() ICI : elle est récursive, et une
   // profondeur de plusieurs milliers ferait sauter la pile du test lui-même.
   Document d;

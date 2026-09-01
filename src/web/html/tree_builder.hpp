@@ -133,6 +133,43 @@ class TreeBuilder {
   // ne pourrait rien asserter.
   [[nodiscard]] size_t open_elements_for_tests() const;
 
+  // LE PLAFOND DE PROFONDEUR DE L'ARBRE -- ET C'EST UNE BORNE DE COÛT, PAS UN
+  // GOÛT DE MISE EN FORME.
+  //
+  // ⚠️ CE QU'IL BORNE, MESURÉ. `Mutation::touch()` remonte la chaîne
+  // d'ancêtres à CHAQUE insertion (web/dom/mutation.cpp, §9) : bâtir une
+  // chaîne de profondeur n coûte donc O(n²). Mesuré sur cet arbre, par le
+  // vrai `HtmlParser`, AVANT ce plafond :
+  //     <b> x  2 000  (6 Ko)   ->     28,6 ms,       2 009 012 pas
+  //     <b> x  5 000  (15 Ko)  ->    174,2 ms,      12 522 512 pas
+  //     <b> x 10 000  (30 Ko)  ->    868,3 ms,      50 045 012 pas
+  //     <b> x 20 000  (60 Ko)  ->  3 423,1 ms,     200 090 012 pas
+  // soit exactement n²/2 pas, et 94,5 s pour les 240 Ko de la mesure de la
+  // revue finale. Rien, en amont, ne bornait la profondeur : ni
+  // `Loader::kMaxFileBytes` (8 Mio), ni `Document::kMaxNodes` (2^20), ni
+  // cette pile. AUCUN document ordinaire ne dépasse quelques dizaines de
+  // niveaux ; 60 Ko de `<b>` imbriqués coûtaient 3,4 s.
+  //
+  // ⚠️ CE N'EST PAS UNE INVENTION LOCALE : Blink porte la même borne
+  // (`kMaximumHTMLParserDOMTreeDepth`, 512) et le même remède -- l'élément
+  // excédentaire est CRÉÉ et RATTACHÉ à l'ancêtre du plafond, jamais jeté.
+  // Le contenu ne se perd donc pas : il s'APLATIT. La norme WHATWG ne fixe
+  // aucune profondeur ; c'est un écart assumé, identique à celui de tous les
+  // navigateurs réels.
+  //
+  // ⚠️ CE QU'IL NE FAIT PAS, ET IL FAUT LE DIRE. Le coût par insertion reste
+  // O(profondeur) : un document adverse qui ouvre et referme sans cesse
+  // kMaxProfondeur niveaux paie toujours `nombre de balises x plafond`. Le
+  // retirer VRAIMENT demanderait que `touch()` s'arrête au premier ancêtre
+  // déjà marqué DEPUIS LA DERNIÈRE LECTURE -- donc une barrière de lecture
+  // que ni `Document` (aucune méthode publique non-const) ni `web/paint`
+  // (qui ne tient pas la porte d'écriture) ne peuvent poser aujourd'hui sans
+  // ouvrir un défaut de PÉREMPTION SILENCIEUSE. Ce plafond borne le coût
+  // par un facteur constant ; il ne change pas la classe de complexité.
+  // Cas : web_html_tree_a_very_deep_document_stays_under_the_depth_ceiling,
+  //       web_dom_a_deep_document_does_not_pay_the_square_of_its_size.
+  static constexpr size_t kMaxProfondeur = 256;
+
  private:
   // ⚠️ LA PILE PORTE LE NOM, PAS SEULEMENT LA POIGNÉE. Le §7.4 écrit
   // `std::vector<dom::NodeId> open_` ; c'est inimplémentable, et pour une
@@ -144,6 +181,11 @@ class TreeBuilder {
   struct OpenElement { dom::NodeId id; std::string name; };
 
   [[nodiscard]] dom::NodeId current() const;
+
+  // LE POINT D'INSERTION RÉEL -- `current()` TANT QUE L'ARBRE RESTE SOUS LE
+  // PLAFOND DE PROFONDEUR, l'ancêtre du plafond au-delà. Voir kMaxProfondeur.
+  [[nodiscard]] dom::NodeId point_d_insertion() const;
+
   dom::NodeId ensure_html(dom::SourceSpan sp);
   dom::NodeId ensure_head(dom::SourceSpan sp);
   dom::NodeId ensure_body(dom::SourceSpan sp);

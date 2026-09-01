@@ -131,7 +131,20 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   // constructeur d'arbre n'insère que des nœuds FRAÎCHEMENT CRÉÉS, donc SANS
   // PARENT : la remontée ne pouvait structurellement jamais rien trouver, et
   // c'était du travail pur perdu sur le chemin le plus chaud du jalon.
-  // 240 Ko de `<b>` imbriqués : 51 200 ms avant, 80 ms après.
+  //
+  // ⚠️ LE CHIFFRE QUI ÉTAIT ÉCRIT ICI -- « 240 Ko de `<b>` imbriqués : 51 200
+  // ms avant, 80 ms après » -- ÉTAIT VRAI AU COMMIT QUI L'A MESURÉ (`b3187a4`,
+  // tâche 2) ET FAUX PENDANT TOUT LE RESTE DU JALON. `touch()` n'existait pas
+  // encore quand il a été pris ; la tâche 7 (`f0e4041`, la marque monotone)
+  // a remis une remontée d'ancêtres par insertion, et la revue finale a
+  // mesuré **94 512 ms** sur ces mêmes 240 Ko -- PIRE QU'AVANT LE CORRECTIF
+  // QUE CE PARAGRAPHE CÉLÈBRE. Un correctif peut DÉPLACER un défaut au lieu
+  // de le retirer, et le commentaire voisin continue de dire le contraire.
+  // Ce qui borne le coût aujourd'hui est `TreeBuilder::kMaxProfondeur`, pas
+  // cette ligne-ci : 240 Ko de `<b>` imbriqués coûtent **332,9 ms**, et le
+  // coût est redevenu LINÉAIRE (mesuré : 20 607 881 pas à 80 000 niveaux
+  // demandés, contre 3 200 760 032 sans plafond). NE PAS RECOPIER UN CHIFFRE
+  // D'ICI SANS LE REJOUER : c'est exactement ce qui a produit le mensonge.
   // ⚠️ LA PRÉCONDITION PORTE SUR LES ENFANTS DE `child`, JAMAIS SUR SON PARENT,
   // ET C'EST LA CORRECTION D'UN DÉFAUT QUE J'AI MOI-MÊME INTRODUIT (constat
   // N-C1). La première rédaction court-circuitait sur
@@ -154,8 +167,13 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   // Sauter la remontée quand `child` n'a pas d'enfant ne change donc AUCUN
   // verdict -- c'est une équivalence, pas une approximation --, et le
   // constructeur d'arbre, qui n'insère que des nœuds fraîchement créés et donc
-  // sans enfant, ne la paie jamais : 240 Ko de `<b>` imbriqués passent de
-  // 51 200 ms à quelques dizaines de millisecondes.
+  // sans enfant, ne la paie jamais.
+  // ⚠️ AUCUN CHIFFRE ICI, DÉLIBÉRÉMENT : celui qui y était (« de 51 200 ms à
+  // quelques dizaines de millisecondes ») a survécu deux tâches à sa propre
+  // vérité. Le coût réel du chemin chaud est dominé par `touch()` et borné
+  // par `TreeBuilder::kMaxProfondeur` ; les mesures vivent là-bas, à un seul
+  // endroit. Cette garde-ci n'a plus de propriété OBSERVABLE à ce coût :
+  // voir web_dom_a_deep_chain_keeps_the_cycle_guard_biting, qui le déclare.
   if (child == parent) return false;
   if (doc_.slots_[child.index].first.valid() &&
       is_ancestor_or_self(child, parent)) {

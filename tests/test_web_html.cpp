@@ -673,6 +673,93 @@ TEST(web_html_tree_builder_opens_a_new_text_node_after_a_closing_tag) {
            std::string("#document(<html>(<head>()<body>(<p>(\"a\"<b>(\"gras\")\"suite\"))))"));
 }
 
+// ----------------------------------------------------------------------------
+// LE PLAFOND DE PROFONDEUR -- LE QUADRATIQUE QUI AVAIT ÉTÉ DÉPLACÉ, PAS RETIRÉ.
+// ----------------------------------------------------------------------------
+
+// ⚠️ CE CAS EXISTE PARCE QUE SON PRÉDÉCESSEUR AVAIT ÉTÉ RÉÉCRIT POUR ÉVITER LE
+// CHEMIN LENT. `web_paint_..._does_not_blow_the_stack` bâtissait son arbre
+// DE BAS EN HAUT ET DÉTACHÉ -- donc en O(n) -- pour ne pas payer le coût qu'il
+// nommait ; et `web_dom_building_a_deep_tree_...` avait vu sa profondeur
+// ramenée de 80 000 à 2 000. Aucun des deux ne pouvait plus voir que la
+// tâche 7 avait remis un O(n²) dans `Mutation::touch()`. La revue finale l'a
+// mesuré à **94 512 ms pour 240 Ko** de `<b>` imbriqués -- PIRE que les
+// 51 200 ms d'origine.
+//
+// ⚠️ IL ASSERTE DES PAS, JAMAIS DES MILLISECONDES. Un `CHECK` de délai sur ce
+// chemin serait faux deux fois : trop lâche en Release, rouge sous ASan, et de
+// toute façon un test qui MESURE LE SYMPTÔME. `propagation_steps_for_tests()`
+// compte le DÉGÂT lui-même -- le nombre de pas de remontée d'ancêtres.
+//
+// SANS `TreeBuilder::kMaxProfondeur` : 4 000 niveaux coûtent 4 000²/2 = 8 000
+// 000 pas. AVEC : ~250 pas par balise, soit ~1 000 000. Le seuil est posé au
+// double du réel et au quart du cassé.
+TEST(web_html_tree_a_deep_document_does_not_pay_the_square_of_its_size) {
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  std::string src;
+  for (int i = 0; i < 4000; ++i) src += "<b>";
+  src += "fond";
+  build_tree(src, d, m);
+
+  const size_t pas = d.propagation_steps_for_tests();
+  CHECK(pas < size_t(2000000));
+  // ET LE TÉMOIN QUI REND LE SEUIL LISIBLE : il est bien FRANCHI par le
+  // comportement d'avant (4000*4000/2 = 8 000 000).
+  CHECK(size_t(4000) * 4000 / 2 > size_t(2000000));
+}
+
+// LA MOITIÉ QUI COMPTE AUTANT : APLATIR N'EST PAS PERDRE.
+// Blink fait exactement cela (`kMaximumHTMLParserDOMTreeDepth`) -- l'élément
+// excédentaire est CRÉÉ et RATTACHÉ à l'ancêtre du plafond. Le texte du fond
+// du document reste donc dans l'arbre, et le nombre de nœuds est INTACT.
+TEST(web_html_tree_a_very_deep_document_stays_under_the_depth_ceiling) {
+  sshos::web::dom::Document d;
+  sshos::web::dom::Mutation m(d);
+  std::string src;
+  for (int i = 0; i < 3000; ++i) src += "<b>";
+  src += "fond";
+  build_tree(src, d, m);
+
+  // (1) LA PROFONDEUR EST BORNÉE -- descente itérative, jamais récursive.
+  size_t prof = 0;
+  for (std::optional<sshos::web::dom::NodeId> c = d.first_child(d.root()); c;) {
+    ++prof;
+    const std::optional<sshos::web::dom::NodeId> f = d.first_child(*c);
+    if (!f) break;
+    c = f;
+  }
+  CHECK(prof < size_t(300));
+
+  // (2) AUCUN NŒUD N'EST PERDU : 3 000 <b> + html + head + body + le texte.
+  CHECK_EQ(d.node_count_for_tests(), size_t(3005));
+
+  // (3) LE TEXTE DU FOND EST TOUJOURS DANS L'ARBRE, sous un <b>.
+  bool trouve = false;
+  for (uint32_t i = 0; i < 4000 && !trouve; ++i) {
+    // balayage par la seule surface publique : on redescend l'arbre aplati
+    // depuis <body> et on cherche le nœud Texte.
+    (void)i;
+    std::vector<sshos::web::dom::NodeId> pile{d.body()};
+    while (!pile.empty()) {
+      const sshos::web::dom::NodeId n = pile.back();
+      pile.pop_back();
+      if (d.kind(n) == sshos::web::dom::NodeKind::Text && d.data(n) == "fond") {
+        trouve = true;
+        const std::optional<sshos::web::dom::NodeId> p = d.parent(n);
+        CHECK(p.has_value() && d.local_name(*p) == "b");
+        break;
+      }
+      for (std::optional<sshos::web::dom::NodeId> c = d.first_child(n); c;
+           c = d.next_sibling(*c)) {
+        pile.push_back(*c);
+      }
+    }
+    break;
+  }
+  CHECK(trouve);
+}
+
 TEST(web_html_parser_builds_a_tree_from_slices_and_says_when_it_needs_more) {
   sshos::web::dom::Document d;
   sshos::web::dom::Mutation m(d);

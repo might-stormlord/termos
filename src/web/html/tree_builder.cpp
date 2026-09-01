@@ -59,6 +59,20 @@ dom::NodeId TreeBuilder::current() const {
   return open_.empty() ? root_ : open_.back().id;
 }
 
+// LE POINT D'INSERTION RÉEL. Voir `kMaxProfondeur` (tree_builder.hpp) pour ce
+// qu'il borne et ce qu'il ne borne pas.
+//
+// ⚠️ LA PILE, ELLE, N'EST PAS TRONQUÉE : `open_` continue de recevoir chaque
+// élément ouvert, avec son NOM et sa VRAIE poignée. C'est ce qui garde les
+// règles 3 et 4 (fermeture implicite, dépilement à travers) EXACTES au-delà
+// du plafond -- tronquer la pile ferait correspondre un `</b>` excédentaire
+// à un `<b>` ANTÉRIEUR et dépilerait à travers lui, ce qui déplacerait du
+// contenu. Seule la FORME de l'arbre s'aplatit.
+dom::NodeId TreeBuilder::point_d_insertion() const {
+  if (open_.size() > kMaxProfondeur) return open_[kMaxProfondeur - 1].id;
+  return current();
+}
+
 // RÈGLE 1 -- LES TROIS SYNTHÈSES, faites par le PREMIER jeton qui les exige
 // et jamais d'avance : c'est ce qui laisse un <html lang="fr"> réel porter
 // ses attributs au lieu d'atterrir sur un <html> déjà synthétisé.
@@ -158,7 +172,7 @@ void TreeBuilder::append_char(const CharacterToken& c) {
   // ÉTENDU -- c'est ce qui garde text_in_range() exact (§8.3).
   if (text_run_.valid()) { (void)mut_.append_data(text_run_, bytes, sp); return; }
   text_run_ = mut_.create_text(bytes, sp);
-  (void)mut_.insert_before(current(), text_run_, dom::kNullNode);
+  (void)mut_.insert_before(point_d_insertion(), text_run_, dom::kNullNode);
 }
 
 void TreeBuilder::note_encoding(const StartTagToken& t) {
@@ -217,7 +231,7 @@ TreeBuilder::Action TreeBuilder::on(const DoctypeToken& t) {
 TreeBuilder::Action TreeBuilder::on(const CommentToken& t) {
   text_run_ = dom::kNullNode;
   const dom::NodeId c = mut_.create_comment(t.data, {t.offset, t.end});
-  (void)mut_.insert_before(current(), c, dom::kNullNode);
+  (void)mut_.insert_before(point_d_insertion(), c, dom::kNullNode);
   return Action::Continue;
 }
 
@@ -292,7 +306,7 @@ TreeBuilder::Action TreeBuilder::on(const StartTagToken& t) {
   else if (is_heading(n)) close_open_heading();
 
   const dom::NodeId e = mut_.create_element(n, sp);
-  (void)mut_.insert_before(current(), e, dom::kNullNode);
+  (void)mut_.insert_before(point_d_insertion(), e, dom::kNullNode);
   for (const Attribute& a : t.attrs) (void)mut_.set_attr(e, a.name, a.value);
 
   // RÈGLE 2 : les quatorze vides n'ouvrent JAMAIS, et `self_closing` est
@@ -389,7 +403,7 @@ TreeBuilder::Action TreeBuilder::on(const EndTagToken& t) {
       text_run_ = dom::kNullNode;
       if (!body_open_) ensure_body({t.offset, t.end});
       const dom::NodeId p = mut_.create_element("p", {t.offset, t.end});
-      (void)mut_.insert_before(current(), p, dom::kNullNode);
+      (void)mut_.insert_before(point_d_insertion(), p, dom::kNullNode);
     }
     return Action::Continue;
   }
