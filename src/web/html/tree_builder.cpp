@@ -135,6 +135,8 @@ void TreeBuilder::revalidate_open_elements() {
 // observable et son cas ne pourrait rien asserter.
 size_t TreeBuilder::open_elements_for_tests() const { return open_.size(); }
 
+const PendingScript& TreeBuilder::pending_script() const { return pending_; }
+
 void TreeBuilder::close_open_heading() {
   for (size_t i = open_.size(); i > 0; --i) {
     const OpenElement& e = open_[i - 1];
@@ -220,6 +222,16 @@ TreeBuilder::Action TreeBuilder::on(const CommentToken& t) {
 }
 
 TreeBuilder::Action TreeBuilder::on(const CharacterToken& t) {
+  // LE CONTENU D'UN <script> NE DEVIENT PAS UN NŒUD TEXT PEINT ; il est
+  // accumulé pour PendingScript, et l'élément reste vide dans l'arbre. C'est
+  // ce qui fait que le mode lecture n'a rien à filtrer -- il n'y a rien à
+  // filtrer. AVANT le collage au dernier nœud Text : la garde du dessous ne
+  // doit jamais voir passer un caractère de script.
+  if (script_element_.valid() && !open_.empty() && open_.back().id == script_element_) {
+    // `encode_utf8()` (common/utf8.hpp), le MÊME que celui d'append_char().
+    script_text_ += encode_utf8(t.ch);
+    return Action::Continue;
+  }
   // « AU NIVEAU DE LA TÊTE » : rien d'ouvert au-delà de <html>/<head>. Un
   // <style> ou un <title> ouvert nous en sort, et ses caractères vont DANS
   // lui.
@@ -299,7 +311,23 @@ TreeBuilder::Action TreeBuilder::on(const StartTagToken& t) {
   // <title>a<title>b.
   if (n == "title" || n == "textarea") return switch_to(ContentMode::Rcdata, n);
   if (n == "style" || n == "xmp") return switch_to(ContentMode::Rawtext, n);
-  if (n == "script") return switch_to(ContentMode::ScriptData, n);
+  if (n == "script") {
+    // `e` EST DÉJÀ INSÉRÉ DANS L'ARBRE (le code générique ci-dessus l'a créé,
+    // inséré et poussé sur `open_`) : l'ordre compte, `pending_.element`
+    // désignera un nœud RÉEL, sans quoi le J3 aurait un currentScript
+    // détaché. `src` est LU DEPUIS `t.attrs`, PAS relu sur le DOM : la table
+    // d'attributs du nœud (déjà posée ci-dessus par `set_attr`) n'a pas de
+    // second lecteur ici, et le tenir à part garde `on(CharacterToken)`
+    // ignorant de tout sauf `script_element_`.
+    script_element_ = e;
+    script_text_.clear();
+    script_offset_ = t.offset;
+    script_src_.clear();
+    for (const Attribute& a : t.attrs) {
+      if (a.name == "src") { script_src_ = a.value; break; }
+    }
+    return switch_to(ContentMode::ScriptData, n);
+  }
   if (n == "plaintext") return switch_to(ContentMode::Plaintext, n);
   return Action::Continue;
 }
@@ -321,6 +349,19 @@ TreeBuilder::Action TreeBuilder::on(const EndTagToken& t) {
     // <html>.
     while (open_.size() > 1 && open_.back().id != body_) open_.pop_back();
     return Action::Continue;
+  }
+
+  if (n == "script" && script_element_.valid()) {
+    // LE TOKENISEUR EST DÉJÀ REVENU EN Data DE LUI-MÊME : la norme fait
+    // « switch to the data state » en émettant la balise fermante appropriée
+    // (état ScriptDataEndTagName sur `>`), donc RIEN à redemander ici. Le
+    // redemander poserait un second SwitchTokenizer que pump() honorerait
+    // APRÈS la suspension, à un moment où le mode n'a plus de sens.
+    while (!open_.empty() && open_.back().id != script_element_) open_.pop_back();
+    if (!open_.empty()) open_.pop_back();
+    pending_ = PendingScript{script_element_, script_text_, script_src_, script_offset_};
+    script_element_ = dom::kNullNode;
+    return Action::RunScript;
   }
 
   size_t found = open_.size();

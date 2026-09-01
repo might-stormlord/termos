@@ -513,13 +513,11 @@ void serialize_node_h5(const dom::Document& doc, dom::NodeId n, int depth, std::
 // ⚠️ `Document` n'est ni copiable ni déplaçable (document.hpp) : ce helper ne
 // peut pas en RENDRE un, il rend la sérialisation.
 //
-// ⚠️ DEUX ISSUES SEULEMENT, et c'est ce que `ParseStatus` permet à cette
-// tâche : le document est alimenté EN ENTIER puis CLOS, donc `NeedInput` ne
-// peut plus revenir, et l'Interrupt est libre. `ParseStatus::AwaitingScript`
-// n'existe PAS encore -- il naît à la tâche 9, avec `Action::RunScript` qui le
-// produit -- et l'écrire ici serait une erreur de compilation. ⚠️ **LA TÂCHE 9
-// DOIT REVENIR SUR CE HELPER** et y ajouter sa branche : sans elle, un
-// document à `<script>` fait tourner cette boucle pour toujours.
+// ⚠️ QUATRE ISSUES DEPUIS LA TÂCHE 9 : le document est alimenté EN ENTIER puis
+// CLOS, donc `NeedInput` ne peut plus revenir et l'Interrupt est libre, mais
+// `AwaitingScript` PEUT revenir -- résolu par `resume_after_script()`, sans
+// exécuter le script (décision 5) : sans cette branche, un document à
+// `<script>` fait tourner cette boucle pour toujours.
 std::string parse_to_tree(std::string_view src) {
   dom::Document doc;
   dom::Mutation mut(doc);
@@ -527,7 +525,12 @@ std::string parse_to_tree(std::string_view src) {
   p.append(src);
   p.close();
   Interrupt none;
-  CHECK(p.pump(none) == html::ParseStatus::Done);
+  for (;;) {
+    const html::ParseStatus s = p.pump(none);
+    if (s == html::ParseStatus::AwaitingScript) { p.resume_after_script(); continue; }
+    CHECK(s == html::ParseStatus::Done);
+    break;
+  }
   return serialize_h5(doc);
 }
 
@@ -995,10 +998,15 @@ TEST(web_html_tree_discovers_a_meta_charset) {
     p.append(tardif(suite));
     p.close();
     Interrupt none;
-    // Alimenté en entier puis clos, Interrupt libre : la seule issue est Done.
-    // ⚠️ `AwaitingScript` n'existe pas avant la tâche 9 ; **LA TÂCHE 9 DOIT
-    // REVENIR SUR CE HELPER**, comme sur `parse_to_tree()`.
-    CHECK(p.pump(none) == html::ParseStatus::Done);
+    // Alimenté en entier puis clos, Interrupt libre : les seules issues sont
+    // Done et, depuis la tâche 9, AwaitingScript -- aucune fixture de ce cas
+    // ne porte de <script>, mais la boucle le supporte comme les autres.
+    for (;;) {
+      const html::ParseStatus s = p.pump(none);
+      if (s == html::ParseStatus::AwaitingScript) { p.resume_after_script(); continue; }
+      CHECK(s == html::ParseStatus::Done);
+      break;
+    }
     return p.tree_builder().discovered_encoding();
   };
 
@@ -1734,4 +1742,178 @@ TEST(web_html_tokenizer_an_interruption_leaves_the_state_resumable) {
   const oracles::Run a = oracles::drive(doc, hache);
   CHECK(a.interruptions > 0);
   CHECK_EQ(oracles::same_stream(oracles::drive(doc, {}), a), std::string());
+}
+
+// ============================================================================
+// TÂCHE 9 : <script> -- LA SUSPENSION RÉELLE.
+// ============================================================================
+
+namespace {
+// Alimente TOUT le document d'un coup, puis clôt : la queue après le
+// <script> est donc DÉJÀ en tampon et NON CONSOMMÉE quand la suspension
+// arrive -- c'est la seule forme où le point d'insertion a un ailleurs où
+// se tromper (oracle O2).
+void feed_whole(html::HtmlParser& p, std::string_view doc) {
+  p.append(doc);
+  p.close();
+}
+}  // namespace
+
+TEST(web_html_parser_suspends_on_a_script_and_names_what_it_carries) {
+  // ⚠️ RÉUTILISE `serialize_tree()` DÉJÀ POSÉE PLUS HAUT DANS CE FICHIER
+  // (tâche 2) : le pseudocode du brief en redéfinissait une seconde,
+  // homonyme et de MÊME arité -- une redéfinition dans la même unité de
+  // traduction, refusée à la compilation. Divergence déclarée, rapport de
+  // tâche 9.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<p>a<script src=\"\">W</script>b</p>");
+
+  Interrupt in;
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  CHECK(p.suspended());
+  CHECK_EQ(p.pending_script().text, std::string("W"));
+  // `element` EST POSÉ, et c'est l'entrée n° 12 de l'inventaire du §15.1 :
+  // seul l'instant où le script est rencontré sait OÙ il était.
+  REQUIRE(p.pending_script().element.valid());
+  CHECK(doc.alive(p.pending_script().element));
+  CHECK_EQ(std::string(doc.local_name(p.pending_script().element).value_or("?")),
+           std::string("script"));
+  // `src` est PORTÉ, jamais suivi (§14.2, J5a). Vide ici parce que
+  // l'attribut est vide, pas parce qu'on l'ignore -- le cas suivant le
+  // distingue.
+  CHECK_EQ(p.pending_script().src, std::string(""));
+  // LE POINT D'INSERTION EST OUVERT PENDANT LA SUSPENSION, et c'est lui
+  // qui donne à push_insertion_point() son premier appelant de production.
+  CHECK(p.has_insertion_point());
+}
+
+TEST(web_html_parser_carries_the_src_of_a_script_it_will_never_fetch) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<script src=\"a.js\"></script>");
+  Interrupt in;
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  // SANS CE CHAMP, un <script src> serait indistinguable d'un <script>
+  // vide : un silence là où la doctrine du module exige un refus nommé.
+  CHECK_EQ(p.pending_script().src, std::string("a.js"));
+  CHECK_EQ(p.pending_script().text, std::string(""));
+}
+
+TEST(web_html_parser_refuses_to_pump_while_suspended) {
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<p>a<script>W</script>b</p>");
+
+  Interrupt in;
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  CHECK_EQ(p.reentry_refusals_for_tests(), size_t(0));
+
+  // TROIS POMPES DE TROP, ET AUCUNE NE CONSOMME UN OCTET : un
+  // resume_after_script() oublié devient VISIBLE au lieu d'être un gel
+  // silencieux.
+  for (int i = 0; i < 3; ++i) CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  CHECK_EQ(p.reentry_refusals_for_tests(), size_t(3));
+
+  p.resume_after_script();
+  while (p.pump(in) != html::ParseStatus::Done) { /* jusqu'au bout */ }
+
+  // ET LA PREUVE QU'AUCUN OCTET N'A ÉTÉ MANGÉ : l'arbre est celui d'une
+  // analyse sans les trois pompes de trop. Compter les refus ne suffirait
+  // pas -- un compteur peut monter pendant qu'on consomme.
+  dom::Document temoin;
+  dom::Mutation mut2(temoin);
+  html::HtmlParser q(mut2, temoin.root());
+  feed_whole(q, "<p>a<script>W</script>b</p>");
+  Interrupt in2;
+  CHECK(q.pump(in2) == html::ParseStatus::AwaitingScript);
+  q.resume_after_script();
+  while (q.pump(in2) != html::ParseStatus::Done) { /* jusqu'au bout */ }
+
+  CHECK_EQ(serialize_tree(doc, doc.root()), serialize_tree(temoin, temoin.root()));
+}
+
+TEST(web_html_parser_leaves_no_insertion_point_behind) {
+  // LA PROPRIÉTÉ OBSERVABLE SANS INTERPRÈTE (§7.5) : après une analyse
+  // complète d'une page à DEUX <script>, has_insertion_point() est FAUX.
+  // Un pop oublié fuirait ici, et le document.write du script suivant
+  // atterrirait au mauvais endroit -- au J3, en silence.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<p>un<script>A</script>deux<script>B</script>trois</p>");
+
+  Interrupt in;
+  int suspensions = 0;
+  for (;;) {
+    const html::ParseStatus s = p.pump(in);
+    if (s == html::ParseStatus::Done) break;
+    if (s == html::ParseStatus::AwaitingScript) { ++suspensions; p.resume_after_script(); }
+  }
+  CHECK_EQ(suspensions, 2);
+  CHECK(!p.suspended());
+  CHECK(!p.has_insertion_point());
+}
+
+TEST(web_html_parser_a_resume_without_a_suspension_changes_nothing) {
+  // DISCRIMINE LA GARDE `if (!suspended_) return;` DE resume_after_script().
+  // Sans elle, ce second appel dépile un point d'insertion qui n'est pas le
+  // sien -- sur une PILE, c'est celui du script ENGLOBANT qui disparaît.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<script>A</script>");
+  Interrupt in;
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  p.resume_after_script();
+  p.resume_after_script();   // celui de trop
+  p.resume_after_script();   // et encore un
+  CHECK(!p.has_insertion_point());
+  while (p.pump(in) != html::ParseStatus::Done) { /* jusqu'au bout */ }
+  CHECK(!p.has_insertion_point());
+}
+
+TEST(web_html_parser_refuses_a_write_from_inside_its_own_pump) {
+  // LA THÈSE DU §4.5, RENDUE MÉCANIQUE : pump() n'est JAMAIS réentrée, donc
+  // une écriture qui viendrait de l'intérieur n'a pas de point d'insertion
+  // à elle. Le seul appelant possible au J2 est un cas ; au J3 ce sera un
+  // script, qui s'exécute APRÈS le retour de pump(), jamais dedans.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  feed_whole(p, "<p>a</p>");
+  // HORS analyse et HORS suspension : aucun point d'insertion ouvert.
+  CHECK(p.document_write("<b>x</b>") == dom::WriteOutcome::NoInsertionPoint);
+
+  // PENDANT une suspension : accepté, et c'est la porte du J3.
+  dom::Document d2;
+  dom::Mutation m2(d2);
+  html::HtmlParser q(m2, d2.root());
+  feed_whole(q, "<p>a<script>W</script>b</p>");
+  Interrupt in;
+  CHECK(q.pump(in) == html::ParseStatus::AwaitingScript);
+  CHECK(q.document_write("<b>x</b>") == dom::WriteOutcome::Written);
+}
+
+TEST(web_html_a_script_end_tag_split_across_two_slices_still_closes_it) {
+  // LE DÉFAUT CLASSIQUE D'UN TOKENISEUR REPRENABLE : `</scr` + `ipt>` à
+  // cheval sur deux append(). peek() rend -1 à la frontière, et -1 ne veut
+  // PAS dire « fin du document » tant que closed() est faux.
+  dom::Document doc;
+  dom::Mutation mut(doc);
+  html::HtmlParser p(mut, doc.root());
+  Interrupt in;
+  p.append("<p>a<script>W</scr");
+  CHECK(p.pump(in) == html::ParseStatus::NeedInput);
+  p.append("ipt>b</p>");
+  p.close();
+  CHECK(p.pump(in) == html::ParseStatus::AwaitingScript);
+  CHECK_EQ(p.pending_script().text, std::string("W"));
+  p.resume_after_script();
+  while (p.pump(in) != html::ParseStatus::Done) { /* jusqu'au bout */ }
+  // « b » est bien SORTI du script : il est du texte, pas du corps de W.
+  CHECK(serialize_tree(doc, doc.root()).find("\"b\"") != std::string::npos);
 }

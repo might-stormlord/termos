@@ -13,6 +13,15 @@
 
 namespace sshos::web::html {
 
+// LE SCRIPT QUE `TreeBuilder` VIENT DE RENCONTRER, ET QUE PERSONNE N'EXÉCUTE
+// AU J2 (décision 5 de l'utilisateur -- suspendre quand même, pour de vrai).
+struct PendingScript {
+  dom::NodeId element;   // le <script> DÉJÀ inséré dans l'arbre
+  std::string text;      // son contenu textuel
+  std::string src;       // l'attribut src ; TOUJOURS VIDE au J2 -- porté, jamais suivi (§14.2, J5a)
+  size_t offset = 0;
+};
+
 // ⚠️ IL REÇOIT UNE `Mutation`, PAS UN `Document`. C'est ce qui rend « web/dom
 // ne connaît pas web/html » STRUCTUREL : le constructeur d'arbre n'a
 // littéralement pas d'autre verbe à sa disposition que ceux que JavaScript
@@ -39,20 +48,33 @@ class TreeBuilder {
  public:
   TreeBuilder(dom::Mutation& mut, dom::NodeId document_root) : mut_(mut), root_(document_root) {}
 
-  // ⚠️ TROIS VALEURS ICI, QUATRE AU JALON COMPLET. `SwitchTokenizer` est
-  // produite par CETTE tâche (RAWTEXT sur <style>/<xmp>, RCDATA sur
-  // <title>/<textarea>, ScriptData sur <script>, Plaintext sur <plaintext>) ;
-  // `RunScript` arrive à la tâche 9. La poser aujourd'hui donnerait une
-  // branche morte chez son unique consommateur (HtmlParser::pump) que rien ne
-  // produirait -- et `-Wswitch -Werror` rendra son ajout impossible à oublier
-  // le jour venu. C'est le mécanisme, pas un raccourci.
+  // ⚠️ QUATRE VALEURS, LE JALON COMPLET. `SwitchTokenizer` est produite depuis
+  // la tâche 6 (RAWTEXT sur <style>/<xmp>, RCDATA sur <title>/<textarea>,
+  // ScriptData sur <script>, Plaintext sur <plaintext>) ; `RunScript` arrive
+  // À CETTE TÂCHE (9), posée par `on(const EndTagToken&)` quand `</script>`
+  // referme un `<script>` reconnu -- et c'est `-Wswitch -Werror` chez
+  // `HtmlParser::pump()` qui a rendu son ajout impossible à oublier.
   enum class Action : uint8_t {
     Continue,        // rien de particulier
     Stop,            // </html> traité : plus rien n'entre dans l'arbre
     SwitchTokenizer, // le tokeniseur doit changer de mode de contenu
+    RunScript,       // </script> reconnu : PendingScript est prêt, pump() suspend
   };
 
   [[nodiscard]] Action accept(const Token& t);
+
+  // LE SCRIPT EN ATTENTE, POSÉ PAR `on(const EndTagToken&)` SUR `</script>`,
+  // ET LU UNE SEULE FOIS : `HtmlParser::pump()` reçoit `Action::RunScript`
+  // dans la MÊME passe où il est posé, avant tout autre jeton -- il n'est
+  // donc jamais écrasé avant d'avoir été lu.
+  //
+  // ⚠️ ORPHELINE DÉCLARÉE : aucun chemin de PRODUCTION ne la lit au J2 --
+  // aucun script ne s'exécute avant le J3. Son appelant de production est
+  // `bind::run_script(host_, parser_.pending_script())`, appelé depuis la
+  // branche `AwaitingScript` de `HtmlPage::layout()` (web/engine/html_page.cpp,
+  // commentaire sur place) une fois le moteur JavaScript livré. RETIRER CE
+  // PARAGRAPHE le jour où ce chemin existe.
+  [[nodiscard]] const PendingScript& pending_script() const;
 
   // <meta charset> DÉCOUVERT AU-DELÀ DU PRÉ-BALAYAGE de kSniffBytes (§6).
   // ⚠️ AU-DELÀ SEULEMENT, ET C'EST LA MOITIÉ DU CONTRAT : dans les
@@ -74,24 +96,22 @@ class TreeBuilder {
   [[nodiscard]] ContentMode requested_mode() const { return requested_; }
   [[nodiscard]] std::string_view requested_end_tag() const { return requested_end_tag_; }
 
-  // LA REVALIDATION DE LA PILE D'ÉLÉMENTS OUVERTS. ⚠️ ELLE NAÎT ICI, ET NULLE
-  // PART AILLEURS. La tâche 2 la renvoyait à la tâche 3, la tâche 3 la refuse
-  // avec raison (son `restart_with()` construit un analyseur neuf, dont la
-  // pile est vide), et la tâche 9 l'appelle : sans producteur nommé le cercle
-  // se refermait et `HtmlParser::resume_after_script()` NE COMPILAIT PAS.
-  // Elle vit ici parce que c'est la tâche qui possède `open_` et ses
-  // invariants, et parce que c'est AVANT son unique appelant. §7.4, §8.4 et
-  // §15.1 n° 8.
+  // LA REVALIDATION DE LA PILE D'ÉLÉMENTS OUVERTS : dépile les poignées MORTES
+  // depuis le sommet. Elle vit ici, et nulle part ailleurs, parce que c'est
+  // cette classe qui possède `open_` et ses invariants (§7.4, §8.4).
   //
-  // ⚠️ SA BRANCHE DISCRIMINANTE N'A AUCUN PRODUCTEUR DE PRODUCTION AU J2 :
-  // seul un script peut retirer un élément que la pile tient encore. Dit ici
-  // plutôt que passé sous silence -- la méthode EST appelée
-  // (HtmlParser::resume_after_script(), tâche 9), sa branche intéressante ne
-  // l'est pas, et seul le cas
-  // web_html_tree_revalidate_pops_the_dead_handles_only la couvre. Sans elle
-  // au J3, un script qui fait document.write ET
-  // parentNode.removeChild(this) insère la suite du document sous un nœud
-  // DÉTACHÉ, silencieusement.
+  // APPELANT DE PRODUCTION (tâche 9) : `HtmlParser::resume_after_script()`,
+  // appelée sur CHAQUE reprise -- pas seulement quand un nœud est réellement
+  // mort.
+  //
+  // ⚠️ SA BRANCHE DISCRIMINANTE RESTE ÉTEINTE EN PRODUCTION AU J2 : seul un
+  // script qui fait `document.write` ET `parentNode.removeChild(this)` peut
+  // retirer un élément que la pile tient encore, et aucun script ne
+  // s'exécute avant le J3. La méthode EST appelée en production ; sa branche
+  // intéressante (dépiler un nœud mort) ne l'est pas -- seul le cas direct
+  // web_html_tree_revalidate_pops_the_dead_handles_only (tâche 6) la couvre.
+  // Sans elle au J3, un script qui fait ces deux choses insère la suite du
+  // document sous un nœud DÉTACHÉ, silencieusement. §15.1 n° 8.
   void revalidate_open_elements();
 
   // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR. Sans lui,
@@ -150,6 +170,17 @@ class TreeBuilder {
   ContentMode requested_ = ContentMode::Data;
   std::string requested_end_tag_;
   std::optional<text::Encoding> discovered_;
+
+  // L'ÉTAT D'UN <script> EN COURS DE TOKENISATION (tâche 9) : `script_element_`
+  // est valide entre le StartTagToken qui l'ouvre et le EndTagToken qui le
+  // referme, JAMAIS plus longtemps -- c'est ce qui garde on(CharacterToken)
+  // capable de distinguer « je suis dans un script » de « je ne le suis
+  // plus » sans consulter `open_.back()` deux fois.
+  dom::NodeId script_element_ = dom::kNullNode;
+  std::string script_text_;
+  std::string script_src_;
+  size_t script_offset_ = 0;
+  PendingScript pending_;
 };
 
 }  // namespace sshos::web::html

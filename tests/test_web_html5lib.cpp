@@ -95,7 +95,17 @@ std::string parse_to_tree_h5(std::string_view src) {
   p.append(src);
   p.close();
   Interrupt none;
-  CHECK(p.pump(none) == html::ParseStatus::Done);
+  // ⚠️ DURCI PAR LA TÂCHE 9, EN PRÉVENTION : `j2-recuperation.dat` ne porte
+  // aujourd'hui aucun `<script>` (vérifié), mais ce fichier vise le format
+  // html5lib tree-construction -- dont les vecteurs amont (`#script-on` /
+  // `#script-off`, ligne ~131) en portent abondamment -- et un futur ajout de
+  // vecteur figerait cette boucle sans cette branche, en silence.
+  for (;;) {
+    const html::ParseStatus s = p.pump(none);
+    if (s == html::ParseStatus::AwaitingScript) { p.resume_after_script(); continue; }
+    CHECK(s == html::ParseStatus::Done);
+    break;
+  }
   return serialize_h5(doc);
 }
 

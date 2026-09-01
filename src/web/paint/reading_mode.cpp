@@ -41,11 +41,14 @@ bool is_inline_name(std::string_view n) {
 }
 
 // CE QUI NE PEINT RIEN : <head> et TOUT ce qu'il contient, plus <style>,
-// <title>, <script> et <textarea> où qu'ils soient.
-// ⚠️ <script> EST ICI AU J2 ET IL EN SORT À LA TÂCHE 9, où il gagne sa rangée
-// « ⟨script ignoré⟩ ». CE COMMENTAIRE DOIT ÊTRE RETIRÉ CE JOUR-LÀ.
+// <title> et <textarea> où qu'ils soient.
+// ⚠️ <script> N'EST PLUS ICI DEPUIS LA TÂCHE 9 : il est devenu un
+// propriétaire de bloc ORDINAIRE (is_block_name() == vrai, faute d'être ni en
+// ligne ni écarté) qui gagne sa propre rangée « ⟨script ignoré⟩ » dans
+// build_block(). Un <script> du <head> reste invisible malgré tout :
+// block_owners() part de doc.body() et head, lui, est toujours écarté.
 bool is_skipped_name(std::string_view n) {
-  return n == "head" || n == "style" || n == "title" || n == "script" || n == "textarea" ||
+  return n == "head" || n == "style" || n == "title" || n == "textarea" ||
          n == "noscript";
 }
 
@@ -732,47 +735,84 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
   //     un `<em>` de la course) restent trouvés par block_owners(), qui
   //     descend dans tout élément non écarté quelle que soit sa nature.
   if (!r.amorce) {
-    sshos::Style base;
-    base.attrs = ctx.attrs;
     const std::optional<dom::NodeKind> genre_owner = doc.kind(b.owner);
-    const bool owner_est_bloc =
-        genre_owner == dom::NodeKind::Element &&
-        [&] {
-          const std::optional<std::string_view> nom = doc.local_name(b.owner);
-          return nom && is_block_name(*nom);
-        }();
-    std::vector<dom::NodeId> membres;
-    if (owner_est_bloc) {
-      if (!a_un_enfant_de_bloc(doc, b.owner)) {   // (a) pur : ses enfants
-        for (std::optional<dom::NodeId> c = doc.first_child(b.owner); c;
+    const std::optional<std::string_view> nom_owner =
+        genre_owner == dom::NodeKind::Element ? doc.local_name(b.owner) : std::nullopt;
+
+    // (d) <script> (TÂCHE 9) : NI (a)/(b)/(c) -- rien à marcher dans l'arbre,
+    // son contenu textuel est parti dans PendingScript (TreeBuilder) et
+    // l'élément reste vide. `r.glyphes` est semé DIRECTEMENT, ici, avec la
+    // déclaration à l'utilisateur (§10.3), plutôt que via `r.pile` :
+    // Phase 2 (continuer_repli) ne lit que `r.glyphes`, quelle que soit leur
+    // origine, donc le REPLI et la REPRISE restent les MÊMES qu'une course
+    // ordinaire -- la rangée se replie au mot à 20 colonnes comme n'importe
+    // quel paragraphe (cas
+    // web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it).
+    if (nom_owner && *nom_owner == "script") {
+      static constexpr std::string_view kIgnore =
+          "⟨script ignoré : aucun moteur JavaScript avant le jalon 3⟩";
+      sshos::Style st;
+      st.attrs = sshos::attr::Dim;
+      for (size_t p = 0; p < kIgnore.size();) {
+        char32_t cp = 0;
+        p += utf8_decode(kIgnore, p, cp);
+        Glyph g;
+        g.ch = cp;
+        g.width = char_width(cp);
+        // ⚠️ `kNoSource`, ET C'EST LA RÈGLE DE LA TÂCHE 8, PAS UNE EXCEPTION :
+        // ce texte N'EST PAS DANS LE DOCUMENT, exactement comme une puce ou
+        // un préfixe de citation. Lui donner un décalage réel ferait rendre
+        // par text_in_range()/source_at() une déclaration que l'utilisateur
+        // n'a jamais tapée, à la place des octets qu'il a sélectionnés.
+        g.offset = kNoSource;
+        g.style = st;
+        // ⚠️ LE NŒUD, LUI, EST BIEN CELUI DU <script> : le hit-test répond
+        // l'élément réel, et la rangée se comporte comme n'importe quelle
+        // autre -- SEUL `offset` est décoratif, pas `node`.
+        g.node = b.owner;
+        r.glyphes.push_back(g);
+      }
+      // RIEN À MARCHER DANS L'ARBRE (l'élément est vide) : Phase 1 « DOM »
+      // n'a rien à faire ici, et se déclare terminée directement.
+      r.rassemblement_fini = true;
+    } else {
+      sshos::Style base;
+      base.attrs = ctx.attrs;
+      const bool owner_est_bloc =
+          genre_owner == dom::NodeKind::Element && nom_owner && is_block_name(*nom_owner);
+      std::vector<dom::NodeId> membres;
+      if (owner_est_bloc) {
+        if (!a_un_enfant_de_bloc(doc, b.owner)) {   // (a) pur : ses enfants
+          for (std::optional<dom::NodeId> c = doc.first_child(b.owner); c;
+               c = doc.next_sibling(*c)) {
+            membres.push_back(*c);
+          }
+        }
+        // (b) mixte : `membres` reste vide, délibérément.
+      } else {
+        // (c) course : lui-même, puis ses frères jusqu'au prochain bloc qui
+        // ROMPT (`rompt_une_course`, PAS `is_block_name` -- même distinction
+        // que block_owners()). Un frère INCONNU (bloc au sens large mais pas
+        // rupteur) est SAUTÉ -- il a déjà sa PROPRE entrée dans
+        // block_owners() -- SANS arrêter la course : le texte qui le suit
+        // reste rassemblé ICI, avec celui qui le précède.
+        membres.push_back(b.owner);
+        for (std::optional<dom::NodeId> c = doc.next_sibling(b.owner); c;
              c = doc.next_sibling(*c)) {
+          const std::optional<dom::NodeKind> k = doc.kind(*c);
+          if (!k || *k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) continue;
+          if (*k == dom::NodeKind::Element) {
+            const std::optional<std::string_view> nom = doc.local_name(*c);
+            if (nom && is_skipped_name(*nom)) continue;
+            if (nom && rompt_une_course(*nom)) break;    // frontière : la course finit ici
+            if (nom && is_block_name(*nom)) continue;    // inconnu : sauté, pas d'arrêt
+          }
           membres.push_back(*c);
         }
       }
-      // (b) mixte : `membres` reste vide, délibérément.
-    } else {
-      // (c) course : lui-même, puis ses frères jusqu'au prochain bloc qui
-      // ROMPT (`rompt_une_course`, PAS `is_block_name` -- même distinction
-      // que block_owners()). Un frère INCONNU (bloc au sens large mais pas
-      // rupteur) est SAUTÉ -- il a déjà sa PROPRE entrée dans
-      // block_owners() -- SANS arrêter la course : le texte qui le suit
-      // reste rassemblé ICI, avec celui qui le précède.
-      membres.push_back(b.owner);
-      for (std::optional<dom::NodeId> c = doc.next_sibling(b.owner); c;
-           c = doc.next_sibling(*c)) {
-        const std::optional<dom::NodeKind> k = doc.kind(*c);
-        if (!k || *k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) continue;
-        if (*k == dom::NodeKind::Element) {
-          const std::optional<std::string_view> nom = doc.local_name(*c);
-          if (nom && is_skipped_name(*nom)) continue;
-          if (nom && rompt_une_course(*nom)) break;    // frontière : la course finit ici
-          if (nom && is_block_name(*nom)) continue;    // inconnu : sauté, pas d'arrêt
-        }
-        membres.push_back(*c);
+      for (size_t i = membres.size(); i > 0; --i) {
+        r.pile.push_back(Reprise::PileItem{membres[i - 1], base});
       }
-    }
-    for (size_t i = membres.size(); i > 0; --i) {
-      r.pile.push_back(Reprise::PileItem{membres[i - 1], base});
     }
     r.amorce = true;
   }

@@ -809,3 +809,58 @@ TEST(web_page_html_a_late_meta_charset_agreeing_with_the_current_one_needs_no_re
   CHECK(page.layout(40, in) == Halt::Done);
   CHECK_EQ(page.encoding_restarts_for_tests(), size_t{0});
 }
+
+// ----------------------------------------------------------------------------
+// TÂCHE 9 : <script> -- LA PAGE SUSPEND ET REPREND TOUTE SEULE.
+// ----------------------------------------------------------------------------
+
+TEST(web_page_html_a_page_with_two_scripts_finishes_its_layout) {
+  // ⚠️ CE CAS DISCRIMINE PAR DÉPASSEMENT DE DÉLAI, PAS PAR ASSERTION.
+  // Sans le `parser_->resume_after_script()` de la branche AwaitingScript,
+  // pump() rend AwaitingScript sans consommer un octet, la boucle
+  // `while (!parse_done_)` tourne pour toujours, et c'est le SUPERVISEUR
+  // de tests/main.cpp qui rapporte l'échec (fail_timeout, 30 000 ms par
+  // défaut, réglable par TERMOS_TEST_TIMEOUT_MS). Vérifier la
+  // discrimination avec TERMOS_TEST_TIMEOUT_MS=5000 pour ne pas attendre
+  // trente secondes vingt fois.
+  const std::string src =
+      "<html><head><title>T</title></head><body>"
+      "<p>un</p><script>A</script><p>deux</p><script>B</script><p>trois</p>"
+      "</body></html>";
+  const std::optional<Url> base = parse_url("file:///var/tmp/p.html");
+  REQUIRE(base.has_value());
+
+  HtmlPage page(src, "", *base);
+  Interrupt in;
+  CHECK(page.layout(60, in) == Halt::Done);
+  CHECK(page.height() > 0);
+
+  Grid g;
+  g.cols = 60;
+  g.rows = 20;
+  page.paint(g, 0, 20);
+  bool vue = false;
+  for (uint16_t y = 0; y < 20; ++y) {
+    if (row_text(g, y).find("script ignor") != std::string::npos) vue = true;
+  }
+  CHECK(vue);
+}
+
+TEST(web_page_html_a_stop_during_a_script_page_leaves_it_resumable) {
+  // Halt::Stopped puis une seconde mise en page qui va au bout : la
+  // suspension de script et l'interruption de courtoisie sont DEUX choses,
+  // et les confondre laisserait un point d'insertion ouvert derrière.
+  const std::string src = "<body><p>a</p><script>W</script><p>b</p></body>";
+  const std::optional<Url> base = parse_url("file:///var/tmp/p.html");
+  REQUIRE(base.has_value());
+
+  HtmlPage page(src, "", *base);
+  int appels = 0;
+  Interrupt tot([&appels] { return ++appels >= 1; });
+  const Halt h1 = page.layout(60, tot);
+  Interrupt libre;
+  const Halt h2 = page.layout(60, libre);
+  CHECK(h1 == Halt::Stopped || h1 == Halt::Done);   // selon où le poll tombe
+  CHECK(h2 == Halt::Done);
+  CHECK(page.height() > 0);
+}

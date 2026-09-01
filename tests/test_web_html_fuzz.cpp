@@ -140,13 +140,20 @@ TEST(web_html_fuzz_the_tree_stays_under_the_node_ceiling) {
     sshos::web::Interrupt in;
     p.append(doc);
     p.close();
-    // ⚠️ TROIS ISSUES SEULEMENT À CETTE TÂCHE : `Done`, `NeedInput`,
-    // `Interrupted`. `ParseStatus::AwaitingScript` n'existe pas encore -- il
-    // naît à la tâche 9 avec `Action::RunScript`, et l'écrire ici serait une
-    // erreur de compilation, pas une branche morte. Le document est alimenté
-    // en entier PUIS clos, donc `NeedInput` ne peut plus revenir et
-    // l'Interrupt est libre : la seule issue possible est `Done`.
-    CHECK(p.pump(in) == sshos::web::html::ParseStatus::Done);
+    // ⚠️ UN CINQUIÈME HELPER QUE LA TÂCHE 9 DOIT REPRENDRE, NON NOMMÉ PAR SON
+    // BRIEF : `kFragments` (plus haut) PORTE LITTÉRALEMENT `"<script>"` et
+    // `"</script>"`, donc `forger()` en tire régulièrement une paire complète
+    // -- un `CHECK(... == Done)` nu échoue dès qu'un tirage referme un
+    // <script>, à `iterations()` par défaut (2000) comme mesuré avant ce
+    // correctif. Le document est alimenté en entier PUIS clos, donc
+    // `NeedInput` ne peut plus revenir et l'Interrupt est libre ; les seules
+    // issues possibles sont `Done` et, désormais, `AwaitingScript`.
+    for (;;) {
+      const sshos::web::html::ParseStatus s = p.pump(in);
+      if (s == sshos::web::html::ParseStatus::AwaitingScript) { p.resume_after_script(); continue; }
+      CHECK(s == sshos::web::html::ParseStatus::Done);
+      break;
+    }
     CHECK(d.node_count_for_tests() <= sshos::web::dom::Document::kMaxNodes);
   }
 }

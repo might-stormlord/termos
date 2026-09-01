@@ -35,7 +35,16 @@ struct Analysee {
     parser.append(html);
     parser.close();
     Interrupt libre;
-    while (parser.pump(libre) != html::ParseStatus::Done) {
+    // ⚠️ UN SIXIÈME HELPER QUE LA TÂCHE 9 DOIT REPRENDRE, NON NOMMÉ PAR SON
+    // BRIEF (qui ne nommait que `Lu::Lu()` pour ce fichier) : cette boucle
+    // `while (... != Done) {}` au corps VIDE tournait pour toujours dès
+    // qu'une fixture portait un `<script>` -- mesuré,
+    // web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body
+    // (tâche 2) en porte un et a gelé sans cette branche.
+    for (;;) {
+      const html::ParseStatus s = parser.pump(libre);
+      if (s == html::ParseStatus::AwaitingScript) { parser.resume_after_script(); continue; }
+      if (s == html::ParseStatus::Done) break;
     }
   }
 };
@@ -79,8 +88,16 @@ class Lu {
     p.append(src);
     p.close();
     Interrupt none;
-    // Alimenté en entier puis clos, Interrupt libre : la seule issue est Done.
-    CHECK(p.pump(none) == html::ParseStatus::Done);
+    // Alimenté en entier puis clos, Interrupt libre : les seules issues sont
+    // Done et, depuis la tâche 9, AwaitingScript -- résolu par
+    // resume_after_script(), SANS exécuter le script (décision 5, aucun
+    // moteur JavaScript avant le J3).
+    for (;;) {
+      const html::ParseStatus s = p.pump(none);
+      if (s == html::ParseStatus::AwaitingScript) { p.resume_after_script(); continue; }
+      CHECK(s == html::ParseStatus::Done);
+      break;
+    }
     Interrupt none2;
     CHECK(builder_.rebuild(doc_, cols, none2, list_) == Halt::Done);
   }
@@ -159,7 +176,7 @@ TEST(web_paint_reading_mode_ignores_the_head_and_paints_only_the_body) {
   CHECK_EQ(l.height(), uint32_t(2));
 }
 
-TEST(web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body) {
+TEST(web_paint_reading_mode_paints_nothing_for_a_style_inside_the_body) {
   // ⚠️ CAS AJOUTÉ AU CORPS DE LA TÂCHE 2, ET IL FERME UN TROU MESURÉ. Le corps
   // annonçait que `..._ignores_the_head_and_paints_only_the_body` discriminait
   // la liste `style`/`title`/`script` de gather(). Il ne le fait PAS :
@@ -168,7 +185,16 @@ TEST(web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body
   // parcours, pas par la liste de noms. La liste ne sert que lorsque l'un des
   // trois est DANS le corps, ce qui est le cas ordinaire d'une vraie page :
   // sans elle, la feuille de style s'imprime comme un paragraphe.
-  Analysee p("<body><p>avant</p><style>x{}</style><script>var a=1;</script>"
+  //
+  // ⚠️ RENOMMÉ ET `<script>` RETIRÉ DE LA FIXTURE PAR LA TÂCHE 9 : le nom
+  // d'origine disait « style OU script », et c'était vrai jusqu'à cette
+  // tâche -- <script> est désormais un propriétaire de bloc ORDINAIRE (il
+  // gagne sa rangée « ⟨script ignoré⟩ », voir
+  // web_paint_reading_mode_says_a_script_was_ignored_instead_of_hiding_it),
+  // donc l'assertion « il ne peint rien » serait devenue FAUSSE si le nom et
+  // la fixture n'avaient pas bougé avec le comportement. `<style>` et
+  // `<title>` restent dans `is_skipped_name()`, inchangés.
+  Analysee p("<body><p>avant</p><style>x{}</style>"
              "<title>T</title><p>apres</p></body>");
   DisplayList l;
   ReadingModeBuilder b;
@@ -178,7 +204,7 @@ TEST(web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body
   CHECK_EQ(row_text(l, 2), std::string("apres"));
   CHECK_EQ(l.height(), uint32_t(4));
   // 3, PAS 2, DEPUIS LA TÂCHE 8 : <body> compte comme un bloc rebâti en plus
-  // des deux <p> (style/script/title dans le corps ne produisent pas de bloc).
+  // des deux <p> (style/title dans le corps ne produisent pas de bloc).
   CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(3));
 }
 
@@ -1108,4 +1134,72 @@ TEST(web_paint_reading_mode_a_fully_empty_list_opens_only_one_blank_row) {
   Lu fin("<p>avant</p><ul></ul>", 40);
   CHECK_EQ(row_text(fin.list(), 0), std::string("avant"));
   CHECK_EQ(fin.list().height(), uint32_t(2));
+}
+
+// ----------------------------------------------------------------------------
+// TÂCHE 9 : <script> -- LA RANGÉE « ⟨script ignoré⟩ ».
+// ----------------------------------------------------------------------------
+//
+// ⚠️ NI `row_text()` NI UN SECOND PILOTE D'ANALYSE NE SONT REDÉFINIS ICI : la
+// tâche 8 a déjà posé `row_text(const paint::DisplayList&, uint32_t)` et la
+// classe `Lu` dans l'espace anonyme de CE fichier.
+
+TEST(web_paint_reading_mode_says_a_script_was_ignored_instead_of_hiding_it) {
+  Lu l("<body><p>avant</p><script>var x = 1;</script><p>apres</p></body>", 60);
+
+  bool vue = false;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    if (row_text(l.list(), y).find("script ignor") == std::string::npos) continue;
+    vue = true;
+    CHECK_EQ(row_text(l.list(), y),
+             std::string("⟨script ignoré : aucun moteur JavaScript avant le jalon 3⟩"));
+    REQUIRE(!l.list().row(y).segments.empty());
+    // attr::Dim, ET LE NŒUD DU <script> : la rangée est cliquable comme
+    // n'importe quelle autre, et le hit-test y répond l'élément réel.
+    CHECK_EQ(l.list().row(y).segments.front().style.attrs, uint16_t(sshos::attr::Dim));
+    CHECK(l.list().row(y).segments.front().node.valid());
+    CHECK_EQ(std::string(l.doc().local_name(l.list().row(y).segments.front().node)
+                             .value_or("?")),
+             std::string("script"));
+    // ⚠️ ET LA RANGÉE N'EST PAS SÉLECTIONNABLE : ce texte n'est pas dans le
+    // document. Sans kNoSource, source_at() rendrait le décalage du `<` de la
+    // balise et la sélection du J4 copierait « ⟨script ignoré… » à la place
+    // des octets que l'utilisateur a désignés.
+    CHECK(l.list().source_at(0, y) == std::nullopt);
+  }
+  CHECK(vue);
+}
+
+TEST(web_paint_reading_mode_never_paints_the_body_of_a_script) {
+  Lu l("<body><script>alert('ATTAQUE')</script></body>", 60);
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    CHECK(row_text(l.list(), y).find("ATTAQUE") == std::string::npos);
+    CHECK(row_text(l.list(), y).find("alert") == std::string::npos);
+  }
+}
+
+TEST(web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it) {
+  // LE MODE LECTURE NE PERD JAMAIS DE CONTENU (§10.3) : à 20 colonnes la
+  // déclaration tient sur plusieurs rangées, et leur concaténation la rend
+  // EN ENTIER. Une troncature à `cols` passerait le cas précédent (60
+  // colonnes suffisent) et échouerait ici.
+  Lu l("<body><script>x</script></body>", 20);
+  std::string tout;
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    const std::string r = row_text(l.list(), y);
+    if (r.empty()) continue;
+    if (!tout.empty()) tout += " ";
+    tout += r;
+  }
+  CHECK(tout.find("aucun moteur JavaScript avant le jalon 3⟩") != std::string::npos);
+}
+
+TEST(web_paint_reading_mode_ignores_a_script_that_lives_in_the_head) {
+  // rebuild() PART DE doc.body() : un <script> du head n'est jamais
+  // visité, donc jamais déclaré. Dit par un cas plutôt que déduit du
+  // point de départ, qui peut changer.
+  Lu l("<head><script>x</script></head><body><p>texte</p></body>", 60);
+  for (uint32_t y = 0; y < l.list().height(); ++y) {
+    CHECK(row_text(l.list(), y).find("script ignor") == std::string::npos);
+  }
 }

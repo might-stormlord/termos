@@ -77,6 +77,27 @@ Halt HtmlPage::layout(uint16_t cols, Interrupt& in) {
         }
         parser_->append(dec_.decode(next_slice()));
         break;
+      case html::ParseStatus::AwaitingScript:
+        // LA SPÉCIFICATION OBSERVABLE DU J2, ET CE N'EST PAS UN BOUCHON :
+        // « les scripts ne font rien ». Le chemin est traversé POUR DE
+        // VRAI dès qu'une page contient un <script> ; seul le CORPS attend
+        // le J3, où ce bloc devient bind::run_script(host_,
+        // parser_->pending_script()).
+        //
+        // ⚠️ AUCUN JOURNAL ICI, ET AUCUN COMPTEUR NON PLUS. web/engine
+        // gagnerait une arête vers daemon/ que couches.py n'exempte que
+        // pour web/renderer, et un `scripts_ignored_` serait un champ SANS
+        // LECTEUR dans le fichier même qui existe pour fermer ce défaut.
+        // La déclaration à l'utilisateur passe par la PAGE (voir
+        // web/paint/reading_mode.cpp, la rangée « ⟨script ignoré⟩ »).
+        //
+        // ⚠️ ET CET APPEL EST SUR LE CHEMIN DE SORTIE UNIQUE DU SCRIPT AU
+        // J2. Le retirer ne casse aucune assertion : il fait tourner cette
+        // boucle POUR TOUJOURS (pump() rend AwaitingScript sans consommer).
+        // Cas : web_page_html_a_page_with_two_scripts_finishes_its_layout,
+        // qui discrimine par dépassement de délai.
+        parser_->resume_after_script();
+        break;
     }
     // §6, EN FIN DE CORPS DE BOUCLE : c'est ce qui permet à un <meta charset>
     // découvert AVANT même la fin du document de déclencher le redémarrage

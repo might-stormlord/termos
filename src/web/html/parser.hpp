@@ -13,17 +13,19 @@
 
 namespace sshos::web::html {
 
-// ⚠️ TROIS VALEURS ICI, QUATRE AU JALON COMPLET, ET LES DEUX QUI MANQUENT N'ONT
-// AUCUN RAPPORT ENTRE ELLES :
+// ⚠️ QUATRE VALEURS, LE JALON COMPLET, ET LES DEUX DERNIÈRES N'ONT AUCUN
+// RAPPORT ENTRE ELLES :
 //   - `Interrupted` est un ABANDON DE COURTOISIE. Il POURRAIT continuer ; on
 //     lui demande de rendre la main. Il est ICI parce qu'Interrupt existe.
-//   - `AwaitingScript` sera une SUSPENSION SÉMANTIQUE : l'analyseur ne peut
-//     PAS continuer, quel que soit le temps qu'on lui donne -- les octets
-//     suivants n'existent pas encore, un script doit les produire. Il arrive à
-//     la TÂCHE 9, et `-Wswitch -Werror` obligera HtmlPage::layout() à écrire sa
-//     branche. Les deux vivront dans la même énumération précisément pour
-//     qu'un lecteur ne puisse pas les confondre sans le voir.
-enum class ParseStatus : uint8_t { Done, NeedInput, Interrupted };
+//   - `AwaitingScript` EST UNE SUSPENSION SÉMANTIQUE (tâche 9) : l'analyseur
+//     ne peut PAS continuer, quel que soit le temps qu'on lui donne -- les
+//     octets suivants n'existent pas encore, un script doit les produire (ou,
+//     au J2, rien du tout -- décision 5 de l'utilisateur : suspendre quand
+//     même, pour de vrai, sans qu'aucun script ne s'exécute). `-Wswitch
+//     -Werror` oblige HtmlPage::layout() (et tout autre switch exhaustif sur
+//     ce type) à écrire sa branche. Les deux vivent dans la même énumération
+//     précisément pour qu'un lecteur ne puisse pas les confondre sans le voir.
+enum class ParseStatus : uint8_t { Done, NeedInput, AwaitingScript, Interrupted };
 
 class HtmlParser {
  public:
@@ -41,9 +43,15 @@ class HtmlParser {
   // d'arbre n'appellera jamais de script. Un script s'exécutera APRÈS son
   // retour, jamais depuis l'intérieur -- c'est ce qui fait de document.write
   // un problème de DONNÉES et non de PILE D'APPELS. Le garde qui rend cette
-  // promesse OBSERVABLE (`in_pump_`, `reentry_refusals_for_tests()`) arrive
-  // avec son producteur, à la tâche 9 : sans document_write(), il n'y a
-  // aujourd'hui aucun chemin qui puisse rentrer.
+  // promesse OBSERVABLE (`in_pump_`, `reentry_refusals_for_tests()`) EST posé
+  // PAR CETTE TÂCHE (9), avec `document_write()` comme premier -- et seul --
+  // chemin qui puisse tenter de rentrer.
+  //
+  // SUR `Action::RunScript` : `suspended_` se lève, un point d'insertion
+  // s'ouvre sur la PILE d'`InputStream` (`push_insertion_point()`), et la
+  // fonction REND LA MAIN -- c'est la suspension elle-même. Tant que
+  // `resume_after_script()` n'a pas été appelée, un nouvel appel refuse sans
+  // consommer un octet (`reentry_refusals_for_tests()` compte ces refus).
   [[nodiscard]] ParseStatus pump(Interrupt& in);
 
   // L'ACCESSEUR QUE LE REDÉMARRAGE D'ENCODAGE EXIGE (tâche 3) : il gagne son
@@ -59,17 +67,38 @@ class HtmlParser {
   // rétablir après coup sans toucher chaque liaison écrite d'ici là.
   // ⚠️ RETIRER CE PARAGRAPHE le jour où `web/bind` l'appelle.
   //
-  // ⚠️ ELLE NE PORTE PAS DE GARDE `in_pump_`, ET C'EST DÉLIBÉRÉ : le garde qui
-  // rend la promesse « pump() n'est jamais réentrée » OBSERVABLE arrive avec
-  // son producteur -- la branche `RunScript`, tâche 9 -- exactement comme le
-  // dit le commentaire de `pump()` ci-dessus. Un `bool in_pump_` qui ne serait
-  // jamais mis à vrai serait une garde qui MENT, pas une garde non
-  // discriminée : « préfère couper à déclarer ».
+  // ⚠️ ELLE PORTE DÉSORMAIS LA GARDE `in_pump_` (tâche 9) : la thèse du §4.5
+  // est que `pump()` n'est JAMAIS réentrée, et cette garde la rend
+  // OBSERVABLE -- une écriture tentée DEPUIS l'intérieur de `pump()` (ce que
+  // ce modèle ne permet à aucun appelant de production de faire aujourd'hui)
+  // rend `NoInsertionPoint` au lieu d'écrire au mauvais endroit en silence.
   [[nodiscard]] dom::WriteOutcome document_write(std::string_view utf8);
 
   // ⚠️ ORPHELINE DÉCLARÉE, MÊME ENTRÉE : lue par le J3 pour distinguer « le
   // document est en cours d'analyse » de « document.open() implicite ».
   [[nodiscard]] bool has_insertion_point() const { return in_.has_insertion_point(); }
+
+  // LE SCRIPT QUE LA DERNIÈRE SUSPENSION PORTE. Valide seulement quand
+  // `suspended()` est vrai. ⚠️ ORPHELINE DÉCLARÉE : son appelant de
+  // production est `bind::run_script(host_, parser_.pending_script())`,
+  // depuis la branche `AwaitingScript` de `HtmlPage::layout()`, au J3 (voir
+  // le commentaire sur place, web/engine/html_page.cpp). RETIRER CE
+  // PARAGRAPHE le jour où ce chemin existe.
+  [[nodiscard]] const PendingScript& pending_script() const;
+
+  // REPREND L'ANALYSE APRÈS UNE SUSPENSION. Dépile le point d'insertion
+  // (symétrique de `push_insertion_point()` sur `Action::RunScript`) et
+  // revalide la pile d'éléments ouverts contre les poignées mortes qu'un
+  // script aurait pu y laisser.
+  void resume_after_script();
+
+  // VRAI ENTRE `Action::RunScript` ET `resume_after_script()`.
+  [[nodiscard]] bool suspended() const;
+
+  // ⚠️ SUFFIXÉ `_for_tests` PARCE QU'IL N'A AUCUN AUTRE LECTEUR : sans lui,
+  // le garde `if (suspended_) { ++reentry_refusals_; … }` de `pump()` n'a
+  // AUCUNE propriété observable et son cas ne pourrait rien asserter.
+  [[nodiscard]] size_t reentry_refusals_for_tests() const;
 
  private:
   // ⚠️ L'ORDRE DE DÉCLARATION EST CHARGE-PORTANTE : `tok_` tient une référence
@@ -80,6 +109,18 @@ class HtmlParser {
   TreeBuilder tb_;
   bool tb_stopped_ = false;
   bool done_ = false;
+  // ⚠️ LA SUSPENSION SÉMANTIQUE (tâche 9), ET LES DEUX GARDES QUI LA RENDENT
+  // OBSERVABLE. `suspended_` distingue « en cours d'analyse » de « en
+  // attente d'un script » ; `in_pump_` distingue « à l'arrêt » de « au
+  // milieu d'une passe de pump() » -- posé par RAII dans le corps de
+  // pump(), JAMAIS par une affectation en fin de fonction (quatre `return`
+  // dans sa boucle, un cinquième au J3). `reentry_refusals_` compte les
+  // pompes de trop pendant une suspension : SANS consommer un octet, pour
+  // qu'un resume_after_script() oublié devienne VISIBLE au lieu d'un gel
+  // silencieux.
+  bool suspended_ = false;
+  bool in_pump_ = false;
+  size_t reentry_refusals_ = 0;
 };
 
 }  // namespace sshos::web::html

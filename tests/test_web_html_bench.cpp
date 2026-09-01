@@ -46,16 +46,17 @@ Mesure une_passe(const std::string& src, size_t tranche) {
   size_t fed = 0;
   bool fini = false;
   const horloge::time_point debut = horloge::now();
-  // ⚠️ TROIS CAS, PARCE QUE `ParseStatus` EN A TROIS ICI. La tâche 9 en ajoute
-  // un quatrième (`AwaitingScript`) et `-Wswitch -Werror` REFUSERA de compiler
-  // ce switch tant qu'elle ne l'aura pas complété -- c'est le mécanisme qui
-  // garantit qu'elle n'oubliera pas ce fichier. Aucune des quatre formes de
-  // document mesurées ne porte de `<script>`, donc la mesure de kFeedSlice ne
-  // change pas de sens ce jour-là.
+  // ⚠️ QUATRE CAS DEPUIS LA TÂCHE 9 (`AwaitingScript` s'ajoute) : `-Wswitch
+  // -Werror` REFUSAIT de compiler ce switch tant qu'elle ne l'avait pas
+  // complété -- c'est le mécanisme qui a garanti qu'elle n'oublierait pas ce
+  // fichier. Aucune des quatre formes de document mesurées ne porte de
+  // `<script>`, donc la branche est écrite mais jamais empruntée ici, et la
+  // mesure de kFeedSlice ne change pas de sens.
   while (!fini) {
     switch (p.pump(in)) {
       case html::ParseStatus::Done: fini = true; break;
       case html::ParseStatus::Interrupted: fini = true; break;
+      case html::ParseStatus::AwaitingScript: p.resume_after_script(); break;
       case html::ParseStatus::NeedInput:
         if (fed >= src.size()) {
           p.append(dec.finish());
