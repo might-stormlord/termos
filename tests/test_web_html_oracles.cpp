@@ -4,13 +4,16 @@
 // et c'est la preuve qu'ils tournent. Ils deviennent le filet dans lequel la
 // tâche 5 fera atterrir soixante-treize états neufs.
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "harness.hpp"
 #include "html_oracles.hpp"
 #include "web/dom/write_outcome.hpp"
+#include "web/engine/interrupt.hpp"
 #include "web/html/input_stream.hpp"
+#include "web/html/tokenizer.hpp"
 
 TEST(web_html_oracle_o1_the_token_stream_ignores_the_feed_schedule) {
   // CE QU'IL TUE : tout état laissé dans une variable LOCALE à travers un
@@ -98,6 +101,74 @@ TEST(web_html_oracle_o1_the_token_stream_ignores_compaction) {
   CHECK(gros.compactions > 0);   // sinon le cas ci-dessus ne prouve rien
 }
 
+TEST(web_html_oracle_o1_the_token_stream_ignores_the_three_axes_at_once) {
+  // ⚠️ LES TROIS AXES CROISÉS, SOUS UNE COMPARAISON DE **VALEURS**. Les trois
+  // cas ci-dessus les prennent un par un : découpage seul, interruption seule,
+  // compaction seule. Le seul croisement de la suite vivait dans le plan
+  // `serre` d'O3 -- qui n'appelle que `check_partition()`, aveugle aux `kind`,
+  // aux noms, aux attributs et aux `char32_t`. Un défaut qui n'apparaît que
+  // sous interruption ET compaction simultanées n'était vu par rien.
+  size_t interruptions = 0, compactions = 0;
+  for (const std::string& doc : oracles::corpus()) {
+    const oracles::Run ref = oracles::drive(doc, {});
+    CHECK(!ref.stuck);
+    for (const std::vector<size_t>& tranches :
+         {std::vector<size_t>{13}, std::vector<size_t>{1}, std::vector<size_t>{7, 1, 29}}) {
+      oracles::FeedPlan croise;
+      croise.slices = tranches;
+      croise.interrupt_always = true;
+      croise.compact_at = 64;
+      const oracles::Run a = oracles::drive(doc, croise);
+      CHECK(!a.stuck);
+      CHECK_EQ(oracles::same_stream(ref, a), std::string());
+      interruptions += a.interruptions;
+      compactions += a.compactions;
+    }
+  }
+  // ⚠️ ET LES DEUX AXES DOIVENT AVOIR MORDU EN MÊME TEMPS. Mesuré : sans le
+  // document balisé de plus de 256 octets ajouté au corpus, UN SEUL des dix
+  // documents subissait une interruption, et c'était 4 096 fois 'x' -- aucune
+  // interruption ne tombait dans un nom de balise ni sur une frontière.
+  std::fprintf(stderr, "  [O1] axes croises : %zu interruptions, %zu compactions\n",
+               interruptions, compactions);
+  CHECK(interruptions > 0);
+  CHECK(compactions > 0);
+}
+
+TEST(web_html_oracle_o1_an_interruption_lands_inside_a_tag_not_only_in_text) {
+  // ⚠️ CE QUE LE COMPTE GLOBAL NE DIT PAS : *OÙ* l'interruption tombe. Toutes
+  // celles d'O1 tombaient au milieu d'une suite de caractères identiques ; ici
+  // on vérifie qu'au moins une tombe alors que le tokeniseur est DANS une
+  // balise -- un nom, un attribut, une valeur -- c'est-à-dire là où la tâche 5
+  // posera ses soixante-treize états.
+  std::string doc;
+  for (int i = 0; i < 60; ++i) {
+    doc += "<p class=c" + std::to_string(i) + " id='i" + std::to_string(i) + "'>mot</p>";
+  }
+  sshos::web::html::InputStream in;
+  sshos::web::html::Tokenizer tok(in);
+  sshos::web::Interrupt intr(sshos::web::Interrupt::Source([] { return true; }));
+  in.append(doc);
+  in.close();
+  size_t dans_une_balise = 0, total = 0;
+  for (;;) {
+    sshos::web::html::Token t;
+    const sshos::web::html::Yield y = tok.next(t, intr);
+    if (y == sshos::web::html::Yield::Interrupted) {
+      ++total;
+      if (tok.state_for_tests() != sshos::web::html::TokState::Data) ++dans_une_balise;
+      intr.reset();
+      continue;
+    }
+    if (y == sshos::web::html::Yield::Token) continue;
+    break;
+  }
+  std::fprintf(stderr, "  [O1] interruptions dans une balise : %zu sur %zu\n",
+               dans_une_balise, total);
+  CHECK(total > 0);
+  CHECK(dans_une_balise > 0);
+}
+
 TEST(web_html_oracle_o2_an_insertion_equals_the_concatenated_document) {
   // POUR TOUT DOCUMENT D ET TOUTE CHAÎNE **NON VIDE** B : alimenter D EN
   // ENTIER, tokeniser jusqu'à `s`, écrire B au point d'insertion, reprendre.
@@ -106,13 +177,16 @@ TEST(web_html_oracle_o2_an_insertion_equals_the_concatenated_document) {
   const std::string d = "<p>avant</p><p>apres</p>";
   const std::string b = "<b>ins</b>";
   size_t mid_total = 0;
+  std::set<size_t> points;
   for (size_t s = 0; s <= d.size(); ++s) {
     oracles::FeedPlan plan;
     plan.write = b;
     plan.write_at = s;
     const oracles::Run avec = oracles::drive(d, plan);
     CHECK(!avec.stuck);
+    CHECK(!avec.slices_ignores);
     mid_total += avec.midbuffer_insertions;
+    points.insert(avec.inserted_at);
     const std::string concat = d.substr(0, avec.inserted_at) + b + d.substr(avec.inserted_at);
     const oracles::Run ref = oracles::drive(concat, {});
     // ⚠️ LES DÉCALAGES SONT COMPARÉS AUSSI, ET C'EST PLUS FORT QUE LE §16.1.
@@ -132,6 +206,17 @@ TEST(web_html_oracle_o2_an_insertion_equals_the_concatenated_document) {
   std::fprintf(stderr, "  [O2] insertions a `at < buf_.size()` : %zu sur %zu positions\n",
                mid_total, d.size() + 1);
   CHECK(mid_total > 0);
+  // ⚠️ ET LA BOUCLE EST MOINS FINE QU'ELLE N'EN A L'AIR, ALORS ON LE MESURE.
+  // Les 25 valeurs de `write_at` ne donnent que 15 points d'insertion DISTINCTS :
+  // le pilote ne reprend la main qu'à une FRONTIÈRE DE JETON, donc les dix
+  // positions intérieures à une balise (1, 2 dans `<p>` ; 9, 10, 11 dans
+  // `</p>` ; 13, 14 ; 21, 22, 23) ne sont jamais atteintes. C'est fidèle au J3
+  // -- le point d'insertion réel est là où `pump()` suspend, donc une frontière
+  // -- mais `for (s = 0; s <= d.size(); ++s)` donnait l'apparence d'un balayage
+  // exhaustif qu'il n'a pas. Le nombre est asserté pour que sa dérive se voie.
+  std::fprintf(stderr, "  [O2] points d'insertion distincts : %zu sur %zu valeurs balayees\n",
+               points.size(), d.size() + 1);
+  CHECK_EQ(points.size(), size_t{15});
 }
 
 TEST(web_html_oracle_o2_two_writes_come_out_in_order) {
@@ -184,10 +269,38 @@ TEST(web_html_oracle_o2_concatenation_equals_two_writes) {
   CHECK_EQ(l1, std::string("ABQ"));
 }
 
-TEST(web_html_oracle_o2_an_insertion_survives_a_compaction) {
-  // LE CHEMIN QUI EXERCE LE REBASAGE D'insertion_points_ : une compaction
-  // PENDANT qu'une insertion est vivante. kCompactAt est abaissé exprès ; à sa
-  // valeur de production (64 Kio) aucune fixture ne l'atteindrait.
+TEST(web_html_oracle_o2_a_write_plan_says_when_it_ignores_its_slices) {
+  // ⚠️ LE CONFLIT DE PARAMÈTRES, RENDU BRUYANT. `drive()` alimente le document
+  // EN ENTIER dès que `plan.write` est non vide -- c'est la lettre d'O2, et
+  // c'est voulu -- donc `plan.slices` est alors IGNORÉ. Le geste était muet :
+  // un auteur de la tâche 5 qui écrit `plan.slices = {1}; plan.write = "x";`
+  // obtenait un plan qui a l'air croisé, ne l'est pas, et passe au vert en ne
+  // prouvant pas ce qu'il croit. Le pilote le DIT désormais, et chaque cas à
+  // écriture asserte `!slices_ignores`.
+  const std::string d = "<p>abc</p>";
+  oracles::FeedPlan muet;
+  muet.write = "Z";
+  muet.write_at = 3;
+  muet.slices = {1};
+  const oracles::Run r = oracles::drive(d, muet);
+  CHECK(r.slices_ignores);
+  oracles::FeedPlan propre;
+  propre.write = "Z";
+  propre.write_at = 3;
+  const oracles::Run q = oracles::drive(d, propre);
+  CHECK(!q.slices_ignores);
+  // ET LA PREUVE QUE `slices` EST BIEN INERTE : les deux plans, dont l'un
+  // demande des tranches d'un octet, produisent le MÊME flux.
+  CHECK_EQ(oracles::same_stream(r, q), std::string());
+  CHECK_EQ(r.inserted_at, q.inserted_at);
+}
+
+TEST(web_html_oracle_o2_an_insertion_survives_a_compacting_feed) {
+  // UNE INSERTION DANS UN FLUX QUI A DÉJÀ COMPACTÉ TRENTE FOIS. C'est le
+  // rebasage de `pos_` et de `base_` qui est en jeu ici, PAS celui des points
+  // d'insertion : les 30 compactions ont toutes lieu dans `next()`, avant le
+  // `push` ou après le `pop`. Le croisement, lui, est le cas suivant -- et
+  // c'est le compteur `compactions_pendant_insertion` qui les distingue.
   const std::string d = "<p>" + std::string(2000, 'a') + "</p><p>fin</p>";
   oracles::FeedPlan plan;
   plan.compact_at = 128;
@@ -195,8 +308,41 @@ TEST(web_html_oracle_o2_an_insertion_survives_a_compaction) {
   plan.write_at = 1500;
   const oracles::Run avec = oracles::drive(d, plan);
   CHECK(!avec.stuck);
+  CHECK(!avec.slices_ignores);
   CHECK(avec.compactions > 0);            // sinon le cas ne prouve rien
   CHECK(avec.midbuffer_insertions > 0);   // sinon c'est un append nu
+  const std::string concat =
+      d.substr(0, avec.inserted_at) + plan.write + d.substr(avec.inserted_at);
+  CHECK_EQ(oracles::same_stream(oracles::drive(concat, {}), avec), std::string());
+}
+
+TEST(web_html_oracle_o2_a_compaction_between_two_writes_rebases_the_insertion_point) {
+  // ⚠️ LE CROISEMENT, ET C'EST LUI QUE LE NOM DE L'ANCIEN CAS PROMETTAIT SANS
+  // JAMAIS LE LIVRER. Mesuré sur le premier jet : 2 739 compactions et 246
+  // insertions en milieu de tampon dans le lot d'O3, et **ZÉRO** compaction
+  // survenue PENDANT qu'un point d'insertion était vivant. Deux statistiques
+  // vraies séparément qui ne composent pas -- la même famille de piège que les
+  // deux formes dégénérées du §16.1, un cran plus subtil. La parade est du même
+  // genre : une statistique DU CROISEMENT, et un lot où elle reste à zéro
+  // ÉCHOUE.
+  //
+  // LE SCÉNARIO EST CELUI DU J3 : un script écrit deux fois de suite, et la
+  // compaction tombe entre les deux écritures. La seconde doit atterrir au
+  // point REBASÉ. Sans `ip -= drop`, elle atterrit `drop` octets trop loin --
+  // dans la queue, pas derrière la première écriture.
+  const std::string d = "<p>" + std::string(300, 'a') + "</p><p>fin</p>";
+  oracles::FeedPlan plan;
+  plan.write = "<b>ins</b>";
+  plan.write_at = 100;
+  plan.write_in_two_halves = true;        // sans quoi le rebasage n'est vu par personne
+  plan.compact_at_pendant_ecriture = 64;  // le seuil descend sous pos_ APRÈS le push
+  const oracles::Run avec = oracles::drive(d, plan);
+  CHECK(!avec.stuck);
+  CHECK(!avec.slices_ignores);
+  CHECK(avec.midbuffer_insertions > 0);
+  std::fprintf(stderr, "  [O2] compactions PENDANT l'insertion vivante : %zu (total %zu)\n",
+               avec.compactions_pendant_insertion, avec.compactions);
+  CHECK(avec.compactions_pendant_insertion > 0);
   const std::string concat =
       d.substr(0, avec.inserted_at) + plan.write + d.substr(avec.inserted_at);
   CHECK_EQ(oracles::same_stream(oracles::drive(concat, {}), avec), std::string());
@@ -237,22 +383,32 @@ TEST(web_html_oracle_o3_the_spans_partition_the_document_under_insertion) {
   // une intention.
   std::string d;
   for (int i = 0; i < 20; ++i) d += "<p>bloc" + std::to_string(i) + "</p>";
-  size_t compactions = 0, mid_total = 0;
+  size_t compactions = 0, mid_total = 0, croisements = 0, plans_croises = 0;
   for (size_t s = 1; s < d.size(); ++s) {
     oracles::FeedPlan plan;
     plan.write = "<i>x</i>";
     plan.write_at = s;
-    plan.compact_at = 80;
+    plan.compact_at = 80;                  // compaction PENDANT l'alimentation
+    plan.write_in_two_halves = true;
+    plan.compact_at_pendant_ecriture = 8;  // ... ET pendant l'insertion vivante
     const oracles::Run r = oracles::drive(d, plan);
     CHECK(!r.stuck);
+    CHECK(!r.slices_ignores);
     CHECK_EQ(oracles::check_partition(r), std::string());
     compactions += r.compactions;
     mid_total += r.midbuffer_insertions;
+    croisements += r.compactions_pendant_insertion;
+    if (r.compactions_pendant_insertion > 0) ++plans_croises;
   }
   std::fprintf(stderr,
-               "  [O3] sous insertion : %zu compactions, %zu insertions a "
-               "`at < buf_.size()` sur %zu plans\n",
-               compactions, mid_total, d.size() - 1);
+               "  [O3] sous insertion : %zu compactions dont %zu PENDANT une "
+               "insertion vivante (%zu plans sur %zu), %zu insertions a "
+               "`at < buf_.size()`\n",
+               compactions, croisements, plans_croises, d.size() - 1, mid_total);
   CHECK(compactions > 0);   // sinon « sous compaction » est un mot, pas un fait
   CHECK(mid_total > 0);     // sinon c'est un append nu
+  // ⚠️ ET LE CROISEMENT DES DEUX, QUI EST LA SEULE CHOSE QUI EXERCE LE
+  // REBASAGE (3). `compactions > 0` et `mid_total > 0` étaient vrais AVANT
+  // cette ligne, et ce compteur valait zéro.
+  CHECK(croisements > 0);
 }

@@ -980,6 +980,29 @@ l'optimisation par tranches, **7 380 ms après**. Deux cas expirent volontaireme
 > attendent de vrais démons, ce qui est précisément ce qu'aucun test purement
 > unitaire ne pouvait faire.
 
+> ⚠️ **LE GARDE-TEMPS EST FIXE À 30 000 ms PAR CAS (`tests/main.cpp:204`), ET LA MARGE EST
+> INFÉRIEURE À 3× SUR LES CAS LES PLUS LOURDS.** Mesuré le 1ᵉʳ septembre 2026, sur une
+> machine **peu chargée** : sous ASan, `web_dom_the_node_ceiling_turns_creation_into_a_refusal`
+> coûte **9,79 s** à lui seul, et `web_renderer_a_resize_after_a_stop_is_not_itself_aborted`
+> dépasse 10 s. À `load average` 38 sur 12 cœurs — environ 3,2× de sur-souscription — ces
+> cas dépassent 30 s **de façon déterministe, pas aléatoire**.
+>
+> **La règle, et c'est « vérifier avant de croire un rapport » appliquée à l'envers :** un
+> `timeout : le cas n'a pas rendu la main` sur un cas **sans rapport avec le diff** se
+> **rejoue en isolation** avant d'être cru. Le réglage se change par
+> `TERMOS_TEST_TIMEOUT_MS` (variable d'environnement, lue par `tests/main.cpp`). Un rapport
+> de tâche a déjà annoncé sept échecs qui n'étaient que cela — `pty_`,
+> `web_dom_the_node_ceiling…`, quatre `web_renderer_*` — tous verts en isolation,
+> et la suite entière verte au tour suivant.
+>
+> ⚠️ **ET TROIS CAS SONT INSTABLES PAR EUX-MÊMES**, indépendamment du garde-temps, parce
+> qu'ils attendent la **récolte d'un enfant** plutôt qu'un état : `test_pty.cpp:279`
+> (`CHECK(reaped_within(p))`), `test_session.cpp:4655` (`REQUIRE(ran)`) et
+> `test_terminal.cpp:1314` (`REQUIRE(wait_until_zombie(…, 3000))`). Relevé le
+> 1ᵉʳ septembre 2026 : `pty_` seul échoue **une fois sur trois** en Release sur un arbre
+> propre. Ce ne sont pas des régressions ; c'est la même famille que « un test doit
+> récolter ses enfants », et la dette est ouverte.
+
 **Ajouter un fichier de tests ne demande rien** : `CMakeLists.txt` fait un
 `GLOB tests/test_*.cpp`. Le nom du fichier n'a pas d'importance, mais le **préfixe
 des `TEST(...)` sert de filtre** en ligne de commande — d'où `files_`, `copy_`,

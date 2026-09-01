@@ -655,6 +655,30 @@ TEST(web_html_input_stream_a_write_without_an_insertion_point_is_refused) {
   CHECK_EQ(vider(in), std::string("abc"));
 }
 
+TEST(web_html_input_stream_a_pop_without_a_push_is_a_no_op) {
+  // ⚠️ CE CAS EXISTE PARCE QUE LA REVUE A FALSIFIÉ SA DÉCLARATION. Le rapport
+  // du premier jet déclarait la garde `if (!insertion_points_.empty())` de
+  // pop_insertion_point() « non discriminée, et il ne doit pas y en avoir » :
+  // c'était FAUX. `pop_back()` sur un vector vide décrémente `_M_finish` sous
+  // `_M_start`, donc `empty()` devient faux, `size()` devient énorme, et la
+  // lecture suivante SEGFAUTE -- mesuré, en Release, en trois lignes.
+  //
+  // La garde est donc CONTRACTUELLE, pas défensive : `pop_insertion_point()`
+  // est PUBLIQUE et son en-tête n'énonce aucune précondition, donc le code a
+  // choisi de tolérer le pop orphelin en silence. Un contrat se teste.
+  InputStream in;
+  in.pop_insertion_point();                // pop sur une pile VIDE
+  CHECK(!in.has_insertion_point());
+  in.append("ab");
+  in.push_insertion_point();
+  in.pop_insertion_point();
+  in.pop_insertion_point();                // un pop DE TROP, apres un push legitime
+  CHECK(!in.has_insertion_point());
+  CHECK(in.write_at_insertion_point("x") == WriteOutcome::NoInsertionPoint);
+  in.close();
+  CHECK_EQ(vider(in), std::string("ab"));
+}
+
 TEST(web_html_input_stream_an_empty_write_is_not_an_insertion) {
   // ⚠️ LA PREMIÈRE DES DEUX FORMES DÉGÉNÉRÉES D'O2, FERMÉE MÉCANIQUEMENT : un
   // axe d'insertion à CHAÎNE VIDE passerait tout l'oracle avec un

@@ -121,9 +121,14 @@ struct FeedPlan {
   // reset() puis rappelle next(). Interrupt::poll() ne consulte qu'un passage
   // sur 256, donc la reprise est exercée tous les 256 octets consommés.
   bool interrupt_always = false;
-  // 0 = le seuil de production (64 Kio). Sinon, ABAISSÉ pour qu'une compaction
-  // ait lieu PENDANT qu'une insertion est vivante -- le seul chemin qui exerce
-  // le rebasage d'insertion_points_.
+  // 0 = le seuil de production (64 Kio). Sinon, ABAISSÉ pour que la tokenisation
+  // compacte souvent. ⚠️ CE SEUIL-CI NE FAIT PAS CROISER COMPACTION ET
+  // INSERTION : `compact()` ne dépend que de `pos_`, et `next()` compacte juste
+  // après chaque incrément, donc en sortie de `next()` on a toujours
+  // `pos_ <= max(compact_at_, kUnconsumeMargin)` -- au moment de l'écriture,
+  // `compact()` ne PEUT pas se déclencher. Mesuré : 0 croisement sur les 249
+  // plans d'O3 et sur le cas O2 « survives a compaction ». C'est
+  // `compact_at_pendant_ecriture` ci-dessous qui fait croiser.
   size_t compact_at = 0;
   // L'insertion d'O2 : dès que pos() atteint write_at, pousser un point
   // d'insertion, écrire `write`, dépiler.
@@ -134,6 +139,18 @@ struct FeedPlan {
   // « concaténation » comparerait deux exécutions du MÊME plan -- une égalité
   // vraie par construction, c'est-à-dire un test qui n'asserte rien.
   bool write_in_two_halves = false;
+  // ⚠️ LE SEUL LEVIER QUI FAIT COÏNCIDER UNE COMPACTION ET UN POINT D'INSERTION
+  // VIVANT, ET DONC LE SEUL QUI EXERCE LE REBASAGE (3). Le seuil descend JUSTE
+  // APRÈS le `push`, sous `pos_` : la première écriture déclenche alors la
+  // compaction, qui rebase le point, et la SECONDE écriture atterrit au point
+  // rebasé. D'où `write_in_two_halves` : avec une écriture unique, le point est
+  // rebasé puis dépilé sans que personne ne s'en serve, et le rebasage reste
+  // invisible.
+  // C'est exactement le scénario du J3 -- deux document.write d'un même script
+  // avec une compaction entre les deux -- et au J2 il n'est atteignable que par
+  // la couture, ce que la spec assume (§16.1 : « set_compact_at_for_tests()
+  // n'est pas un confort »).
+  size_t compact_at_pendant_ecriture = 0;
 };
 
 struct Run {
@@ -148,6 +165,19 @@ struct Run {
   // reprenable. Sans ce drapeau, le pilote bouclerait et le superviseur de
   // délai dirait « timeout », ce qui n'accuse personne.
   bool stuck = false;
+  // ⚠️ LA STATISTIQUE DU CROISEMENT, ET C'EST LA PARADE DU MÊME GENRE QUE
+  // `midbuffer_insertions`. « compactions > 0 » et « midbuffer_insertions > 0 »
+  // sont deux vérités qui ne composent PAS : un lot peut compacter 2 739 fois et
+  // insérer 246 fois SANS QU'UNE SEULE compaction ait lieu pendant qu'un point
+  // est vivant -- mesuré, c'était le cas du premier jet. Un lot où ce
+  // compteur-ci reste à zéro ÉCHOUE.
+  size_t compactions_pendant_insertion = 0;
+  // ⚠️ LE CONFLIT DE PARAMÈTRES, RENDU BRUYANT. `plan.slices` est IGNORÉ dès que
+  // `plan.write` est non vide (voir la lettre d'O2 dans drive()). Un auteur qui
+  // écrit `plan.slices = {1}; plan.write = "x";` obtiendrait sinon un plan qui a
+  // l'air croisé et ne l'est pas, et un cas vert qui ne prouve pas ce qu'il
+  // croit. Chaque cas asserte `!slices_ignores`.
+  bool slices_ignores = false;
 };
 
 inline Run drive(std::string_view doc, const FeedPlan& plan) {
@@ -185,11 +215,20 @@ inline Run drive(std::string_view doc, const FeedPlan& plan) {
   // append nu -- l'une des deux formes dégénérées nommées au §16.1.
   if (avec_ecriture) { in.append(doc); fed = doc.size(); in.close(); }
 
+  r.slices_ignores = avec_ecriture && !plan.slices.empty();
+
   bool ecrit = false;
   for (;;) {
     if (avec_ecriture && !ecrit && in.pos() >= plan.write_at) {
+      // LE CROISEMENT SE MESURE ICI, ENTRE LE `push` ET LE `pop`, ET NULLE PART
+      // AILLEURS : c'est la seule fenêtre où une compaction rebase un point
+      // vivant.
+      const size_t c_avant = in.compactions_for_tests();
       in.push_insertion_point();
       r.inserted_at = in.pos();
+      if (plan.compact_at_pendant_ecriture != 0) {
+        in.set_compact_at_for_tests(plan.compact_at_pendant_ecriture);
+      }
       if (plan.write_in_two_halves) {
         const size_t moitie = plan.write.size() / 2;
         (void)in.write_at_insertion_point(std::string_view(plan.write).substr(0, moitie));
@@ -198,6 +237,7 @@ inline Run drive(std::string_view doc, const FeedPlan& plan) {
         (void)in.write_at_insertion_point(plan.write);
       }
       in.pop_insertion_point();
+      r.compactions_pendant_insertion = in.compactions_for_tests() - c_avant;
       ecrit = true;
     }
     Token t;
@@ -266,18 +306,49 @@ inline std::string check_partition(const Run& r) {
 // ⚠️ LA TÂCHE 5 L'ÉLARGIT ICI MÊME -- commentaires, DOCTYPE, RAWTEXT,
 // références de caractères -- et n'a AUCUN autre fichier à toucher.
 inline const std::vector<std::string>& corpus() {
-  static const std::vector<std::string> c = {
-      "",
-      "a",
-      "<p>a</p>",
-      "<p class=\"x y\" id=z>bonjour</p><p>deux</p>",
-      "<div a=1 b='2' c>texte avec des espaces</div>",
-      "<p>" + std::string(4096, 'x') + "</p>",
-      "<a href=/suite>lien</a> et du texte apres",
-      "<p><p><p>trois ouvertures sans fermeture",
-      "</p>fermante orpheline",
-      "<img/><br />",
-  };
+  static const std::vector<std::string> c = [] {
+    std::vector<std::string> v = {
+        "",
+        "a",
+        "<p>a</p>",
+        "<p class=\"x y\" id=z>bonjour</p><p>deux</p>",
+        "<div a=1 b='2' c>texte avec des espaces</div>",
+        "<p>" + std::string(4096, 'x') + "</p>",
+        "<a href=/suite>lien</a> et du texte apres",
+        "<p><p><p>trois ouvertures sans fermeture",
+        "</p>fermante orpheline",
+        "<img/><br />",
+        // ⚠️ LES QUATRE DOCUMENTS QUI SUIVENT ONT ÉTÉ AJOUTÉS APRÈS MESURE : sans
+        // eux, O1 ne pouvait PAS voir les deux défauts qu'il déclare tuer.
+        //
+        // (1) MULTI-OCTETS. Les dix premiers documents sont intégralement ASCII,
+        // donc `slices = {1}` ne coupait JAMAIS une séquence UTF-8, et retirer
+        // `&& !in_.closed()` du site UTF-8 de tokenizer.cpp laissait la suite
+        // ENTIÈRE à 1 697/0. Deux octets (é, à), trois (—, ★), quatre (𝔄).
+        "<p>café naïf — à côté ★</p>",
+        "<p title=\"𝔄\">𝔄 dans un attribut</p>",
+        // (2) UNE SÉQUENCE UTF-8 TRONQUÉE PAR LA FIN DU DOCUMENT. C'est le seul
+        // cas qui discrimine la LECTURE de closed() à ce site : `\xC3` attend un
+        // second octet qui ne viendra jamais, et il faut closed() pour trancher
+        // entre « pas encore » et « jamais ».
+        "<p>a\xC3",
+        // (3) UN DOCUMENT BALISÉ PLUS LONG QUE Interrupt::kPollInterval (256).
+        // Sans lui, un seul document du corpus sur dix subissait une
+        // interruption, et c'était 4 096 fois 'x' : AUCUNE interruption ne
+        // tombait dans un nom de balise, dans une valeur d'attribut ni sur une
+        // frontière de balise -- précisément là où la tâche 5 posera ses
+        // soixante-treize états.
+        [] {
+          std::string t;
+          for (int i = 0; i < 60; ++i) {
+            t += "<p class=c" + std::to_string(i) + " id='i" + std::to_string(i) +
+                 "'>mot" + std::to_string(i) + " été</p>";
+          }
+          return t;
+        }(),
+    };
+    return v;
+  }();
   return c;
 }
 

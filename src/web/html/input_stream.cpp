@@ -1,5 +1,7 @@
 #include "web/html/input_stream.hpp"
 
+#include <cassert>
+
 namespace sshos::web::html {
 
 void InputStream::append(std::string_view utf8) {
@@ -29,14 +31,28 @@ void InputStream::insert_at(size_t at, std::string_view utf8) {
   for (size_t& ip : insertion_points_) {
     if (ip >= at) ip += utf8.size();
   }
-  // ⚠️ ET LA COMPACTION EST ICI AUSSI, PAS SEULEMENT DANS next(), ET CE N'EST
-  // PAS UNE PRÉCAUTION : document.write() est le SECOND chemin de croissance
-  // non bornée du tampon (kMaxWrittenBytes vaut 8 Mio), et c'est le SEUL
-  // chemin où une compaction peut survenir pendant qu'un point d'insertion est
-  // VIVANT -- donc le seul qui exerce le rebasage (3). Un script qui écrit
-  // deux fois à 100 000 octets du début compacte entre ses deux écritures ;
-  // sans le rebasage, la seconde atterrit `drop` octets trop loin.
-  // Cas : web_html_input_stream_compaction_rebases_a_live_insertion_point
+  // ⚠️ LA COMPACTION EST ICI AUSSI, ET LA JUSTIFICATION ÉCRITE AU PREMIER JET
+  // ÉTAIT MÉCANIQUEMENT FAUSSE : elle disait que document.write() est un chemin
+  // de croissance non bornée que cette ligne bornerait. Elle ne borne rien.
+  // `compact()` est gardée par `pos_`, pas par `buf_.size()` ; une écriture fait
+  // grossir `buf_` sans toucher à `pos_`, donc elle ne crée AUCUN octet mort à
+  // récupérer. La seule chose que cette ligne peut jeter, ce sont des octets
+  // déjà consommés -- exactement ceux que le prochain `next()` aurait jetés.
+  //
+  // ELLE EXISTE POUR UNE AUTRE RAISON, ET C'EST LA SEULE : elle est le SEUL
+  // point du programme où une compaction peut coïncider avec un point
+  // d'insertion VIVANT, donc le seul qui exerce le rebasage (3). Après un
+  // `next()` on a toujours `pos_ <= max(compact_at_, kUnconsumeMargin)`, donc
+  // seul un seuil qui BAISSE entre deux écritures fait franchir la borne.
+  //
+  // ⚠️ ORPHELINE DÉCLARÉE, ET C'EST UNE ORPHELINE D'UN GENRE PARTICULIER : au
+  // J2 elle n'est atteignable que sous `set_compact_at_for_tests()`, mesuré
+  // (un seul déclenchement sur les 1 697 cas du premier jet). Son producteur de
+  // production est le J3/J5a -- un script qui écrit pendant que le seuil de
+  // production est franchi. RETIRER CE PARAGRAPHE quand ce producteur existe.
+  // Cas : web_html_input_stream_compaction_rebases_a_live_insertion_point,
+  //       web_html_oracle_o2_a_compaction_between_two_writes_rebases_the_insertion_point,
+  //       web_html_oracle_o3_the_spans_partition_the_document_under_insertion
   compact();
 }
 
@@ -51,15 +67,15 @@ dom::WriteOutcome InputStream::write_at_insertion_point(std::string_view utf8) {
 void InputStream::push_insertion_point() { insertion_points_.push_back(pos_); }
 
 void InputStream::pop_insertion_point() {
-  // ⚠️ GARDE NON DISCRIMINÉE, ET DÉCLARÉE TELLE (rapport de la tâche 4, G12) :
-  // AUCUN cas ne tombe quand on la retire, et il ne doit pas y en avoir. Un pop
-  // sans push serait un défaut de HtmlParser -- le seul appelant de production
-  // sera resume_after_script() (tâche 9), appelé sur TOUS les chemins de sortie
-  // du script en face d'un push unique -- pas une entrée à valider ici. Elle
-  // n'est pas là pour valider : elle est là parce que `pop_back()` sur un
-  // vector vide est un COMPORTEMENT INDÉFINI, et qu'un no-op silencieux vaut
-  // mieux qu'une corruption silencieuse. Un cas qui appellerait pop sur une
-  // pile vide serait exactement le test complaisant que le §16.3 interdit.
+  // ⚠️ GARDE CONTRACTUELLE, ET ELLE EST DISCRIMINÉE -- la déclarer « non
+  // discriminée » était une affirmation falsifiable et fausse, corrigée au tour
+  // de revue 1. `pop_back()` sur un vector vide décrémente `_M_finish` sous
+  // `_M_start` : `empty()` devient faux, `size()` devient énorme, et la lecture
+  // suivante SEGFAUTE. Mesuré en Release, garde retirée, en trois lignes.
+  // `pop_insertion_point()` est PUBLIQUE et n'énonce aucune précondition : le
+  // code choisit donc de TOLÉRER le pop orphelin, en silence et sans dégât, et
+  // ce choix-là se teste comme n'importe quel contrat.
+  // Cas : web_html_input_stream_a_pop_without_a_push_is_a_no_op
   if (!insertion_points_.empty()) insertion_points_.pop_back();
 }
 
@@ -87,7 +103,16 @@ void InputStream::compact() {
   // consommerait pendant qu'un point est vivant, cette ligne déborderait --
   // c'est pourquoi l'invariant est écrit en toutes lettres dans l'en-tête
   // plutôt que supposé ici.
-  for (size_t& ip : insertion_points_) ip -= drop;
+  for (size_t& ip : insertion_points_) {
+    // L'ÉNONCÉ EXÉCUTABLE DU THÉORÈME, ET IL COÛTE ZÉRO EN RELEASE (-DNDEBUG).
+    // Sans lui, violer `ip >= pos_` fait déborder la soustraction EN SILENCE
+    // ici, et l'abandon n'arrive qu'à l'écriture suivante, sous la forme d'un
+    // `basic_string::replace: __pos (which is 18446744073709551391)`
+    // incompréhensible. Avec lui, la violation est nommée là où elle naît.
+    assert(ip >= pos_ && "theoreme de stabilite : un point d'insertion vivant "
+                         "ne passe jamais derriere pos_");
+    ip -= drop;
+  }
   ++compactions_;
 }
 
