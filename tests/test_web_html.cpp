@@ -1042,9 +1042,9 @@ TEST(web_html_tokenizer_script_data_survives_a_nested_script_tag) {
   // DE COMMENTAIRE, laissant UNE SEULE vraie fermante, le même résultat que
   // la forme correcte pour une raison totalement différente. Mesuré
   // (instrumentation de couverture, tâche 5) : cette version ne visitait
-  // ALORS AUCUN des 29 états RCDATA/RAWTEXT/ScriptData -- le fuzz d'
-  // `oracles::drive()` non plus, pour la même raison structurelle (voir le
-  // rapport de tâche). Le texte du `<script>` ouvrant précède TOUJOURS le
+  // ALORS AUCUN des 27 états de la famille RCDATA/RAWTEXT/ScriptData -- le
+  // fuzz d'`oracles::drive()` non plus, pour la même raison structurelle (voir
+  // le rapport de tâche). Le texte du `<script>` ouvrant précède TOUJOURS le
   // changement de mode (c'est la balise ouvrante elle-même qui le déclenche,
   // en Data) : il n'entre donc pas dans le document soumis ici.
   // ⚠️ « </fake> » ET « x--y » NE SONT PAS DU REMPLISSAGE : sans eux, ce cas
@@ -1052,8 +1052,10 @@ TEST(web_html_tokenizer_script_data_survives_a_nested_script_tag) {
   // MATCHE PAS, rencontrée en simple échappement -- `</fake>` reste du texte
   // et NE fait PAS sortir de ScriptDataEscaped) ni
   // ScriptDataDoubleEscapedDash/DashDash (un `-` puis un second, en DOUBLE
-  // échappement cette fois). Mesuré : sans eux, 5 des 29 états
-  // RCDATA/RAWTEXT/ScriptData restaient hors de portée de toute la suite.
+  // échappement cette fois). Mesuré : sans eux, 4 des 27 états de la famille
+  // RCDATA/RAWTEXT/ScriptData restaient hors de portée de toute la suite (les
+  // quatre autres -- Rcdata et ses trois sous-états -- le sont par le cas RCDATA
+  // dédié ci-dessous, pas par celui-ci).
   html::InputStream in;
   in.append("<!--</fake><script>x--y</script>--></script>fin");
   in.close();

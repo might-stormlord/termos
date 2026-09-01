@@ -162,23 +162,42 @@ class HtmlPage : public Page {
   //   un seul commentaire                  4096    35.6-  60.3     0.29-  4.13
   //   un seul commentaire                     0    36.6-  48.7    17.10- 22.85
   //
-  // Appliquée FORME PAR FORME (règle (a) au pied de la lettre), 512 est
-  // LA SEULE tranche qui passe les QUATRE formes sur la mesure 2 (128 et 256
-  // échouent sur « attributs » et « commentaire », 1024 et 4096 sur
-  // « attributs ») ; sur la mesure 1, aucune tranche ne passe la forme
-  // <style> à moins de 5 % -- le bruit de mesure (jusqu'à 40 % d'écart sur LE
-  // MÊME couple forme/tranche, dix minutes d'écart, machine partagée) dépasse
-  // la fenêtre de 5 % elle-même sur cette colonne, et aucune tranche fixe ne
-  // peut satisfaire une règle plus stricte que son propre bruit. 512 est
-  // cependant la SEULE valeur qui n'est JAMAIS exclue par la règle (a) dans
-  // les deux mesures, et elle satisfait (b) avec une marge de plus de 14x
-  // (6,73 ms mesurés au pire, sous 100 ms) dans les deux. Les tranches plus
-  // petites (128, 256) échouent (a) plus souvent, pas moins ; les tranches
-  // plus grandes (1024, 4096) n'apportent aucun gain mesurable et laissent
-  // passer plus de pages ordinaires sans reprise (§ ci-dessus). 512 est donc
-  // la valeur que la mesure DÉSIGNE -- elle n'était pas choisie d'avance : le
-  // §18 (question ouverte n° 1) demandait exactement cette vérification pour
-  // que 512 ne devienne pas un fait par répétition sans avoir été mesuré.
+  // ⚠️ CORRIGÉ APRÈS RELECTURE (tour 1) : une première rédaction affirmait que
+  // 512 n'était « jamais exclue » par (a). C'était FAUX -- vérifié en
+  // recalculant sur CE tableau : mesure 1, forme « attributs », le seuil est
+  // 59,2 * 1,05 = 62,16 ms, et 512 y mesure 65,2 ms. EXCLUE, comme le montre
+  // le score forme par forme, mesure par mesure (8 cases : 4 formes x 2
+  // mesures, ✓ = reste sous 105 % du maximum de « un bloc » CETTE forme CETTE
+  // mesure) :
+  //
+  //   tranche   M1 prose  M1 style  M1 attr  M1 comment  M2 prose  M2 style  M2 attr  M2 comment  score
+  //   ------------------------------------------------------------------------------------------------
+  //   128          ✗         ✗         ✓         ✓          ✓         ✓         ✗         ✗        4/8
+  //   256          ✗         ✗         ✓         ✗          ✓         ✗         ✓         ✗        3/8
+  //   512          ✓         ✗         ✗         ✓          ✓         ✓         ✓         ✓        6/8
+  //   1024         ✗         ✗         ✗         ✓          ✓         ✓         ✗         ✗        3/8
+  //   4096         ✓         ✗         ✗         ✓          ✓         ✓         ✗         ✗        4/8
+  //
+  // AUCUNE tranche n'atteint 8/8 : le bruit de mesure (jusqu'à 40 % d'écart
+  // sur LE MÊME couple forme/tranche, dix minutes d'écart, machine partagée)
+  // dépasse par endroits la fenêtre de 5 % elle-même, et aucune tranche fixe
+  // ne peut satisfaire une règle plus stricte que son propre bruit -- la
+  // forme <style> à elle seule exclut TOUTES les tranches en mesure 1. Ceci
+  // dit honnêtement : la règle (a), appliquée à la lettre, ne départage pas
+  // proprement sous ce bruit. 512 reste le choix le mieux soutenu, pas le
+  // seul licite : SEUL candidat à passer les QUATRE formes d'une mesure
+  // complète (mesure 2), et SEUL à obtenir 6/8 -- le second meilleur score
+  // (128 et 4096) plafonne à 4/8. Combiné à (b), qu'elle satisfait avec une
+  // marge de plus de 14x (6,73 ms mesurés au pire, sous 100 ms) dans les deux
+  // mesures, et au fait que les tranches plus grandes (1024, 4096) n'ap-
+  // portent aucun gain mesurable tout en laissant passer plus de pages
+  // ordinaires sans reprise (§ ci-dessus), 512 est le meilleur DÉPARTAGE
+  // disponible -- pas une valeur qui « passe » la règle au sens strict, mais
+  // celle qu'aucune mesure ne vient jamais contredire par une marge franche.
+  // Ce n'était pas la conclusion écrite d'avance : le §18 (question ouverte
+  // n° 1) demandait exactement cette vérification pour que 512 ne devienne
+  // pas un fait par répétition sans avoir été mesuré, et la mesure a montré
+  // que la question était plus fine qu'un simple pass/fail.
   static constexpr size_t kFeedSlice = 512;
 
  private:
