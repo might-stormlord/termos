@@ -185,4 +185,57 @@ std::optional<SourcePos> HtmlPage::source_at(uint16_t x, uint16_t y, uint32_t sc
   return SourcePos{*off};
 }
 
+std::optional<Url> HtmlPage::link_at(uint16_t x, uint16_t y, uint32_t scroll) const {
+  const dom::NodeId touche = list_.node_at(x, scroll + static_cast<uint32_t>(y));
+  // ⚠️ ON REMONTE PAR Document::parent() JUSQU'AU PREMIER ANCÊTRE PORTANT
+  // UN href : c'est ce qui rend cliquable le <strong> à l'intérieur d'un
+  // <a>. Sans la remontée, la moitié des liens réels seraient morts sur
+  // leur partie en gras.
+  //
+  // ⚠️ ET C'EST doc_.attr() DIRECTEMENT, JAMAIS DomHost::get_property() :
+  // ce gestionnaire est du C++, passer par le pont serait de la
+  // CÉRÉMONIE, et un appelant de cérémonie ne prouve rien (§9 bis de
+  // REPRISE.md, défaut n° 10).
+  for (dom::NodeId n = touche; n.valid();) {
+    if (const std::optional<std::string_view> href = doc_.attr(n, "href")) {
+      return parse_url(*href, &doc_.base_url());
+    }
+    const std::optional<dom::NodeId> p = doc_.parent(n);
+    if (!p) break;
+    n = *p;
+  }
+  return std::nullopt;
+}
+
+std::optional<uint32_t> HtmlPage::row_of_fragment(std::string_view id) const {
+  const dom::NodeId cible = doc_.element_by_id(id);
+  if (!cible.valid()) return std::nullopt;
+  const std::optional<dom::SourceSpan> sp = doc_.span(cible);
+  if (!sp) return std::nullopt;
+  // UNE PASSE SUR LA LISTE, DANS L'ORDRE DU DOCUMENT : la première rangée
+  // dont un décalage source atteint celui de l'élément.
+  //
+  // ⚠️ DIVERGENCE DÉCLARÉE PAR RAPPORT AU PSEUDOCODE DU BRIEF (rapport de
+  // tâche) : `off != paint::kNoSource` GARDE LA COMPARAISON. Sans elle,
+  // une colonne de DÉCORATION (puce de <li>, préfixe de <blockquote>,
+  // filet de <hr>, indentation) porte `kNoSource ==
+  // static_cast<size_t>(-1)`, la plus grande valeur qu'un size_t puisse
+  // prendre -- `off >= sp->begin` y est alors TOUJOURS vrai, quel que soit
+  // `sp->begin`. Sur une page qui commence par une liste (exactement
+  // l'exemple de table des matières du §12.2 de la spec), row_of_fragment()
+  // rendrait la rangée du PREMIER <li> décoré rencontré, jamais celle de
+  // l'ancre visée. Cas : web_page_html_row_of_fragment_skips_decoration_
+  // columns_to_find_the_right_row.
+  for (uint32_t y = 0; y < list_.height(); ++y) {
+    for (const paint::Segment& s : list_.row(y).segments) {
+      for (const size_t off : s.col_source) {
+        if (off != paint::kNoSource && off >= sp->begin) return y;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::string_view HtmlPage::title() const { return doc_.title(); }
+
 }  // namespace sshos::web

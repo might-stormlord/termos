@@ -52,6 +52,17 @@ class HtmlPage : public Page {
   [[nodiscard]] std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
                                                    uint32_t scroll) const override;
 
+  // LES TROIS VIRTUELLES DE LA TÂCHE 11 -- voir leur contrat sur `Page`
+  // (page.hpp). link_at() remonte par Document::parent() jusqu'au premier
+  // ancêtre portant un `href` (rend cliquable un <strong> à l'intérieur
+  // d'un <a>) ; row_of_fragment() traverse la liste d'affichage à la
+  // recherche de la première rangée dont un segment atteint le décalage
+  // source de l'élément ciblé ; title() délègue à Document::title().
+  [[nodiscard]] std::optional<Url> link_at(uint16_t x, uint16_t y,
+                                           uint32_t scroll) const override;
+  [[nodiscard]] std::optional<uint32_t> row_of_fragment(std::string_view id) const override;
+  [[nodiscard]] std::string_view title() const override;
+
   // POUR LES CAS QUI VÉRIFIENT L'ARBRE PLUTÔT QUE L'ÉCRAN. Suffixé
   // `_for_tests` par la convention du dépôt : le second passage de
   // balayage.py signale une API `_for_tests` que plus aucun test n'appelle.

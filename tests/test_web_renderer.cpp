@@ -1529,3 +1529,439 @@ TEST(web_renderer_opens_an_html_file_and_shows_its_paragraphs) {
     CHECK(row_text(*g, y).find('<') == std::string::npos);
   }
 }
+
+namespace {
+
+// Dépose une fixture sur le disque. /var/tmp, JAMAIS /tmp : c'est un tmpfs
+// de 2,7 Go qu'une compilation d'essai a déjà rempli.
+std::string depose(std::string_view nom, std::string_view contenu) {
+  const std::string chemin = "/var/tmp/termos_j2_" + std::string(nom);
+  const int fd = ::open(chemin.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    const ssize_t n = ::write(fd, contenu.data(), contenu.size());
+    (void)n;
+    ::close(fd);
+  }
+  return "file://" + chemin;
+}
+
+const TabState* onglet(const RendererCore& core, TabId t) {
+  const auto it = core.tabs_for_tests().find(t);
+  return it == core.tabs_for_tests().end() ? nullptr : &it->second;
+}
+
+const Status* first_status(const std::vector<FromEngine>& v) {
+  for (const auto& m : v) {
+    if (const Status* s = std::get_if<Status>(&m)) return s;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+TEST(web_renderer_a_click_on_a_link_navigates_to_it) {
+  // LE CHEMIN COMPLET, ENTIÈREMENT EXPRIMABLE AVEC L'EXISTANT :
+  // MouseIn{Press} -> Page::link_at() -> Loader::start(). Pas un octet de
+  // protocole en plus. La branche Press n'existait PAS au J1 --
+  // renderer.cpp:365-391 ne traitait que la molette.
+  const std::string cible = depose("cible.html", "<body><p>ARRIVEE</p></body>");
+  (void)cible;
+  const std::string depart =
+      depose("depart.html", "<body><p><a href=\"termos_j2_cible.html\">SUIVRE</a></p></body>");
+
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, depart}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g1->rows && !trouve; ++y) {
+    const size_t i = row_text(*g1, y).find("SUIVRE");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  bool arrive = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("ARRIVEE") != std::string::npos) arrive = true;
+  }
+  CHECK(arrive);
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK(st->url.find("cible.html") != std::string::npos);
+}
+
+TEST(web_renderer_a_click_that_hits_no_link_does_nothing_at_all) {
+  const std::string url = depose("simple.html", "<body><p>rien du tout</p></body>");
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, url}},
+  }));
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  const Page* avant = st->page.get();
+  const std::string url_avant = st->url;
+
+  (void)core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, 2, 0, 0}}}));
+  const TabState* apres = onglet(core, 0);
+  REQUIRE(apres != nullptr);
+  CHECK(apres->page.get() == avant);
+  CHECK_EQ(apres->url, url_avant);
+  CHECK(!apres->pending_request.has_value());
+}
+
+TEST(web_renderer_a_fragment_link_scrolls_without_reloading_anything) {
+  // ⚠️ SANS CETTE RÈGLE, chaque <a href="#haut"> d'une table des matières
+  // relance un Loader::start(), remet st.scroll à zéro dans
+  // apply_response() AVANT que le fragment ne soit appliqué, et
+  // reconstruit tout l'arbre -- un aller-retour complet pour un
+  // déplacement de curseur.
+  std::string html = "<body><p><a href=\"#bas\">DESCENDRE</a></p>";
+  for (int i = 0; i < 40; ++i) html += "<p>remplissage</p>";
+  html += "<p id=\"bas\">TOUT EN BAS</p></body>";
+  const std::string url = depose("ancres.html", html);
+
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 8}}, ToEngine{Navigate{0, url}},
+  }));
+  // NOMMÉ AVANT DÉRÉFÉRENCEMENT (DIVERGENCE DÉCLARÉE, rapport de tâche) :
+  // le pseudocode du brief écrivait `first_grid(decode_back(a))` en une
+  // seule expression -- decode_back(a) rend un vecteur TEMPORAIRE, et le
+  // pointeur que first_grid() y prend pend dès la fin de cette
+  // instruction. Même piège, même correctif que le commentaire de
+  // web_renderer_scrolling_does_not_relayout (l. 679-682) : ASan le
+  // confirme en heap-use-after-free.
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g1->rows && !trouve; ++y) {
+    const size_t i = row_text(*g1, y).find("DESCENDRE");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  const Page* page_avant = st->page.get();
+  CHECK_EQ(st->scroll, uint32_t(0));
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+
+  const TabState* apres = onglet(core, 0);
+  REQUIRE(apres != nullptr);
+  // LA MÊME PAGE, LE MÊME OBJET : rien n'a été rechargé ni rebâti.
+  CHECK(apres->page.get() == page_avant);
+  CHECK(!apres->pending_request.has_value());
+  CHECK(apres->scroll > 0);
+  CHECK(apres->url.find("#bas") != std::string::npos);
+  // ET L'HISTORIQUE A BIEN AVANCÉ : un fragment est une entrée.
+  CHECK_EQ(apres->back.size(), size_t(1));
+
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  bool en_bas = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("TOUT EN BAS") != std::string::npos) en_bas = true;
+  }
+  CHECK(en_bas);
+}
+
+TEST(web_renderer_opening_a_url_with_a_fragment_paints_another_window) {
+  // « OUVRIR #s PEINT UNE AUTRE FENÊTRE QU'OUVRIR SANS » : la propriété
+  // observable d'un seul geste (§12.2).
+  std::string html = "<body><p>PREMIERE LIGNE</p>";
+  for (int i = 0; i < 40; ++i) html += "<p>remplissage</p>";
+  html += "<p id=\"fin\">DERNIERE LIGNE</p></body>";
+  const std::string url = depose("frag.html", html);
+
+  RendererCore sans;
+  const auto a = decode_back(sans.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, url}},
+  })));
+  RendererCore avec;
+  const auto b = decode_back(avec.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, url + "#fin"}},
+  })));
+  const Grid* ga = first_grid(a);
+  const Grid* gb = first_grid(b);
+  REQUIRE(ga != nullptr);
+  REQUIRE(gb != nullptr);
+  CHECK(row_text(*ga, 0) != row_text(*gb, 0));
+  CHECK(row_text(*ga, 0).find("PREMIERE LIGNE") != std::string::npos);
+
+  const TabState* st = onglet(avec, 0);
+  REQUIRE(st != nullptr);
+  CHECK(st->scroll > 0);
+  // ET LE FRAGMENT EST CONSOMMÉ : il ne se réapplique pas au prochain
+  // redimensionnement, ce qui annulerait tout défilement de l'utilisateur.
+  CHECK(!st->pending_fragment.has_value());
+}
+
+TEST(web_renderer_an_unknown_fragment_shows_the_top_never_a_blank_page) {
+  const std::string url = depose("court.html", "<body><p>SEULE LIGNE</p></body>");
+  RendererCore core;
+  const auto msgs = decode_back(core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}},
+      ToEngine{Navigate{0, url + "#personne"}},
+  })));
+  const Grid* g = first_grid(msgs);
+  REQUIRE(g != nullptr);
+  CHECK(row_text(*g, 0).find("SEULE LIGNE") != std::string::npos);
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->scroll, uint32_t(0));
+}
+
+TEST(web_renderer_going_back_returns_to_the_previous_page) {
+  // DIVERGENCE DÉCLARÉE (rapport de tâche) : le pseudocode du brief
+  // n'envoyait AUCUN Credit entre les trois navigations. Sous le
+  // protocole du §6.4 (« au plus UNE grille non acquittée par onglet »),
+  // la grille de `deux` restait alors bufferisée dans st.pending -- jamais
+  // émise -- et la composition de HistoryBack la SUPERSÉDAIT sans jamais
+  // pouvoir sortir non plus, faute de crédit : first_grid() rendait
+  // nullptr. Même discipline que web_renderer_navigating_again_resets_
+  // the_scroll_position (tâche 9 bis) : un Credit après CHAQUE grille
+  // reçue, avant le geste suivant.
+  const std::string un = depose("hist1.html", "<body><p>PAGE UNE</p></body>");
+  const std::string deux = depose("hist2.html", "<body><p>PAGE DEUX</p></body>");
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, un}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, deux}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  {
+    const TabState* st = onglet(core, 0);
+    REQUIRE(st != nullptr);
+    CHECK_EQ(st->back.size(), size_t(1));
+    CHECK_EQ(st->forward.size(), size_t(0));
+  }
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string c = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g = first_grid(msgs_c);
+  REQUIRE(g != nullptr);
+  bool revenu = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("PAGE UNE") != std::string::npos) revenu = true;
+  }
+  CHECK(revenu);
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->back.size(), size_t(0));
+  CHECK_EQ(st->forward.size(), size_t(1));
+  CHECK(st->url.find("hist1.html") != std::string::npos);
+}
+
+TEST(web_renderer_going_back_then_forward_returns_where_it_was) {
+  // MÊME DIVERGENCE DÉCLARÉE QUE LE CAS PRÉCÉDENT : un Credit après chaque
+  // grille reçue, sans quoi la quatrième grille ne sort jamais.
+  const std::string un = depose("aller1.html", "<body><p>PAGE UNE</p></body>");
+  const std::string deux = depose("aller2.html", "<body><p>PAGE DEUX</p></body>");
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, un}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, deux}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string c = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g3 = first_grid(msgs_c);
+  REQUIRE(g3 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g3->seq}}}));
+  const std::string d = core.feed(request_bytes({ToEngine{HistoryForward{0}}}));
+  const auto msgs_d = decode_back(d);
+  const Grid* g = first_grid(msgs_d);
+  REQUIRE(g != nullptr);
+  bool revenu = false;
+  for (uint16_t y = 0; y < g->rows; ++y) {
+    if (row_text(*g, y).find("PAGE DEUX") != std::string::npos) revenu = true;
+  }
+  CHECK(revenu);
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->back.size(), size_t(1));
+  CHECK_EQ(st->forward.size(), size_t(0));
+}
+
+TEST(web_renderer_a_new_navigation_forgets_the_forward_stack) {
+  // LE COMPORTEMENT DE TOUS LES NAVIGATEURS, et la seule règle qui empêche
+  // « avancer » de mener quelque part que l'utilisateur n'a jamais visité
+  // depuis cette page-ci.
+  const std::string un = depose("f1.html", "<body><p>UN</p></body>");
+  const std::string deux = depose("f2.html", "<body><p>DEUX</p></body>");
+  const std::string trois = depose("f3.html", "<body><p>TROIS</p></body>");
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, un}},
+  }));
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, deux}}}));
+  (void)core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  CHECK_EQ(onglet(core, 0)->forward.size(), size_t(1));
+  (void)core.feed(request_bytes({ToEngine{Navigate{0, trois}}}));
+  CHECK_EQ(onglet(core, 0)->forward.size(), size_t(0));
+}
+
+TEST(web_renderer_history_on_an_empty_stack_is_ignored_and_opens_no_tab) {
+  // §13 : IGNORÉ, le bouton reste dessiné -- l'App n'a pas d'état grisé au
+  // J2. Et MÊME GARDE QUE LA BRANCHE Credit : un message pour un onglet
+  // jamais ouvert ne doit pas le créer.
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}},
+      ToEngine{Navigate{0, "data:text/html,<p>seule</p>"}},
+  }));
+  (void)core.feed(request_bytes({ToEngine{HistoryBack{0}}, ToEngine{HistoryForward{0}}}));
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK(st->page != nullptr);
+  CHECK_EQ(st->back.size(), size_t(0));
+  CHECK_EQ(st->forward.size(), size_t(0));
+
+  (void)core.feed(request_bytes({ToEngine{HistoryBack{9}}}));
+  CHECK(onglet(core, 9) == nullptr);
+}
+
+TEST(web_renderer_reports_the_document_title_instead_of_the_constant) {
+  const std::string url = depose(
+      "titre.html", "<html><head><title>Le titre reel</title></head>"
+                    "<body><p>corps</p></body></html>");
+  RendererCore core;
+  const auto msgs = decode_back(core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, url}},
+  })));
+  bool vu = false;
+  for (const auto& m : msgs) {
+    if (const Status* s = std::get_if<Status>(&m)) {
+      if (s->title == "Le titre reel") vu = true;
+    }
+  }
+  CHECK(vu);
+}
+
+TEST(web_renderer_falls_back_to_the_constant_when_a_page_has_no_title) {
+  RendererCore core;
+  const auto msgs = decode_back(core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}},
+      ToEngine{Navigate{0, "data:text/plain,juste du texte"}},
+  })));
+  const Status* s = first_status(msgs);
+  REQUIRE(s != nullptr);
+  CHECK_EQ(s->title, std::string("Navigateur"));
+}
+
+TEST(web_renderer_clamps_a_monstrous_title_instead_of_killing_the_daemon) {
+  // ⚠️ CE CAS N'EST PAS DE L'HYGIÈNE, C'EST UNE FRONTIÈRE DE CONFIANCE :
+  // FromEngineDecoder REFUSE un titre au-delà de kMaxTitleBytes et pose
+  // frames_.fail() -- DANS LE DÉMON. Une page hostile de 1 Mio de <title>
+  // ferait donc conclure au démon que « ce processus n'est pas celui que
+  // j'ai lancé ». Le moteur TRONQUE, sur une frontière UTF-8.
+  std::string titre;
+  while (titre.size() < 3u * kMaxTitleBytes) titre += "éé";   // deux octets par « é »
+  const std::string url =
+      depose("gros_titre.html", "<html><head><title>" + titre + "</title></head>"
+                                "<body><p>x</p></body></html>");
+  RendererCore core;
+  const std::string sortie = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, url}},
+  }));
+  FromEngineDecoder d;
+  d.feed(sortie);
+  while (d.next()) { /* tout consommer */ }
+  CHECK(!d.failed());
+
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  REQUIRE(st->last_status.has_value());
+  CHECK(st->last_status->title.size() <= kMaxTitleBytes);
+  // TRONQUÉ SUR UNE FRONTIÈRE UTF-8 : jamais un demi « é », qui
+  // deviendrait U+FFFD dans la barre d'état du bureau.
+  CHECK(st->last_status->title.size() % 2 == 0);
+}
+
+TEST(web_renderer_refuses_a_link_whose_resolved_url_is_absurdly_long) {
+  // MÊME FRONTIÈRE, AUTRE CHAMP : Status::url est borné par kMaxUrlBytes
+  // côté démon. Une URL FABRIQUÉE DANS LE MOTEUR (par résolution d'un
+  // href) n'a traversé aucun décodeur : c'est ici qu'elle est bornée.
+  std::string long_nom(kMaxUrlBytes + 1024, 'a');
+  const std::string url =
+      depose("long.html", "<body><p><a href=\"" + long_nom + "\">CLIC</a></p></body>");
+  RendererCore core;
+  const auto msgs = decode_back(core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, url}},
+  })));
+  const Grid* g = first_grid(msgs);
+  REQUIRE(g != nullptr);
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g->rows && !trouve; ++y) {
+    const size_t i = row_text(*g, y).find("CLIC");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+  FromEngineDecoder d;
+  d.feed(b);
+  while (d.next()) { /* tout consommer */ }
+  CHECK(!d.failed());
+  // NOMMÉE, JAMAIS AVALÉE : la page le DIT, exactement comme la branche
+  // Navigate du J1 (renderer.cpp:305).
+  //
+  // NOMMÉ AVANT DÉRÉFÉRENCEMENT (même divergence déclarée que ci-dessus) :
+  // decode_back(b) doit être stocké, jamais passé directement à
+  // first_grid() dans la même expression.
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  bool dit = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("URL invalide") != std::string::npos) dit = true;
+  }
+  CHECK(dit);
+}

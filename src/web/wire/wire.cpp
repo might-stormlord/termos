@@ -9,6 +9,7 @@ namespace {
 enum class ToTag : uint8_t {
   Open = 1, Close = 2, Navigate = 3, Viewport = 4,
   KeyIn = 5, MouseIn = 6, Credit = 7, Stop = 8,
+  HistoryBack = 9, HistoryForward = 10,
 };
 
 enum class FromTag : uint8_t { Grid = 1, Status = 2 };
@@ -79,6 +80,14 @@ std::string encode(const ToEngine& m) {
                    w.u32(x.tab); w.u32(x.seq);
                  },
                  [&](const Stop& x) { tag = static_cast<uint8_t>(ToTag::Stop); w.u32(x.tab); },
+                 [&](const HistoryBack& x) {
+                   tag = static_cast<uint8_t>(ToTag::HistoryBack);
+                   w.u32(x.tab);
+                 },
+                 [&](const HistoryForward& x) {
+                   tag = static_cast<uint8_t>(ToTag::HistoryForward);
+                   w.u32(x.tab);
+                 },
              },
              m);
   return envelope(tag, b);
@@ -126,6 +135,8 @@ std::optional<ToEngine> ToEngineDecoder::next() {
     case ToTag::Open:  { Open x;  x.tab = r.u32(); out = ToEngine{x}; break; }
     case ToTag::Close: { Close x; x.tab = r.u32(); out = ToEngine{x}; break; }
     case ToTag::Stop:  { Stop x;  x.tab = r.u32(); out = ToEngine{x}; break; }
+    case ToTag::HistoryBack:    { HistoryBack x;    x.tab = r.u32(); out = ToEngine{x}; break; }
+    case ToTag::HistoryForward: { HistoryForward x; x.tab = r.u32(); out = ToEngine{x}; break; }
     case ToTag::Navigate: {
       Navigate x;
       x.tab = r.u32();

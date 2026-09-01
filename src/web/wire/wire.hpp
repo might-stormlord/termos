@@ -58,7 +58,14 @@ struct MouseIn{ TabId tab = 0; uint32_t in_seq = 0; uint8_t action = 0; uint8_t 
 struct Credit { TabId tab = 0; uint32_t seq = 0; };
 struct Stop   { TabId tab = 0; };
 
-using ToEngine = std::variant<Open, Close, Navigate, Viewport, KeyIn, MouseIn, Credit, Stop>;
+// RECULER / AVANCER (tâche 11). DEUX STRUCTS PLUTÔT QU'UN
+// `HistoryGo{int32_t delta}` : le delta n'aurait que ±1 comme producteur,
+// et un intervalle inatteignable est la même faute en plus petit.
+struct HistoryBack    { TabId tab = 0; };
+struct HistoryForward { TabId tab = 0; };
+
+using ToEngine = std::variant<Open, Close, Navigate, Viewport, KeyIn, MouseIn, Credit, Stop,
+                              HistoryBack, HistoryForward>;
 
 // ---------------------------------------------------------------- moteur -> démon
 // LA CELLULE DU FIL NE PORTE PAS `width`. View::put la recalcule par

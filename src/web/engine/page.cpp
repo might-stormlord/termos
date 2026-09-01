@@ -360,4 +360,16 @@ std::optional<SourcePos> PlainTextPage::source_at(uint16_t x, uint16_t y,
   return SourcePos{row.col_offset[x]};
 }
 
+// LES TROIS REPLIS (tâche 11) : un fichier texte n'a ni lien, ni ancre, ni
+// titre -- les inventer serait une devinette affichée comme un fait.
+std::optional<Url> PlainTextPage::link_at(uint16_t, uint16_t, uint32_t) const {
+  return std::nullopt;
+}
+
+std::optional<uint32_t> PlainTextPage::row_of_fragment(std::string_view) const {
+  return std::nullopt;
+}
+
+std::string_view PlainTextPage::title() const { return {}; }
+
 }  // namespace sshos::web

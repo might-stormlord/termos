@@ -211,6 +211,91 @@ bool same_status(const Status& a, const Status& b) {
   return a.tab == b.tab && a.in_seq == b.in_seq && a.title == b.title && a.url == b.url;
 }
 
+// VRAI si `a` et `b` désignent le MÊME document et ne diffèrent que par
+// leur fragment. Écrite champ par champ : Url n'a pas d'operator==, et lui
+// en donner un serait une surface publique pour un besoin qui n'existe
+// qu'ici (même argument que same_status() ci-dessus, ronde de correction 1,
+// T4-R2).
+bool same_document(const Url& a, const Url& b) {
+  return a.scheme == b.scheme && a.username == b.username && a.password == b.password &&
+         a.host == b.host && a.port == b.port && a.path == b.path && a.query == b.query &&
+         a.has_host == b.has_host && a.has_query == b.has_query;
+}
+
+// TRONQUE À kMaxTitleBytes SUR UNE FRONTIÈRE UTF-8.
+// ⚠️ CE N'EST PAS DE L'HYGIÈNE : FromEngineDecoder REFUSE un titre plus
+// long et pose frames_.fail() -- DANS LE DÉMON, qui en conclut que « ce
+// processus n'est pas celui que j'ai lancé ». Une page hostile de 1 Mio de
+// <title> tuerait donc le moteur. Et la frontière UTF-8 compte : un demi
+// « é » deviendrait U+FFFD dans la barre d'état du bureau.
+std::string clamp_title(std::string_view t) {
+  if (t.size() <= kMaxTitleBytes) return std::string(t);
+  size_t n = kMaxTitleBytes;
+  while (n > 0 && (static_cast<unsigned char>(t[n]) & 0xC0) == 0x80) --n;
+  return std::string(t.substr(0, n));
+}
+
+// LANCE UN CHARGEMENT VERS `dest` SANS TOUCHER AUX PILES D'HISTORIQUE :
+// celles-ci sont la responsabilité de l'APPELANT, et c'est ce qui permet à
+// HistoryBack d'emprunter exactement le même chemin que Navigate sans
+// qu'un « reculer » ne s'empile lui-même -- le rond classique.
+// `affiche` est ce que la barre d'URL montrera : la chaîne TAPÉE pour un
+// Navigate (inchangé depuis le J1), la forme sérialisée pour un lien ou un
+// retour, qui n'ont pas de chaîne tapée.
+void start_load(TabState& st, Loader& loader, Interrupt& in, const Url& dest,
+                std::string affiche) {
+  if (st.pending_request) {
+    loader.cancel(*st.pending_request);
+    st.pending_request.reset();
+  }
+  in.reset();
+  st.current_url = dest;
+  st.url = std::move(affiche);
+  st.pending_request = loader.start(Request{dest});
+  st.dirty = true;
+}
+
+// APPLIQUE UN FRAGMENT SUR UNE PAGE DÉJÀ MISE EN PAGE.
+// §13 : introuvable -> scroll = 0, JAMAIS une page vide.
+void apply_fragment(TabState& st, std::string_view id) {
+  const std::optional<uint32_t> y = st.page ? st.page->row_of_fragment(id) : std::nullopt;
+  st.scroll = y.value_or(0);
+  clamp_scroll(st);
+}
+
+// L'ACTIVATION D'UN LIEN. Elle SEULE porte la règle du fragment.
+void activate_link(TabState& st, Loader& loader, Interrupt& in, const Url& dest) {
+  const std::string serialisee = dest.serialize();
+  // MÊME FRONTIÈRE QUE clamp_title(), AUTRE CHAMP : cette URL a été
+  // FABRIQUÉE DANS LE MOTEUR par résolution d'un href, elle n'a traversé
+  // aucun décodeur. Nommée, jamais avalée -- exactement comme la branche
+  // Navigate du J1.
+  if (serialisee.size() > kMaxUrlBytes) {
+    st.page = std::make_unique<PlainTextPage>("URL invalide : lien trop long");
+    st.scroll = 0;
+    st.needs_layout = true;
+    st.dirty = true;
+    return;
+  }
+  if (st.current_url) st.back.push_back(*st.current_url);
+  st.forward.clear();
+
+  // ⚠️ LA RÈGLE DU FRAGMENT NE VIT QUE SUR CE CHEMIN, ET PAS SUR CELUI DE
+  // `Navigate`. reload_page() (apps/browser/browser.cpp) envoie un
+  // Navigate avec la MÊME chaîne url_ : une règle « même document -> ne
+  // recharge pas » posée là casserait [Recharger] et F5 dès que l'URL
+  // courante porte un fragment. Un Navigate recharge donc TOUJOURS, et le
+  // fragment s'applique après le chargement, par st.pending_fragment.
+  if (st.current_url && st.page && same_document(*st.current_url, dest)) {
+    st.current_url = dest;
+    st.url = serialisee;
+    apply_fragment(st, dest.has_fragment ? std::string_view(dest.fragment) : std::string_view());
+    st.dirty = true;
+    return;
+  }
+  start_load(st, loader, in, dest, serialisee);
+}
+
 // APPLIQUE une réponse de Loader à l'onglet qui l'attendait, si un tel
 // onglet existe encore -- il peut avoir été fermé (Close) ou avoir déjà
 // navigué ailleurs (auquel cas Loader::cancel() a déjà retiré cette
@@ -230,6 +315,13 @@ void apply_response(std::map<TabId, TabState>& tabs, const Response& resp) {
     const Url base = st.current_url.value_or(Url{});
     st.page = make_page(resp, base);
     st.scroll = 0;
+    // ⚠️ ARMÉ, PAS APPLIQUÉ : la correspondance décalage -> rangée n'existe
+    // pas encore, la page n'a pas été mise en page. L'appliquer ici
+    // donnerait toujours zéro.
+    st.pending_fragment.reset();
+    if (st.current_url && st.current_url->has_fragment) {
+      st.pending_fragment = st.current_url->fragment;
+    }
     st.needs_layout = true;
     return;
   }
@@ -317,7 +409,19 @@ std::string RendererCore::run() {
                          st.needs_layout = true;
                          return;
                        }
+                       // LA COPIE EST PRISE AVANT L'AFFECTATION, et elle
+                       // est NOMMÉE : sans elle, la lecture du bloc
+                       // dépendrait de l'ordre de deux lignes voisines, ce
+                       // qui est exactement comment un empilement finit
+                       // par pousser l'URL d'ARRIVÉE au lieu de celle de
+                       // DÉPART.
+                       const std::optional<Url> avant_ce_saut = st.current_url;
                        st.current_url = *parsed;
+                       if (avant_ce_saut) st.back.push_back(*avant_ce_saut);
+                       // UNE NAVIGATION NEUVE OUBLIE « AVANCER » : sans ça,
+                       // le bouton mènerait quelque part que l'utilisateur
+                       // n'a jamais visité DEPUIS cette page-ci.
+                       st.forward.clear();
                        st.pending_request = loader_.start(Request{*parsed});
                      },
                      [&](const Viewport& m) {
@@ -398,6 +502,52 @@ std::string RendererCore::run() {
                          bouge = scroll_by(st, -kWheelScrollRows);
                        }
                        if (bouge) st.dirty = true;
+
+                       // LE CLIC SUR a[href] (tâche 11). MÊME GARDE-FOU QUE
+                       // Key::PgUp/PgDn et WheelUp/WheelDown (ruling
+                       // T9bis-R3) : `m.action` traverse le fil en uint8_t
+                       // NU. Épinglée en VALEUR ABSOLUE : `Press == 0`
+                       // aujourd'hui, et une insertion en tête de
+                       // MouseAction ferait répondre ce clic au mauvais
+                       // geste, silencieusement.
+                       static_assert(static_cast<uint8_t>(MouseAction::Press) == 0,
+                                     "MouseAction::Press a change de valeur numerique : "
+                                     "le clic sur un lien du moteur web repondrait "
+                                     "au mauvais geste");
+                       if (m.action == static_cast<uint8_t>(MouseAction::Press) &&
+                           m.button == 0 && st.page) {
+                         if (const std::optional<Url> cible =
+                                 st.page->link_at(m.x, m.y, st.scroll)) {
+                           activate_link(st, loader_, *interrupt_, *cible);
+                           st.dirty = true;
+                         }
+                       }
+                     },
+                     [&](const HistoryBack& m) {
+                       // MÊME GARDE QUE LA BRANCHE Credit, ET POUR LA MÊME
+                       // RAISON : tabs_[m.tab] CRÉERAIT l'onglet. Un
+                       // message d'historique pour un onglet jamais ouvert
+                       // ne doit rien ouvrir.
+                       auto it = tabs_.find(m.tab);
+                       if (it == tabs_.end()) return;
+                       TabState& st = it->second;
+                       // PILE VIDE : IGNORÉ (§13). Le bouton reste
+                       // dessiné -- l'App n'a pas d'état grisé au J2.
+                       if (st.back.empty()) return;
+                       const Url dest = st.back.back();
+                       st.back.pop_back();
+                       if (st.current_url) st.forward.push_back(*st.current_url);
+                       start_load(st, loader_, *interrupt_, dest, dest.serialize());
+                     },
+                     [&](const HistoryForward& m) {
+                       auto it = tabs_.find(m.tab);
+                       if (it == tabs_.end()) return;
+                       TabState& st = it->second;
+                       if (st.forward.empty()) return;
+                       const Url dest = st.forward.back();
+                       st.forward.pop_back();
+                       if (st.current_url) st.back.push_back(*st.current_url);
+                       start_load(st, loader_, *interrupt_, dest, dest.serialize());
                      },
                      [&](const Credit& m) {
                        auto it = tabs_.find(m.tab);
@@ -449,6 +599,16 @@ std::string RendererCore::run() {
         // BLANC dès que le document RACCOURCIT (élargir la fenêtre replie
         // moins). Voir clamp_scroll() plus haut pour la mesure.
         clamp_scroll(st);
+        if (h == Halt::Done && st.pending_fragment) {
+          // APRÈS LA MISE EN PAGE, ET SEULEMENT SUR Done : sur Stopped la
+          // liste d'affichage est PARTIELLE, la rangée trouvée serait
+          // fausse, et needs_layout reste vrai -- le tour suivant
+          // l'appliquera sur une liste complète.
+          apply_fragment(st, *st.pending_fragment);
+          // CONSOMMÉ : sans ce reset, chaque redimensionnement de fenêtre
+          // ramènerait l'utilisateur à l'ancre, annulant tout défilement.
+          st.pending_fragment.reset();
+        }
         // IL N'Y A PAS DE ROND, IL Y A UNE REPRISE -- et le garde dit
         // lesquelles des trois causes d'arrêt sont reprenables (voir
         // arret_definitif(), renderer.hpp). `une_mise_en_page = true` DANS
@@ -515,7 +675,13 @@ std::string RendererCore::run() {
     // web_renderer_announces_a_tab_is_alive_before_any_viewport, qui épingle
     // qu'un `Open` seul, sans Viewport, n'émet qu'UN SEUL Status.
     {
-      const Status maintenant{tab, st.in_seq, "Navigateur", st.url};
+      // LE VRAI TITRE (tâche 11), À LA PLACE DE LA CONSTANTE. Une page sans
+      // <title> (PlainTextPage, ou un document HTML qui n'en porte pas)
+      // rend une vue vide -- "Navigateur" reste alors le repli, jamais une
+      // chaîne vide affichée dans la barre de titre du bureau.
+      const std::string_view brut = st.page ? st.page->title() : std::string_view();
+      const std::string titre = brut.empty() ? std::string("Navigateur") : clamp_title(brut);
+      const Status maintenant{tab, st.in_seq, titre, st.url};
       if (!st.last_status.has_value() || !same_status(*st.last_status, maintenant)) {
         sortie += encode(FromEngine{maintenant});
         st.last_status = maintenant;

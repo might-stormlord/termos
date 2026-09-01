@@ -61,6 +61,34 @@ Grid paint_grid(const Page& p, uint32_t scroll, uint16_t rows) {
   return g;
 }
 
+// Une base file: pour les cas HtmlPage. Écrite à la main plutôt que par
+// parse_url() : ce fichier teste la page, pas l'analyseur d'URL.
+Url base_fichier(std::string chemin) {
+  Url u;
+  u.scheme = "file";
+  u.has_host = true;
+  u.path = std::move(chemin);
+  return u;
+}
+
+// La position (x, y) de la première cellule d'un mot dans la page peinte.
+bool cellule_du_mot(const HtmlPage& p, uint16_t cols, uint16_t rows,
+                    std::string_view mot, uint16_t& x, uint16_t& y) {
+  Grid g;
+  g.cols = cols;
+  g.rows = rows;
+  p.paint(g, 0, rows);
+  for (uint16_t ligne = 0; ligne < rows; ++ligne) {
+    const std::string t = row_text(g, ligne);
+    const size_t i = t.find(mot);
+    if (i == std::string::npos) continue;
+    x = static_cast<uint16_t>(i);
+    y = ligne;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 TEST(web_page_wraps_at_the_viewport_width) {
@@ -863,4 +891,160 @@ TEST(web_page_html_a_stop_during_a_script_page_leaves_it_resumable) {
   CHECK(h1 == Halt::Stopped || h1 == Halt::Done);   // selon où le poll tombe
   CHECK(h2 == Halt::Done);
   CHECK(page.height() > 0);
+}
+
+TEST(web_page_plain_text_has_no_links_no_fragments_and_no_title) {
+  // LES TROIS REPLIS, ÉPINGLÉS. Sans eux, un clic dans un fichier texte
+  // naviguerait quelque part.
+  PlainTextPage p("bonjour\nhttp://exemple.invalide/ ceci n'est pas un lien\n");
+  Interrupt in;
+  CHECK(p.layout(40, in) == Halt::Done);
+  CHECK(!p.link_at(0, 0, 0).has_value());
+  CHECK(!p.link_at(5, 1, 0).has_value());
+  CHECK(!p.row_of_fragment("quoi").has_value());
+  CHECK_EQ(std::string(p.title()), std::string(""));
+}
+
+TEST(web_page_html_link_at_resolves_a_relative_href_against_the_base) {
+  const std::string src = "<body><p><a href=\"voisin.html\">suivre</a></p></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/dossier/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+
+  uint16_t x = 0, y = 0;
+  REQUIRE(cellule_du_mot(p, 60, 10, "suivre", x, y));
+  const std::optional<Url> u = p.link_at(x, y, 0);
+  REQUIRE(u.has_value());
+  // RÉSOLUE ICI, PAS CHEZ L'APPELANT : la base est Document::base_url(),
+  // et RendererCore ne tient que l'URL DEMANDÉE.
+  CHECK_EQ(u->serialize(), std::string("file:///var/tmp/dossier/voisin.html"));
+}
+
+TEST(web_page_html_link_at_climbs_to_the_anchor_from_a_nested_element) {
+  // C'EST CE QUI REND CLIQUABLE LE <strong> À L'INTÉRIEUR D'UN <a>. Sans
+  // la remontée par Document::parent(), la moitié des liens réels d'une
+  // page seraient morts sur leur partie en gras.
+  const std::string src =
+      "<body><p><a href=\"cible.html\">avant <strong>GRAS</strong> apres</a></p></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+
+  uint16_t x = 0, y = 0;
+  REQUIRE(cellule_du_mot(p, 60, 10, "GRAS", x, y));
+  const std::optional<Url> u = p.link_at(x, y, 0);
+  REQUIRE(u.has_value());
+  CHECK_EQ(u->serialize(), std::string("file:///var/tmp/cible.html"));
+}
+
+TEST(web_page_html_link_at_answers_nothing_off_a_link) {
+  const std::string src =
+      "<body><p>ordinaire</p><p><a href=\"c.html\">lien</a></p></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+  uint16_t x = 0, y = 0;
+  REQUIRE(cellule_du_mot(p, 60, 10, "ordinaire", x, y));
+  CHECK(!p.link_at(x, y, 0).has_value());
+  // Et une cellule sans aucun nœud (au-delà de la fin de la rangée).
+  CHECK(!p.link_at(58, y, 0).has_value());
+}
+
+TEST(web_page_html_link_at_uses_the_scroll_the_way_paint_does) {
+  // MÊME uint32_t scroll QUE paint() ET source_at(), ET POUR LA MÊME
+  // RAISON : un uint16_t reproduirait le rebouclage silencieux au-delà de
+  // la rangée 65 535 que la revue finale du J1 a corrigé.
+  std::string src = "<body>";
+  for (int i = 0; i < 200; ++i) src += "<p>bourrage</p>";
+  src += "<p><a href=\"c.html\">final</a></p></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+  REQUIRE(p.height() > 20);
+
+  // On défile jusqu'à voir « final », puis on clique dessus DANS LA
+  // FENÊTRE : c'est link_at() qui rajoute scroll, pas l'appelant.
+  const uint32_t defile = p.height() - 5;
+  Grid g;
+  g.cols = 60;
+  g.rows = 5;
+  p.paint(g, defile, 5);
+  bool trouve = false;
+  for (uint16_t y = 0; y < 5 && !trouve; ++y) {
+    const std::string t = row_text(g, y);
+    const size_t i = t.find("final");
+    if (i == std::string::npos) continue;
+    trouve = true;
+    const std::optional<Url> u = p.link_at(static_cast<uint16_t>(i), y, defile);
+    REQUIRE(u.has_value());
+    CHECK_EQ(u->serialize(), std::string("file:///var/tmp/c.html"));
+  }
+  CHECK(trouve);
+}
+
+TEST(web_page_html_row_of_fragment_finds_the_element_and_says_no_otherwise) {
+  std::string src = "<body><p>haut</p>";
+  for (int i = 0; i < 40; ++i) src += "<p>remplissage</p>";
+  src += "<p id=\"bas\">arrivee</p></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+
+  const std::optional<uint32_t> y = p.row_of_fragment("bas");
+  REQUIRE(y.has_value());
+  CHECK(*y > 0);
+  // La rangée trouvée porte bien le texte visé.
+  Grid g;
+  g.cols = 60;
+  g.rows = 3;
+  p.paint(g, *y, 3);
+  CHECK(row_text(g, 0).find("arrivee") != std::string::npos);
+
+  // INTROUVABLE : nullopt, jamais une valeur plausible. C'est l'appelant
+  // qui décide que ça veut dire scroll = 0 (§13).
+  CHECK(!p.row_of_fragment("inexistant").has_value());
+}
+
+TEST(web_page_html_row_of_fragment_skips_decoration_columns_to_find_the_right_row) {
+  // DIVERGENCE DÉCLARÉE (rapport de tâche) : le pseudocode du brief compare
+  // `off >= sp->begin` SANS exclure `paint::kNoSource`. Une colonne de
+  // décoration (ici, la puce de chaque <li>) porte kNoSource ==
+  // static_cast<size_t>(-1), la plus grande valeur qu'un size_t puisse
+  // prendre : la comparaison brute y est donc TOUJOURS vraie, quel que
+  // soit sp->begin, et row_of_fragment() rendrait la rangée du PREMIER
+  // <li> décoré rencontré -- pas celle de l'ancre visée. C'est exactement
+  // le cas d'une table des matières en liste, l'exemple même du §12.2 de
+  // la spec.
+  const std::string src =
+      "<body><ul><li>premier</li><li id=\"cible\">second</li></ul></body>";
+  HtmlPage p(src, "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+  REQUIRE(p.height() >= 2);
+
+  uint16_t xp = 0, yp = 0, xs = 0, ys = 0;
+  REQUIRE(cellule_du_mot(p, 60, static_cast<uint16_t>(p.height()), "premier", xp, yp));
+  REQUIRE(cellule_du_mot(p, 60, static_cast<uint16_t>(p.height()), "second", xs, ys));
+  REQUIRE(yp != ys);   // deux <li> distincts, sur des rangées distinctes
+
+  const std::optional<uint32_t> y = p.row_of_fragment("cible");
+  REQUIRE(y.has_value());
+  CHECK_EQ(*y, static_cast<uint32_t>(ys));
+}
+
+TEST(web_page_html_title_is_the_real_one) {
+  HtmlPage p("<html><head><title>Le vrai titre</title></head><body><p>x</p></body></html>",
+             "", base_fichier("/var/tmp/index.html"));
+  Interrupt in;
+  CHECK(p.layout(60, in) == Halt::Done);
+  CHECK_EQ(std::string(p.title()), std::string("Le vrai titre"));
+  // ET LE CONTENU DE <title> N'EST PAS PEINT (§10.3) : il est tokenisé en
+  // RCDATA, il vit dans le head, et rebuild() part de body().
+  Grid g;
+  g.cols = 60;
+  g.rows = 10;
+  p.paint(g, 0, 10);
+  for (uint16_t y = 0; y < 10; ++y) {
+    CHECK(row_text(g, y).find("Le vrai titre") == std::string::npos);
+  }
 }

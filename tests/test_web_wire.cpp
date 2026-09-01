@@ -98,6 +98,14 @@ std::string describe(const ToEngine& m) {
             const auto& [tab] = x;
             return "Stop tab=" + std::to_string(tab);
           },
+          [](const HistoryBack& x) {
+            const auto& [tab] = x;
+            return "HistoryBack tab=" + std::to_string(tab);
+          },
+          [](const HistoryForward& x) {
+            const auto& [tab] = x;
+            return "HistoryForward tab=" + std::to_string(tab);
+          },
       },
       m);
 }
@@ -114,6 +122,8 @@ TEST(web_wire_roundtrips_every_message_to_the_engine) {
       ToEngine{MouseIn{7, 12, 1, 2, 40, 12, 0}},
       ToEngine{Credit{7, 42}},
       ToEngine{Stop{7}},
+      ToEngine{HistoryBack{7}},
+      ToEngine{HistoryForward{7}},
   };
   // SI CE CHIFFRE NE CORRESPOND PLUS, c'est qu'une alternative a été ajoutée
   // au variant sans être ajoutée ici : le std::visit de encode() ne compilera
@@ -382,4 +392,37 @@ TEST(web_wire_roundtrips_a_status_message) {
   CHECK_EQ(back->title, s.title);
   CHECK_EQ(back->url, s.url);
   CHECK(!d.failed());
+}
+
+TEST(web_wire_carries_the_two_history_messages_both_ways) {
+  // DEUX STRUCTS PLUTÔT QU'UN HistoryGo{int32_t delta} : le delta n'aurait
+  // que ±1 comme producteur, et un intervalle inatteignable est la même
+  // faute en plus petit.
+  for (const ToEngine& m : {ToEngine{HistoryBack{7}}, ToEngine{HistoryForward{7}}}) {
+    ToEngineDecoder d;
+    d.feed(encode(m));
+    const auto vu = d.next();
+    REQUIRE(vu.has_value());
+    CHECK(!d.failed());
+    if (std::holds_alternative<HistoryBack>(m)) {
+      REQUIRE(std::holds_alternative<HistoryBack>(*vu));
+      CHECK_EQ(std::get<HistoryBack>(*vu).tab, uint32_t(7));
+    } else {
+      REQUIRE(std::holds_alternative<HistoryForward>(*vu));
+      CHECK_EQ(std::get<HistoryForward>(*vu).tab, uint32_t(7));
+    }
+  }
+}
+
+TEST(web_wire_refuses_a_history_frame_with_a_trailing_byte) {
+  // MÊME DISCIPLINE QUE LES HUIT AUTRES : un corps qui ne s'épuise pas
+  // exactement est un pair qui n'est pas celui qu'on a lancé.
+  std::string trame = encode(ToEngine{HistoryBack{1}});
+  trame += '\0';   // le corps est intact, mais un octet de trop suit DANS le flux
+  ToEngineDecoder d;
+  d.feed(trame);
+  (void)d.next();
+  // L'octet surnuméraire ouvre une seconde trame tronquée : le décodeur
+  // n'invente rien et ne rend rien de plus.
+  CHECK(!d.next().has_value());
 }

@@ -1439,22 +1439,12 @@ TEST(browser_loading_becomes_false_once_a_grid_arrives) {
   CHECK(!app.loading_for_tests());
 }
 
-TEST(browser_alt_left_and_alt_right_are_recognised_but_do_nothing_at_j1) {
-  // L'historique arrive au J7 (brief de la tache 10) : le geste est AVALE
-  // (jamais transmis a la page comme une simple fleche), mais ne fait
-  // encore rien.
-  FauxMoteur m;
-  WebApp app(m.launcher());
-  FakeHost host;
-  app.attach(host);
-  app.on_resize(Size{40, 10});
-  (void)m.received();
-
-  app.on_key(KeyEvent{Key::Left, 0, mod::Alt});
-  app.on_key(KeyEvent{Key::Right, 0, mod::Alt});
-
-  CHECK(m.received().empty());
-}
+// browser_alt_left_and_alt_right_are_recognised_but_do_nothing_at_j1 EST
+// RETIRÉ (tâche 11) : Alt+gauche/droite envoient désormais
+// HistoryBack/HistoryForward -- voir browser_alt_arrows_send_the_two_
+// history_messages, qui teste exactement le geste inverse. Le garder
+// aurait affirmé, dans la même suite, que le même geste n'envoie rien ET
+// envoie quelque chose.
 
 TEST(browser_clicking_the_urlbar_stop_button_sends_stop_while_loading) {
   FauxMoteur m;
@@ -1499,25 +1489,10 @@ TEST(browser_clicking_the_urlbar_reload_button_reloads_the_page) {
   CHECK(app.loading_for_tests());
 }
 
-TEST(browser_clicking_back_or_forward_sends_nothing_to_the_engine) {
-  FauxMoteur m;
-  WebApp app(m.launcher());
-  FakeHost host;
-  app.attach(host);
-  app.on_resize(Size{40, 10});
-  (void)m.received();
-
-  Surface s(40, 10);
-  app.render(s.root());
-  const Rect back = app.urlbar_for_tests().back_rect_for_tests();
-  const Rect forward = app.urlbar_for_tests().forward_rect_for_tests();
-  REQUIRE(back.w > 0);
-  REQUIRE(forward.w > 0);
-
-  app.on_mouse(MouseEvent{MouseAction::Press, 0, back.x, back.y, 0});
-  app.on_mouse(MouseEvent{MouseAction::Press, 0, forward.x, forward.y, 0});
-  CHECK(m.received().empty());
-}
+// browser_clicking_back_or_forward_sends_nothing_to_the_engine EST RETIRÉ
+// (tâche 11) : les boutons < > de la barre d'URL envoient désormais
+// HistoryBack/HistoryForward -- voir browser_the_urlbar_back_and_forward_
+// buttons_are_no_longer_dead, qui exerce exactement ce même clic.
 
 TEST(browser_clicking_the_urlbar_text_opens_the_edit) {
   FauxMoteur m;
@@ -2331,4 +2306,102 @@ TEST(browser_a_freshly_restarted_engine_is_not_immediately_accused_of_being_bloc
   Surface apres(40, 10);
   app.render(apres.root());
   CHECK(apres.text_row(8).find("Attendre") == std::string::npos);
+}
+
+TEST(browser_alt_arrows_send_the_two_history_messages) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+
+  KeyEvent gauche;
+  gauche.key = Key::Left;
+  gauche.mods = mod::Alt;
+  app.on_key(gauche);
+  KeyEvent droite;
+  droite.key = Key::Right;
+  droite.mods = mod::Alt;
+  app.on_key(droite);
+
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::HistoryBack>(vus), 1);
+  CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
+  // ET LE GESTE RESTE AVALÉ, jamais transmis comme une simple flèche : la
+  // page ne doit pas voir passer un Alt+gauche.
+  CHECK_EQ(count_of<web::KeyIn>(vus), 0);
+}
+
+TEST(browser_the_urlbar_back_and_forward_buttons_are_no_longer_dead) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  Surface s(80, 24);
+  app.render(s.root());
+  (void)m.received();
+
+  // Les rectangles réellement peints, jamais des coordonnées devinées :
+  // hit() répond d'après ce qui a été dessiné.
+  for (int x = 0; x < 80; ++x) {
+    if (app.urlbar_for_tests().hit(x, 0) == UrlBar::Hit::Back) {
+      app.on_mouse(MouseEvent{MouseAction::Press, 0, x, 0, 0});
+      break;
+    }
+  }
+  for (int x = 0; x < 80; ++x) {
+    if (app.urlbar_for_tests().hit(x, 0) == UrlBar::Hit::Forward) {
+      app.on_mouse(MouseEvent{MouseAction::Press, 0, x, 0, 0});
+      break;
+    }
+  }
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::HistoryBack>(vus), 1);
+  CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
+}
+
+TEST(browser_the_context_menu_back_entry_is_no_longer_dead) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  (void)m.received();
+  app.run_context_menu_for_tests(WebApp::ContextMenuItem::Cmd::Back);
+  app.run_context_menu_for_tests(WebApp::ContextMenuItem::Cmd::Forward);
+  const auto vus = m.received();
+  CHECK_EQ(count_of<web::HistoryBack>(vus), 1);
+  CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
+}
+
+TEST(browser_shows_the_page_title_instead_of_the_constant) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{80, 24});
+  CHECK_EQ(host.title, std::string("Navigateur"));
+
+  web::Status s;
+  s.tab = 0;
+  s.title = "Un titre de page";
+  s.url = "file:///var/tmp/x.html";
+  m.send(web::FromEngine{s});
+  // DIVERGENCE DÉCLARÉE (rapport de tâche) : le brief écrivait
+  // `app.on_readable()`, une méthode que WebApp n'a jamais eue -- l'App
+  // lit ses octets par on_io(token, events), le jeton 1 étant celui que
+  // FakeHost::watch() rend au premier watch() de attach() (voir
+  // browser_paints_the_grid_it_received et les dizaines de cas voisins).
+  (void)app.on_io(1, EPOLLIN);
+
+  CHECK_EQ(host.title, std::string("Un titre de page"));
+  Surface surf(80, 24);
+  app.render(surf.root());
+  bool vu = false;
+  for (int y = 0; y < 24; ++y) {
+    if (surf.text_row(y).find("Un titre de page") != std::string::npos) vu = true;
+  }
+  CHECK(vu);
 }

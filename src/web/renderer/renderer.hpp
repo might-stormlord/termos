@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "web/engine/interrupt.hpp"
 #include "web/engine/page.hpp"
@@ -77,6 +78,21 @@ struct TabState {
   // résolution -- ce qui fait de `parse_url(entrée, base)` une résolution
   // relative réelle, pas un simple passe-plat vers `nullptr`.
   std::optional<Url> current_url;
+
+  // L'HISTORIQUE PAR ONGLET (tâche 11). Alimenté par `Navigate` et par
+  // l'activation d'un `<a href>` -- jamais par `HistoryBack`/
+  // `HistoryForward` eux-mêmes, qui se contentent de dépiler l'un et
+  // d'empiler l'autre. Une pile vide est IGNORÉE (§13) : le bouton reste
+  // dessiné, l'App n'a aucun état grisé au J2.
+  std::vector<Url> back;
+  std::vector<Url> forward;
+
+  // LE FRAGMENT ARMÉ, PAS ENCORE APPLIQUÉ (tâche 11). Posé par
+  // `apply_response()` dès qu'une navigation vise une URL à fragment ;
+  // consommé par `RendererCore::run()` juste après la mise en page, et
+  // SEULEMENT sur `Halt::Done` -- la correspondance décalage -> rangée
+  // n'existe pas encore sur une liste d'affichage partielle.
+  std::optional<std::string> pending_fragment;
 
   // LE CRÉDIT : au plus UNE grille non acquittée par onglet. La première est
   // gratuite -- sans quoi rien ne démarrerait jamais.

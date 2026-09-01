@@ -9,6 +9,7 @@
 
 #include "web/engine/halt.hpp"
 #include "web/engine/interrupt.hpp"
+#include "web/url/url.hpp"
 #include "web/wire/wire.hpp"
 
 namespace sshos::web {
@@ -120,6 +121,55 @@ class Page {
   // possible pour une copie de texte.
   [[nodiscard]] virtual std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
                                                             uint32_t scroll) const = 0;
+
+  // L'URL DU LIEN SOUS CETTE CELLULE, DÉJÀ RÉSOLUE contre la base du
+  // document, ou nullopt. PlainTextPage rend toujours nullopt.
+  //
+  // ⚠️ RÉSOLUE ICI, ET PAS CHEZ L'APPELANT : la base est
+  // Document::base_url(), et RendererCore ne voit pas le DOM -- il ne
+  // tient que TabState::current_url, qui est l'URL DEMANDÉE. Les deux sont
+  // égales au J2 (aucune redirection) et DIVERGENT au J5a, où la base doit
+  // être l'URL FINALE. Résoudre chez l'appelant marcherait aujourd'hui et
+  // obligerait à corriger CHAQUE site de résolution le jour où les
+  // redirections arrivent.
+  //
+  // ⚠️ MÊME `uint32_t scroll` QUE paint() ET source_at(), ET POUR LA MÊME
+  // RAISON : un uint16_t y aurait reproduit le rebouclage silencieux
+  // au-delà de la rangée 65 535 corrigé à la revue finale du J1.
+  //
+  // APPELANT DE PRODUCTION (tâche 11) : la branche `Press` de `MouseIn`
+  // dans `RendererCore::run()`.
+  [[nodiscard]] virtual std::optional<Url> link_at(uint16_t x, uint16_t y,
+                                                   uint32_t scroll) const = 0;
+
+  // LA RANGÉE OÙ COMMENCE L'ÉLÉMENT D'IDENTIFIANT `id`, ou nullopt.
+  // PlainTextPage rend toujours nullopt.
+  //
+  // ⚠️ VIRTUELLE, ET C'EST LA RÈGLE DE COUCHES QUI LE DÉCIDE : la chaîne
+  // element_by_id() -> span() -> première rangée de la liste traverse le
+  // DOM, que RendererCore ne voit pas. La faire chez l'appelant exigerait
+  // un dynamic_cast<HtmlPage*> en production -- une seconde porte.
+  //
+  // ⚠️ N'A DE SENS QU'APRÈS layout() : la correspondance décalage ->
+  // rangée n'existe pas tant que la liste d'affichage n'est pas bâtie.
+  // C'est pourquoi l'appelant l'invoque APRÈS la passe de mise en page, et
+  // seulement sur Halt::Done.
+  //
+  // APPELANT DE PRODUCTION (tâche 11) : `apply_fragment()`, dans
+  // web/renderer/renderer.cpp.
+  [[nodiscard]] virtual std::optional<uint32_t> row_of_fragment(std::string_view id) const = 0;
+
+  // LE TITRE DU DOCUMENT, ou une vue VIDE. PlainTextPage rend toujours
+  // vide -- un fichier texte n'a pas de titre, et en inventer un depuis le
+  // nom de fichier serait une devinette affichée comme un fait.
+  //
+  // ⚠️ LA VUE EST VALIDE JUSQU'À LA PROCHAINE MUTATION DU DOCUMENT.
+  // L'appelant (renderer.cpp) en fait une std::string immédiatement, parce
+  // qu'il la borne et la range dans Status.
+  //
+  // APPELANT DE PRODUCTION (tâche 11) : la construction de `Status` dans
+  // `RendererCore::run()`, à la place de la constante `"Navigateur"`.
+  [[nodiscard]] virtual std::string_view title() const = 0;
 };
 
 // Un document texte brut : replié mot par mot à la largeur du viewport,
@@ -135,6 +185,10 @@ class PlainTextPage : public Page {
   [[nodiscard]] std::string text_in_range(SourcePos a, SourcePos b) const override;
   [[nodiscard]] std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
                                                     uint32_t scroll) const override;
+  [[nodiscard]] std::optional<Url> link_at(uint16_t x, uint16_t y,
+                                           uint32_t scroll) const override;
+  [[nodiscard]] std::optional<uint32_t> row_of_fragment(std::string_view id) const override;
+  [[nodiscard]] std::string_view title() const override;
 
   // COMPTE LES layout() RÉELS, PAS LES paint(). C'est le compteur qui rend
   // observable la propriété qui décide de tout ce fichier : un défilement

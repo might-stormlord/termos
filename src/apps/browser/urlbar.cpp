@@ -90,11 +90,13 @@ void UrlBar::draw(View v, std::string_view url, bool loading) const {
   const Style barre{Color::def(), Color::def(), attr::Reverse};
   v.fill(row_, barre);
 
-  // BACK/FORWARD : « grises » au J1 (l'historique arrive au J7, voir le
-  // brief) -- l'aspect seul change, pas la cliquabilite (voir le cas
-  // browser_urlbar_back_and_forward_are_always_clickable_even_without_
-  // history). C'est WebApp::on_mouse() qui, lui, ne fait rien de ce clic
-  // tant qu'aucun historique n'existe.
+  // BACK/FORWARD : dessinés « grisés » -- l'App n'a AUCUN état
+  // d'historique au J2 (les piles vivent dans le moteur, TabState), donc
+  // elle ne sait pas si un retour est possible. L'aspect seul change, pas
+  // la cliquabilite (voir browser_urlbar_back_and_forward_are_always_
+  // clickable_even_without_history) : WebApp::on_mouse() envoie
+  // web::HistoryBack/HistoryForward, et le moteur IGNORE le message sur
+  // une pile vide (§13 de la spec du J2).
   const Style grise{Color::def(), Color::def(),
                     static_cast<uint16_t>(attr::Reverse | attr::Dim)};
   if (back_.w > 0) v.put(back_.x, back_.y, kBackGlyph, grise);

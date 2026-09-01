@@ -169,9 +169,8 @@ class DisplayList {
 
   // LE CLIC SUR a[href] (décision 4). Rend le NŒUD, pas l'URL : la résolution
   // relative appartient à web/engine, qui a la base.
-  // ⚠️ ORPHELINE DÉCLARÉE : `Segment::node` est REMPLI dès cette tâche, donc il
-  // lui faut un lecteur -- un champ écrit et non lu serait pire. Son appelant
-  // de production est HtmlPage::link_at(), TÂCHE 11. RETIRER CE PARAGRAPHE ALORS.
+  //
+  // APPELANT DE PRODUCTION (tâche 11) : HtmlPage::link_at().
   [[nodiscard]] dom::NodeId node_at(uint16_t x, uint32_t abs_row) const {
     size_t col = 0;
     for (const Segment& s : row(abs_row).segments) {

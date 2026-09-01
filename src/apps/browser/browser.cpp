@@ -360,9 +360,13 @@ void WebApp::on_key(const KeyEvent& k) {
     return;
   }
   if ((k.mods & mod::Alt) != 0 && (k.key == Key::Left || k.key == Key::Right)) {
-    // RECULER/AVANCER : l'historique arrive au J7 (brief de la tache 10).
-    // Le geste est reconnu -- et donc AVALE, pas transmis a la page comme
-    // une simple fleche -- mais ne fait encore rien.
+    // RECULER/AVANCER (tache 11). ON NE POSE PAS `loading_ = true` ICI,
+    // contrairement a reload_page() : le moteur a le droit d'IGNORER ce
+    // message (pile vide, §13) et n'enverra alors aucune grille neuve. Le
+    // bouton [Arreter] resterait affiche pour toujours -- un indicateur
+    // colle est pire qu'aucun indicateur.
+    send(k.key == Key::Left ? web::ToEngine{web::HistoryBack{kTab}}
+                            : web::ToEngine{web::HistoryForward{kTab}});
     return;
   }
 
@@ -456,10 +460,10 @@ void WebApp::on_mouse(const MouseEvent& m) {
         if (host_ != nullptr) host_->invalidate();
         return;
       case UrlBar::Hit::Back:
+        send(web::ToEngine{web::HistoryBack{kTab}});
+        return;
       case UrlBar::Hit::Forward:
-        // L'historique arrive au J7 : le clic est reconnu, il ne fait
-        // simplement encore rien (meme raison que Alt+gauche/droite dans
-        // on_key()).
+        send(web::ToEngine{web::HistoryForward{kTab}});
         return;
       case UrlBar::Hit::Reload:
         reload_page();
@@ -550,8 +554,11 @@ void WebApp::draw_context_menu(View v) const {
 void WebApp::run_context_menu(ContextMenuItem::Cmd cmd) {
   switch (cmd) {
     case ContextMenuItem::Cmd::Back:
+      send(web::ToEngine{web::HistoryBack{kTab}});
+      return;
     case ContextMenuItem::Cmd::Forward:
-      return;   // l'historique arrive au J7
+      send(web::ToEngine{web::HistoryForward{kTab}});
+      return;
     case ContextMenuItem::Cmd::Reload:
       reload_page();
       return;
@@ -628,6 +635,11 @@ IoStatus WebApp::on_io(uint64_t token, uint32_t events) {
                      },
                      [&](const web::Status& s) {
                        title_ = s.title;
+                       // LA BARRE DE TITRE DE LA FENETRE SUIT LA PAGE
+                       // (tache 11) : troisieme site mort, host_->
+                       // set_title() n'etait appele qu'une fois, a
+                       // attach(), avec la constante "Navigateur".
+                       if (host_ != nullptr) host_->set_title(title_);
                        url_ = s.url;
                        echoed_in_seq_ = s.in_seq;
 

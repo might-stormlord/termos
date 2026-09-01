@@ -72,11 +72,11 @@ class Document {
   // plutôt que de mémoriser une poignée : un champ posé à la synthèse
   // mentirait le jour où un script déplace l'élément, et le J2 n'a aucune
   // raison de payer cette dette-là.
-  // APPELANTS DE PRODUCTION : body() <- ReadingModeBuilder::rebuild(), dès
-  // cette tâche. head(), element_by_id(), title() et base_url() attendent les
-  // tâches 11 (<title> dans Status, défilement de fragment, résolution d'un
-  // a[href] cliqué) -- ORPHELINES DÉCLARÉES jusque-là, et CES QUATRE LIGNES
-  // DOIVENT ÊTRE RETIRÉES quand la tâche 11 les branche.
+  // APPELANTS DE PRODUCTION : body() <- ReadingModeBuilder::rebuild()
+  // (tâche 8). head(), element_by_id() et title() <- HtmlPage::title() et
+  // HtmlPage::row_of_fragment() (tâche 11, <title> dans Status et
+  // défilement de fragment). base_url() <- HtmlPage::link_at() (tâche 11,
+  // résolution d'un a[href] cliqué).
   [[nodiscard]] NodeId head() const;
   [[nodiscard]] NodeId body() const;
   [[nodiscard]] NodeId element_by_id(std::string_view id) const;

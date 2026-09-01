@@ -93,6 +93,25 @@ class WebApp : public App {
   // commentaire : une seule fonction doit connaitre cette geometrie).
   Rect content_rect_for_tests() const { return content_rect(size_); }
 
+  // LE MENU CONTEXTUEL (bouton droit dans le viewport) -- meme motif que
+  // Files::open_menu()/draw_menu()/run_menu() (src/apps/files/files.cpp),
+  // simplifie : pas de recherche, une poignee d'entrees fixes. PUBLIQUE
+  // (tache 11) : run_context_menu_for_tests() ci-dessous a besoin de nommer
+  // ContextMenuItem::Cmd depuis l'exterieur de la classe.
+  struct ContextMenuItem {
+    enum class Cmd { Back, Forward, Reload, Stop, EditAddress };
+    Cmd cmd;
+    std::string label;
+    std::string keys;
+  };
+
+  // POUR EXERCER UNE ENTREE DU MENU CONTEXTUEL SANS SIMULER L'OUVERTURE PAR
+  // CLIC DROIT PUIS LE CLIC SUR LA LIGNE (tache 11). Suffixe `_for_tests`
+  // par la convention massive du depot : run_context_menu() reste privee et
+  // non testable autrement -- sans cet accesseur, l'entree Back/Forward du
+  // menu resterait morte ET sans cas, l'etat exact d'avant cette tache.
+  void run_context_menu_for_tests(ContextMenuItem::Cmd cmd) { run_context_menu(cmd); }
+
  private:
   void start_engine();
   void send(const web::ToEngine& m);
@@ -136,15 +155,6 @@ class WebApp : public App {
   // rester muette.
   void navigate_to(std::string typed);
 
-  // LE MENU CONTEXTUEL (bouton droit dans le viewport) -- meme motif que
-  // Files::open_menu()/draw_menu()/run_menu() (src/apps/files/files.cpp),
-  // simplifie : pas de recherche, une poignee d'entrees fixes.
-  struct ContextMenuItem {
-    enum class Cmd { Back, Forward, Reload, Stop, EditAddress };
-    Cmd cmd;
-    std::string label;
-    std::string keys;
-  };
   std::vector<ContextMenuItem> context_menu_items() const;
   void open_context_menu(int x, int y);
   void draw_context_menu(View v) const;
