@@ -747,13 +747,21 @@ TEST(web_page_html_a_late_meta_charset_restarts_the_decoding) {
 }
 
 TEST(web_page_html_a_second_contradictory_meta_charset_is_ignored) {
-  // ⚠️ `restarted_` N'EST PAS DE LA PRUDENCE, C'EST UNE BORNE DE TERMINAISON.
-  // Deux <meta> contradictoires au-delà du pré-balayage feraient osciller le
-  // moteur entre deux encodages INDÉFINIMENT, et Interrupt ne peut pas couper
-  // une boucle qui PROGRESSE. Retirer le garde ne rend pas ce cas rouge : il
-  // le rend ÉTERNEL, et c'est le superviseur de tests/main.cpp qui le tue
-  // (« timeout : le cas n'a pas rendu la main »). Le compteur ci-dessous rend
-  // le garde discriminé par une ASSERTION plutôt que par une horloge.
+  // ⚠️ CE CAS NE DISCRIMINE PAS `restarted_`, ET SON COMMENTAIRE PRÉTENDAIT LE
+  // CONTRAIRE. Il annonçait « retirer le garde ne rend pas ce cas rouge : il
+  // le rend ÉTERNEL » PUIS « le compteur ci-dessous rend le garde discriminé
+  // par une ASSERTION plutôt que par une horloge » -- deux phrases qui ne
+  // peuvent pas être vraies ensemble, puisqu'une boucle éternelle n'atteint
+  // jamais l'assertion. Vérifié par mutation : `if (restarted_) return;`
+  // retiré, cette fixture-ci laisse la suite à 0 échec.
+  //
+  // LA RAISON EST MÉCANIQUE, et c'est elle que ce cas épingle désormais :
+  // après `restart_with()`, `parser_.emplace()` construit un TreeBuilder NEUF
+  // dont `discovered_` repart à nullopt, et le verrou « LE PREMIER GAGNE » de
+  // `TreeBuilder::note_encoding()` fait que la seconde passe retrouve LE MÊME
+  // premier <meta>, égal cette fois au décodeur courant. La boucle converge
+  // par POINT FIXE, sans `restarted_`. Le vrai discriminant du garde est le
+  // cas suivant, qui casse ce point fixe.
   std::string s = "<p>";
   s.append(text::kSniffBytes, 'x');
   s += "</p><meta charset=\"windows-1252\"><p>caf\xE9</p>";
@@ -765,6 +773,54 @@ TEST(web_page_html_a_second_contradictory_meta_charset_is_ignored) {
   Interrupt in;
   CHECK(page.layout(40, in) == Halt::Done);
   CHECK_EQ(page.encoding_restarts_for_tests(), size_t{1});   // UN, jamais deux
+}
+
+// LE VRAI DISCRIMINANT DE `restarted_`, ET LE POINT FIXE QU'IL CASSE.
+//
+// ⚠️ `note_encoding()` IGNORE UN <meta> DONT LE DÉCALAGE EST SOUS
+// `kSniffBytes` -- et ce décalage est celui du FLUX DÉCODÉ, pas des octets
+// bruts. Or les deux décodages n'ont pas la même longueur : windows-1252 rend
+// DEUX octets UTF-8 pour chaque octet haut, tandis que l'UTF-8 valide passe à
+// l'identique. Un même <meta> peut donc être AU-DELÀ du pré-balayage dans une
+// passe et EN DEÇÀ dans l'autre -- et la seconde passe verrouille alors sur un
+// <meta> DIFFÉRENT.
+//
+// Ici : en-tête de transport « windows-1252 », 400 « é » (800 octets bruts,
+// UTF-8 valide), puis <meta charset="utf-8">, puis du remplissage, puis
+// <meta charset="windows-1252">.
+//   passe 1 (windows-1252) : les 800 octets rendent 1 600 octets décodés, le
+//     premier <meta> est donc AU-DELÀ de 1 024 -> retenu -> utf-8 -> REDÉMARRE
+//   passe 2 (utf-8)        : les mêmes 800 octets rendent 800 octets décodés,
+//     le premier <meta> est EN DEÇÀ de 1 024 -> ignoré ; c'est le SECOND qui
+//     est retenu -> windows-1252 -> REDÉMARRERAIT
+// et l'on repart pour toujours. MESURÉ, garde retirée : la mise en page ne
+// rend jamais la main (timeout 10 s -> rc=124), et sous Interrupt armée elle
+// compte **1 347 redémarrages** au lieu d'un.
+//
+// ⚠️ IL ASSERTE LE COMPTEUR, PAS L'HORLOGE : l'Interrupt armée transforme la
+// boucle éternelle en `Halt::Stopped`, ce qui rend l'assertion ATTEIGNABLE.
+// Sans elle, le mutant ne « rougirait » que par le superviseur de délai --
+// exactement le reproche que l'ancien commentaire s'adressait à lui-même.
+TEST(web_page_html_two_metas_that_swap_places_between_passes_still_terminate) {
+  std::string s;
+  for (int i = 0; i < 400; ++i) s += "\xc3\xa9";   // UTF-8 VALIDE, 800 octets bruts
+  s += "<meta charset=\"utf-8\">";
+  s.append(400, 'z');
+  s += "<meta charset=\"windows-1252\">";
+  s += "<p>fin</p>";
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page(s, "windows-1252", *base);
+
+  // LA BORNE QUI REND L'ASSERTION ATTEIGNABLE : 5 000 consultations de source
+  // suffisent trois cents fois (la mise en page correcte en demande DIX).
+  size_t consultations = 0;
+  Interrupt in([&consultations] { return ++consultations > 5000; });
+  const Halt h = page.layout(40, in);
+
+  CHECK_EQ(page.encoding_restarts_for_tests(), size_t{1});
+  CHECK(h == Halt::Done);                 // et elle a bien fini, sans l'arrêt
+  CHECK(consultations < size_t(5000));    // l'arrêt n'a jamais eu à mordre
 }
 
 namespace {

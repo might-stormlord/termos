@@ -111,12 +111,25 @@ Halt HtmlPage::layout(uint16_t cols, Interrupt& in) {
 }
 
 void HtmlPage::maybe_restart_encoding() {
-  // ⚠️ `restarted_` N'EST PAS DE LA PRUDENCE, C'EST UNE BORNE DE TERMINAISON.
-  // Une page qui porte DEUX <meta charset> contradictoires au-delà du
-  // pré-balayage ferait osciller le moteur entre deux encodages
-  // INDÉFINIMENT, et Interrupt ne peut pas couper une boucle qui PROGRESSE :
-  // chaque tour consomme, chaque tour recommence. Le second redémarrage est
-  // IGNORÉ. Cas : web_page_html_a_second_contradictory_meta_charset_is_ignored
+  // ⚠️ `restarted_` N'EST PAS DE LA PRUDENCE, C'EST UNE BORNE DE TERMINAISON --
+  // ET LE CAS QUI ÉTAIT NOMMÉ ICI NE LA DISCRIMINAIT PAS.
+  //
+  // Le cas cité était `..._a_second_contradictory_meta_charset_is_ignored`, et
+  // retirer ce `return` le laissait VERT : après `restart_with()`, le
+  // TreeBuilder est NEUF, son verrou « LE PREMIER GAGNE » retrouve LE MÊME
+  // premier <meta>, égal cette fois au décodeur -- la boucle converge par
+  // POINT FIXE, sans ce garde. Une déclaration de non-couverture avait été
+  // retirée du code au profit d'un « Cas : … » qui n'avait pas été gagné.
+  //
+  // LE POINT FIXE SE CASSE, ET VOICI COMMENT. `TreeBuilder::note_encoding()`
+  // ignore un <meta> dont le décalage est sous `kSniffBytes` -- décalage du
+  // FLUX DÉCODÉ, pas des octets bruts. Or windows-1252 rend DEUX octets UTF-8
+  // par octet haut là où l'UTF-8 valide passe à l'identique : un même <meta>
+  // peut donc être AU-DELÀ du pré-balayage dans une passe et EN DEÇÀ dans
+  // l'autre, et la seconde passe verrouille sur un <meta> DIFFÉRENT. MESURÉ,
+  // ce garde retiré : la mise en page ne rend JAMAIS la main (timeout 10 s ->
+  // rc=124), et sous Interrupt armée elle compte 1 347 redémarrages.
+  // Cas : web_page_html_two_metas_that_swap_places_between_passes_still_terminate
   if (restarted_) return;
   const std::optional<text::Encoding> e = parser_->tree_builder().discovered_encoding();
   if (!e || *e == dec_.encoding()) return;

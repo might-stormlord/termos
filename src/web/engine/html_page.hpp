@@ -75,11 +75,16 @@ class HtmlPage : public Page {
     return list_.blocks_rebuilt_for_tests();
   }
 
-  // FRÈRE de PlainTextPage::layout_count_for_tests() (page.hpp:135) : il rend
-  // le garde `restarted_` de maybe_restart_encoding() discriminé par une
-  // ASSERTION plutôt que par le superviseur de délai de tests/main.cpp -- deux
-  // <meta charset> tardifs et contradictoires font sinon osciller le moteur
-  // indéfiniment, et Interrupt ne peut pas couper une boucle qui PROGRESSE.
+  // FRÈRE de PlainTextPage::layout_count_for_tests() : il rend le garde
+  // `restarted_` de maybe_restart_encoding() discriminé par une ASSERTION
+  // plutôt que par le superviseur de délai de tests/main.cpp.
+  //
+  // ⚠️ ET IL NE SUFFIT PAS SEUL -- CE PARAGRAPHE DISAIT LE CONTRAIRE. Une
+  // boucle éternelle n'atteint JAMAIS l'assertion qui suit : il faut AUSSI
+  // une `Interrupt` armée pour la transformer en `Halt::Stopped`. C'est ce
+  // que fait web_page_html_two_metas_that_swap_places_between_passes_still_
+  // terminate, et c'est le seul cas qui discrimine réellement ce garde --
+  // celui qui était nommé sur place ne le faisait pas (voir html_page.cpp).
   [[nodiscard]] size_t encoding_restarts_for_tests() const { return encoding_restarts_; }
 
   // LA TAILLE DES OCTETS BRUTS. Suffixée `_for_tests` par la convention du
