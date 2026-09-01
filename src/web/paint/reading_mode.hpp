@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
+#include "render/cell.hpp"
 #include "web/dom/document.hpp"
 #include "web/dom/node.hpp"
 #include "web/engine/halt.hpp"
@@ -12,6 +14,25 @@
 
 namespace sshos::web::paint {
 
+// LE CONTEXTE HÉRITÉ D'UN BLOC -- §10.3. Recalculé À CHAQUE TENTATIVE (jamais
+// stocké entre deux reprises) : il ne dépend que de (doc, owner, premier), et
+// aucun des trois ne peut changer entre un Halt::Stopped et la reprise
+// suivante -- une mutation aurait déjà rendu le bloc périmé plus haut dans
+// rebuild(), et un redimensionnement n'affecte que le repli, pas ce
+// contexte. Le recalculer est donc TOUJOURS sûr, et bien meilleur marché
+// qu'un second état à invalider.
+struct BlockContext {
+  uint16_t indent = 0;        // colonnes de retrait
+  std::string prefix;         // « │ » par blockquote englobant, UTF-8
+  std::string marker;         // « • » ou « N. » -- seulement sur un <li>
+  bool pre = false;
+  bool leading_blank = false; // la règle de l'interligne, quatre clauses
+  uint16_t attrs = 0;         // Bold pour h1..h6
+  bool rule_under = false;    // h1 et h2 seulement
+  bool fill_rule = false;     // <hr> : la rangée EST le filet
+  bool is_list_container = false;  // <ul>/<ol> eux-mêmes
+};
+
 class ReadingModeBuilder {
  public:
   // DOM + LARGEUR -> LISTE D'AFFICHAGE.
@@ -19,41 +40,20 @@ class ReadingModeBuilder {
   // ⚠️ PAS DE out.clear() -- §10.2, tâche 7. Un bloc de la liste est PÉRIMÉ
   // ssi son propriétaire a changé, ssi `doc.subtree_modified(owner) >
   // built_at_revision`, ssi `built_at_cols != cols`, ou ssi sa position de
-  // tête a changé (`built_at_first`). Piloter la reconstruction par un
-  // vidage ferait qu'AUCUNE marque ne serait périmée et que rebuild() ne
-  // produirait RIEN -- ÉCRAN BLANC AU PREMIER REDIMENSIONNEMENT, en
-  // production. Cas : web_paint_reading_mode_a_width_change_rebuilds_every_block.
-  // ET UN DÉFILEMENT (paint() seul, DOM et largeur inchangés) NE REBÂTIT
-  // RIEN : tous les blocs restent à jour, la boucle de rebuild() les saute
-  // tous. Cas : web_paint_reading_mode_a_second_pass_rebuilds_nothing,
-  // web_paint_scrolling_an_html_page_rebuilds_nothing. ⚠️ CETTE DERNIÈRE
-  // PROPRIÉTÉ EST STRUCTURELLE, PAS DÉMONTRÉE PAR LA MARQUE : `paint()` est
-  // `const` sur `Page`/`HtmlPage`, n'a AUCUN paramètre de largeur, et
-  // n'appelle jamais `rebuild()` -- un défilement ne PEUT PAS invoquer ce
-  // corps du tout. Ce que `blocks_rebuilt_for_tests()` inchangé prouve
-  // vraiment, c'est qu'un SECOND appel EXPLICITE à `rebuild()` (par exemple
-  // après un `Stop` levé sans mutation ni redimensionnement, §5.3) ne
-  // referait rien -- la garantie « le défilement ne rebâtit rien » vient de
-  // ce que `paint()` n'appelle jamais ce chemin, pas d'un raisonnement sur
-  // la marque (revue, tour de correction 1).
+  // tête a changé (`built_at_first`). Cas :
+  // web_paint_reading_mode_a_width_change_rebuilds_every_block,
+  // web_paint_reading_mode_a_second_pass_rebuilds_nothing,
+  // web_paint_scrolling_an_html_page_rebuilds_nothing.
   //
-  // GRAIN DE L'INTERRUPTION : le GLYPHE au rassemblement du texte et la RANGÉE
-  // au repli -- exactement les deux grains de wrap_line() (page.cpp), et pour
-  // la même raison : ni le bloc seul (un <pre> de 8 Mio est UN bloc) ni le
-  // glyphe seul (une page de mille <p> courts) ne borne l'autre forme.
+  // GRAIN DE L'INTERRUPTION : le GLYPHE au rassemblement, la RANGÉE au
+  // repli -- exactement les deux grains de wrap_line() (page.cpp).
   // ⚠️ SUR in.stopped() ON REND Halt::Stopped EN GARDANT CE QUI EST BÂTI, ET
-  // LA REPRISE EST INCRÉMENTALE À DEUX GRAINS -- PAR BLOC *ET*, DEPUIS LE
-  // TOUR DE CORRECTION 1, À L'INTÉRIEUR D'UN MÊME BLOC (`en_cours_` ci-
-  // dessous) : les blocs déjà estampillés restent à jour, et un bloc encore
-  // en cours reprend exactement où il s'est arrêté (le nœud texte, l'octet,
-  // la rangée) plutôt que de tout refaire. Sans le second grain, un unique
-  // paragraphe ordinaire d'une centaine de mots (donc plus de 256
-  // caractères non-espace, kPollInterval, interrupt.hpp) ne convergeait
-  // JAMAIS sous une rafale CONTINUE de `Stop` (un pair qui ne ferme jamais
-  // le socket, §14.1) : chaque tentative était coupée au même point avant
-  // d'avoir fini de RASSEMBLER son propre texte, et rien n'était encore
-  // estampillé pour s'en souvenir -- trouvé et prouvé en exécutant, tour de
-  // correction 1. Cas :
+  // LA REPRISE EST INCRÉMENTALE À DEUX GRAINS -- PAR BLOC *ET*, À L'INTÉRIEUR
+  // D'UN MÊME BLOC (`en_cours_` ci-dessous). Hérité de la tâche 7 (tour de
+  // correction 1) et ÉTENDU ici : le mode lecture complet ajoute des PHASES
+  // (rassemblement stylé, repli pre/prose/liste/citation) mais ne retire RIEN
+  // à la reprise -- une phase non reprenable rouvrirait le Critical que la
+  // tâche 7 a fermé. Cas :
   // web_paint_reading_mode_an_interrupted_rebuild_resumes_where_it_stopped,
   // web_paint_reading_mode_a_continuous_burst_of_stop_still_converges,
   // web_paint_reading_mode_an_ordinary_paragraph_survives_a_continuous_burst.
@@ -61,60 +61,82 @@ class ReadingModeBuilder {
                              Interrupt& in, DisplayList& out);
 
  private:
-  // UN GLYPHE DÉCODÉ. Nommé ICI (nested private), et pas dans l'espace de
-  // noms anonyme de reading_mode.cpp comme avant le tour de correction 1 :
-  // la reprise intra-bloc doit survivre d'un appel de rebuild() au suivant,
-  // donc vivre dans un CHAMP de cette classe, donc être un type déclaré ici.
+  // UN GLYPHE DÉCODÉ, ÉTENDU (tâche 8) au style hérité, au nœud d'origine et
+  // au SAUT DE RANGÉE FORCÉ (`<br>`, ou `\n` d'un `<pre>`). Un glyphe
+  // `hard_break` ne se peint jamais : c'est un marqueur pour le repli, pas
+  // du contenu -- `ch`/`width`/`offset` n'y sont pas significatifs.
   struct Glyph {
-    char32_t ch;
-    int width;
-    size_t offset;  // décalage OCTET dans le flux décodé
+    char32_t ch = 0;
+    int width = 0;
+    size_t offset = 0;          // décalage OCTET dans le flux décodé
+    sshos::Style style;
+    dom::NodeId node;
+    bool hard_break = false;
   };
 
-  // L'ÉTAT DE REPRISE DU BLOC PÉRIMÉ EN COURS -- vide entre deux blocs, ou
-  // après qu'un bloc est achevé. Ajouté au TOUR DE CORRECTION 1 : sous une
-  // rafale CONTINUE de `Stop`, un bloc dont le texte à lui seul dépasse le
-  // budget d'un `poll()` (256 opérations) ne finirait JAMAIS s'il repartait
-  // de zéro à chaque tentative -- le relecteur l'a démontré avec un `<p>`
-  // ordinaire d'environ 80 mots. Ce champ porte donc le rassemblement ET le
-  // repli d'UN SEUL bloc à la fois, identifié par `owner` : la marque
-  // monotone garantit qu'aucune mutation ne peut avoir touché CE nœud entre
-  // deux tentatives sans le re-périmer -- auquel cas cet état est jeté,
-  // jamais réutilisé à tort (voir la comparaison `owner` dans rebuild()).
+  // L'ÉTAT DE REPRISE DU BLOC PÉRIMÉ EN COURS -- vide entre deux blocs.
+  // Hérité de la tâche 7, ÉTENDU pour porter le style hérité le long de la
+  // pile explicite (`PileItem`) et l'état propre au mode `<pre>` (`col_pre`,
+  // la colonne courante pour la tabulation, remise à zéro à chaque saut).
   struct Reprise {
     dom::NodeId owner;
 
-    // PHASE 1, RASSEMBLEMENT : `pile` est la suite du parcours DFS explicite
-    // (§C2 de la revue de la tâche 2). `noeud_texte` et `position` reprennent
-    // EXACTEMENT où le décodage d'UN nœud Text s'est arrêté -- toujours à
-    // une frontière de point de code, puisque l'arrêt survient juste après
-    // avoir poussé un glyphe complet (jamais au milieu d'une séquence
-    // UTF-8). `noeud_texte` INVALIDE veut dire : entre deux nœuds, rien à
-    // reprendre au milieu.
-    std::vector<dom::NodeId> pile;
+    // PHASE 1, RASSEMBLEMENT : pile explicite (jamais la pile d'appel,
+    // §C2 tâche 2) portant, PAR ENTRÉE, le style hérité de la descente --
+    // c'est ce qu'un appel récursif ferait porter par la pile d'appel
+    // elle-même ; ici il doit vivre dans la donnée, pour survivre à une
+    // interruption.
+    struct PileItem {
+      dom::NodeId id;
+      sshos::Style style;
+    };
+    std::vector<PileItem> pile;
+    bool amorce = false;        // la pile a-t-elle déjà été semée ?
     dom::NodeId noeud_texte;
+    sshos::Style style_texte;
     size_t position = 0;
     bool espace_en_attente = false;
-    std::vector<Glyph> glyphes;         // cumulé sur TOUT le rassemblement
-    bool rassemblement_fini = false;    // pile vide ET noeud_texte invalide
+    size_t col_pre = 0;         // colonne courante en <pre>, pour la tabulation
+    std::vector<Glyph> glyphes;
+    bool rassemblement_fini = false;
 
-    // PHASE 2, REPLI : ne débute qu'une fois rassemblement_fini. `cols` est
-    // la largeur SOUS LAQUELLE le repli en cours a été entamé : si elle
-    // change entre deux tentatives (redimensionnement pendant une rafale),
-    // SEULE cette phase est jetée -- le rassemblement, lui, ne dépend pas
-    // de la largeur et reste valide.
+    // PHASE 2, REPLI.
     uint16_t cols = 0;
     size_t position_repli = 0;
   };
   std::optional<Reprise> en_cours_;
 
+  [[nodiscard]] static std::vector<dom::NodeId> block_owners(const dom::Document& doc);
+  [[nodiscard]] static BlockContext context_of(const dom::Document& doc, dom::NodeId owner,
+                                               bool premier);
+
+  // `dernier` et `contenu_avant` portent la rangée de FIN de document
+  // (justifiée empiriquement, voir Block::built_at_last) : le dernier
+  // propriétaire de la liste, s'il a lui-même du contenu ou si un bloc
+  // antérieur en a déjà produit, gagne une rangée vide de queue.
   [[nodiscard]] Halt build_block(const dom::Document& doc, uint16_t cols, bool premier,
-                                 Interrupt& in, Block& b);
-  // Rend FAUX ssi interrompu (auquel cas `r` porte l'état exact de reprise).
-  [[nodiscard]] bool continuer_rassemblement(const dom::Document& doc, Interrupt& in, Reprise& r);
-  [[nodiscard]] bool continuer_noeud_texte(const dom::Document& doc, Interrupt& in, Reprise& r);
-  [[nodiscard]] static RowLine make_row(const std::vector<Glyph>& g, size_t debut, size_t fin,
-                                        dom::NodeId owner);
+                                 bool dernier, bool contenu_avant, Interrupt& in, Block& out);
+
+  // Rendent FAUX ssi interrompu (auquel cas `r` porte l'état exact de reprise).
+  [[nodiscard]] bool continuer_rassemblement(const dom::Document& doc, const BlockContext& ctx,
+                                             Interrupt& in, Reprise& r) const;
+  [[nodiscard]] bool continuer_noeud_texte(const dom::Document& doc, const BlockContext& ctx,
+                                           Interrupt& in, Reprise& r) const;
+  // Rend FAUX ssi interrompu. `pre` distingue le repli BRUTAL, verbatim, sans
+  // absorption d'espace (<pre>) du repli GREEDY sur frontière de mots avec
+  // espaces réduits (tout le reste).
+  [[nodiscard]] static bool continuer_repli(const BlockContext& ctx, uint16_t cols, bool pre,
+                                            Interrupt& in, Reprise& r, Block& out);
+
+  // COMPOSENT UNE RANGÉE : indentation, préfixe, marqueur (première rangée
+  // seulement, en creux ailleurs -- le retrait suspendu), puis le contenu
+  // [debut, fin) de `glyphes`. Statiques : ils ne lisent que leurs arguments.
+  [[nodiscard]] static RowLine make_row(const BlockContext& ctx, bool premiere,
+                                        const std::vector<Glyph>& glyphes, size_t debut,
+                                        size_t fin);
+  static void push_deco(RowLine& row, char32_t cp);
+  static void push_deco_str(RowLine& row, const std::string& s);
+  static void push_glyph(RowLine& row, const Glyph& g);
 };
 
 }  // namespace sshos::web::paint

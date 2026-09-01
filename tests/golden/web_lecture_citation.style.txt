@@ -1,0 +1,21 @@
+# attrs & 0x1F en base 32 : Bold 1, Dim 2, Italic 4, Underline 8, Reverse 16
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

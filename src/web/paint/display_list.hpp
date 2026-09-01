@@ -25,6 +25,15 @@ struct Segment {
   dom::NodeId node;               // hit-test et clic sur a[href]
 };
 
+// LA COLONNE SANS SOURCE (tâche 8). `col_source` garde son invariant -- UNE
+// entrée par colonne réellement peinte (§10.1) -- mais une puce, un préfixe
+// de citation, un filet ou un retrait ne SONT PAS dans le document. Les
+// rendre sélectionnables mettrait « • » et « │ » dans le presse-papiers de
+// l'utilisateur, et source_at() rendrait un décalage qui ne désigne rien.
+// source_at() rend nullopt dessus, text_in_range() les saute.
+// Cas : web_paint_source_at_returns_nothing_on_a_decoration_column
+inline constexpr size_t kNoSource = static_cast<size_t>(-1);
+
 struct RowLine {
   std::vector<Segment> segments;
 };
@@ -55,15 +64,29 @@ struct Block {
   // -- ce qu'un document.write du J3 produira -- garde un interligne manquant
   // que rien ne rend périmé.
   bool built_at_first = false;
+
+  // ⚠️ SYMÉTRIQUE DE built_at_first, MÊME RAISON, MÊME DÉFAUT ÉVITÉ (tâche 8).
+  // Le DERNIER propriétaire de block_owners() porte, EN PLUS de ses rangées
+  // propres, LA rangée vide qui clôt le document (justifiée empiriquement par
+  // web_paint_reading_mode_head_and_comments_paint_nothing -- « seul » +
+  // « son interligne de fin » -- et par web_paint_reading_mode_puts_a_blank_
+  // row_between_two_blocks, dont les DEUX comptes de hauteur, 2 et 4, ne
+  // s'expliquent QUE par une rangée finale, jamais par le seul interligne
+  // EN TÊTE des quatre clauses). Sans ce champ, un bloc qui cesse d'être le
+  // dernier -- ce qu'un document.write ou un ajout de nœud produira -- garde
+  // une rangée de fin qui ne devrait plus être la sienne, et rien ne le
+  // périme : exactement le défaut que built_at_first a été ajouté pour
+  // éviter côté tête, reproduit côté queue si ce champ manquait.
+  bool built_at_last = false;
 };
 
 class DisplayList {
  public:
-  [[nodiscard]] uint32_t height() const {
-    size_t n = 0;
-    for (const Block& b : blocks_) n += b.rows.size();
-    return static_cast<uint32_t>(n);
-  }
+  // O(1) DEPUIS reindex() (tâche 8) : la hauteur totale est mise en cache
+  // plutôt que resommée à chaque appel -- paint() (html_page.cpp) l'appelle
+  // UNE FOIS PAR RANGÉE de la fenêtre, ce qui aurait fait un parcours
+  // O(blocs) par rangée peinte, donc O(rangées × blocs) par trame.
+  [[nodiscard]] uint32_t height() const { return hauteur_; }
 
   // ⚠️ LA RANGÉE HORS BORNES EST UNE RANGÉE VIDE, JAMAIS UN PLANTAGE : paint()
   // parcourt la fenêtre du viewport, qui dépasse TOUJOURS la fin du document
@@ -111,7 +134,10 @@ class DisplayList {
             const size_t used = sshos::utf8_decode(s.text, p, cp);
             p += used;
             const size_t off = s.col_source[col];
-            if (off >= lo && off < hi) out += sshos::encode_utf8(cp);
+            // UNE DÉCORATION (kNoSource) N'EST PAS DANS LE DOCUMENT : la
+            // sauter est ce qui empêche « • » et « │ » d'entrer dans le
+            // presse-papiers (tâche 8).
+            if (off != kNoSource && off >= lo && off < hi) out += sshos::encode_utf8(cp);
             // ⚠️ `col += w`, JAMAIS `++col` : col_source n'a AUCUNE entrée pour
             // un glyphe de largeur 0 (marque combinante), et une entrée par
             // colonne pour un glyphe pleine chasse. Avancer d'un par point de
@@ -128,7 +154,14 @@ class DisplayList {
   [[nodiscard]] std::optional<size_t> source_at(uint16_t x, uint32_t abs_row) const {
     size_t col = 0;
     for (const Segment& s : row(abs_row).segments) {
-      if (x < col + s.col_source.size()) return s.col_source[x - col];
+      if (x < col + s.col_source.size()) {
+        const size_t off = s.col_source[x - col];
+        // UNE COLONNE DE DÉCORATION (tâche 8) NE DÉSIGNE RIEN DANS LE
+        // DOCUMENT : une puce, un préfixe de citation, un filet ou un
+        // retrait ne sont pas sélectionnables.
+        if (off == kNoSource) return std::nullopt;
+        return off;
+      }
       col += s.col_source.size();
     }
     return std::nullopt;
@@ -192,19 +225,21 @@ class DisplayList {
 
   // RECALCULE LES HAUTEURS -- appelé aux trois SORTIES de rebuild() (les deux
   // Halt::Stopped et le Halt::Done final), jamais à l'intérieur de la boucle
-  // par bloc visité. ⚠️ NE FAIT RIEN À CETTE TÂCHE, ET C'EST HONNÊTE : height()
-  // et row() restent des parcours O(blocs) sur blocks_, déjà exacts à tout
-  // instant (bloc complet, partiel après un Stop, ou pas encore reconstruit)
-  // sans aucun état mis en cache. reindex() existe pour que les points
-  // d'appel soient posés au bon endroit le jour où un état qui en a besoin
-  // apparaît -- APPELANT DE PRODUCTION ATTENDU : TÂCHE 8 (le mode lecture
-  // complet, qui ajoute l'interligne et le style par élément à Block, deux
-  // états qui pourraient vouloir un cache de hauteurs). CE COMMENTAIRE DOIT
-  // ÊTRE RETIRÉ ce jour-là, et pas avant.
-  void reindex() {}
+  // par bloc visité. BRANCHÉ À LA TÂCHE 8 : `hauteur_` met en cache la somme
+  // des rangées de blocks_, exacte à tout instant (bloc complet, partiel
+  // après un Stop, ou pas encore reconstruit) puisque reindex() est appelé à
+  // CHAQUE sortie de rebuild(), jamais laissée périmer. Sans ce cache,
+  // height() -- appelé une fois PAR RANGÉE par HtmlPage::paint() -- resommerait
+  // tous les blocs à chaque rangée peinte.
+  void reindex() {
+    size_t n = 0;
+    for (const Block& b : blocks_) n += b.rows.size();
+    hauteur_ = static_cast<uint32_t>(n);
+  }
 
   std::vector<Block> blocks_;
   uint32_t rebuilt_ = 0;
+  uint32_t hauteur_ = 0;
 };
 
 }  // namespace sshos::web::paint

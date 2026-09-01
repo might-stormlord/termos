@@ -1,6 +1,5 @@
 #include "web/paint/reading_mode.hpp"
 
-#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,72 +14,254 @@ namespace {
 // PlainTextPage (page.cpp) : C0, DEL et C1. Ne PAS élargir aux marques
 // combinantes -- elles aussi de largeur 0, mais légitimes.
 bool is_control(char32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp < 0xA0); }
-bool is_space(char32_t cp) { return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\f' || cp == '\r'; }
+bool is_space(char32_t cp) {
+  return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\f' || cp == '\r';
+}
 
-// LES PROPRIÉTAIRES DE BLOC -- §10.2, tâche 7. Les enfants DIRECTS de <body>
-// qui peignent quelque chose : un Élément, et ni style, ni title, ni script
-// (§10.3 -- MÊME LISTE que le saut de gather() ci-dessous, dupliquée à dessein,
-// voir la décision transverse n° 5 du plan de jalon).
-//
-// ⚠️ CRITÈRE PUREMENT STRUCTUREL, JAMAIS UN gather() DE CONTENU. rebuild()
-// l'appelle AVANT même son premier in.poll(), donc SANS Interrupt : une liste
-// tronquée par une interruption survenue ICI romprait l'identité des blocs
-// d'un appel au suivant -- resize_owners() perdrait des blocs déjà bâtis et
-// correctement estampillés, sur la seule foi d'une liste incomplète. C'est
-// aussi ce qui garde block_owners() bon marché À CHAQUE appel de rebuild(),
-// y compris ceux qu'aucune mutation ni changement de largeur ne rend utiles.
-//
-// Un enfant dont le texte est entièrement blanc (ou vide) reste dans cette
-// liste : c'est build_block(), plus bas, qui lui donne ZÉRO rangée -- ni
-// contenu ni séparateur -- exactement comme l'ancien `continue` du corps
-// d'avant cette tâche le faisait disparaître entièrement de la liste
-// d'affichage.
-std::vector<dom::NodeId> block_owners(const dom::Document& doc) {
-  std::vector<dom::NodeId> out;
-  const dom::NodeId body = doc.body();
-  if (!body.valid()) return out;   // page vide : aucun propriétaire
-  for (std::optional<dom::NodeId> c = doc.first_child(body); c; c = doc.next_sibling(*c)) {
-    const std::optional<dom::NodeKind> k = doc.kind(*c);
-    if (!k || *k != dom::NodeKind::Element) continue;
-    const std::optional<std::string_view> nom = doc.local_name(*c);
-    if (nom && (*nom == "style" || *nom == "title" || *nom == "script")) continue;
-    out.push_back(*c);
-  }
-  return out;
+// ⚠️ RECOPIÉ DE `web/html/tree_builder.cpp` (tâche 6), ET C'EST OBLIGATOIRE,
+// PAS UN OUBLI D'EXTRACTION : l'original y vit dans un espace de noms ANONYME,
+// donc invisible d'une autre unité de traduction, et l'EXPORTER créerait
+// l'arête `web/paint -> web/html`, que `couches.py` interdit (§4.3, onzième
+// arête). Trois lignes recopiées contre une arête interdite : la copie gagne.
+bool is_heading(std::string_view n) {
+  return n.size() == 2 && n[0] == 'h' && n[1] >= '1' && n[1] <= '6';
+}
+
+// LES ÉLÉMENTS EN LIGNE que le §10.3 nomme, plus ceux qui entrent dans l'arbre
+// sans peindre de boîte à eux (img/meta/link/base/wbr : rien au J2, faute de
+// contenu qu'ils portent eux-mêmes ici -- <img> peint au J6, mais tant qu'il
+// n'a pas de contenu textuel, le classer bloc lui donnerait une rangée VIDE et
+// un interligne parasite à chaque occurrence).
+// ⚠️ C'EST UNE LISTE POSITIVE, ET C'EST LA SEULE FORME QUI TIENT (voir
+// is_block_name ci-dessous).
+bool is_inline_name(std::string_view n) {
+  return n == "a" || n == "em" || n == "i" || n == "strong" || n == "b" || n == "code" ||
+         n == "kbd" || n == "samp" || n == "span" || n == "br" || n == "img" || n == "meta" ||
+         n == "link" || n == "base" || n == "wbr";
+}
+
+// CE QUI NE PEINT RIEN : <head> et TOUT ce qu'il contient, plus <style>,
+// <title>, <script> et <textarea> où qu'ils soient.
+// ⚠️ <script> EST ICI AU J2 ET IL EN SORT À LA TÂCHE 9, où il gagne sa rangée
+// « ⟨script ignoré⟩ ». CE COMMENTAIRE DOIT ÊTRE RETIRÉ CE JOUR-LÀ.
+bool is_skipped_name(std::string_view n) {
+  return n == "head" || n == "style" || n == "title" || n == "script" || n == "textarea" ||
+         n == "noscript";
+}
+
+// LES ÉLÉMENTS DE BLOC du §10.3 : TOUT ce qui n'est ni en ligne ni écarté.
+// `div` et l'élément INCONNU en sont : c'est la même règle que « conteneur
+// transparent » (§7.4 règle 5) -- transparent pour l'IMBRICATION, jamais pour
+// le découpage en blocs. Un <div> qui ne contient que des <p> produit un bloc
+// VIDE et ses enfants produisent les leurs.
+bool is_block_name(std::string_view n) { return !is_inline_name(n) && !is_skipped_name(n); }
+
+bool is_list(std::string_view n) { return n == "ul" || n == "ol"; }
+
+// LES QUATRE ATTRIBUTS EN LIGNE du §10.3, et rien d'autre.
+uint16_t inline_attr(std::string_view n) {
+  if (n == "em" || n == "i") return sshos::attr::Italic;
+  if (n == "strong" || n == "b") return sshos::attr::Bold;
+  if (n == "code" || n == "kbd" || n == "samp") return sshos::attr::Reverse;
+  return 0;
 }
 
 }  // namespace
 
-// UN SEGMENT PAR RANGÉE À CETTE TÂCHE : il n'y a pas encore d'emphase en ligne
-// (em/strong/code : tâche 8), donc pas de changement de style à l'intérieur
-// d'une rangée. Le jour où il y en aura, c'est CE point qui se coupe en
-// plusieurs segments -- et col_source est déjà PAR SEGMENT pour ça.
-RowLine ReadingModeBuilder::make_row(const std::vector<Glyph>& g, size_t debut, size_t fin,
-                                     dom::NodeId owner) {
-  Segment s;
-  s.node = owner;
-  for (size_t i = debut; i < fin; ++i) {
-    s.text += encode_utf8(g[i].ch);
-    for (int w = 0; w < g[i].width; ++w) s.col_source.push_back(g[i].offset);
+// LES SEGMENTS SE FERMENT SUR UN CHANGEMENT DE STYLE OU DE NŒUD, jamais sur un
+// nombre de caractères : c'est ce qui garde Segment::node utilisable par
+// node_at() et par link_at() (tâche 11). Une décoration (indent, préfixe,
+// marqueur, filet) porte toujours (Style{}, kNullNode) et `kNoSource` : elle
+// ne peut donc jamais se fondre dans un segment de contenu réel, qui porte
+// toujours un nœud valide.
+void ReadingModeBuilder::push_glyph(RowLine& row, const Glyph& g) {
+  if (row.segments.empty() || !(row.segments.back().style == g.style) ||
+      !(row.segments.back().node == g.node)) {
+    row.segments.push_back(Segment{"", g.style, {}, g.node});
   }
-  RowLine r;
-  if (!s.text.empty()) r.segments.push_back(std::move(s));
-  return r;
+  Segment& s = row.segments.back();
+  s.text += encode_utf8(g.ch);
+  // UNE ENTRÉE PAR COLONNE RÉELLEMENT PEINTE : un glyphe pleine chasse en pose
+  // deux, une marque combinante (width == 0) n'en pose aucune -- elle reste
+  // dans le texte du segment sans consommer de colonne, exactement le
+  // contrat de PlainTextPage::Row::col_offset (page.cpp).
+  for (int i = 0; i < g.width; ++i) s.col_source.push_back(g.offset);
 }
 
-// REPRISE MI-NŒUD TEXTE (tour de correction 1) : reprend le décodage de
-// `r.noeud_texte` à `r.position` -- EXACTEMENT le corps de l'ancien
-// `gather()` (tâche 7, §C2 de la revue de la tâche 2), sauf que `p` et
-// `espace_en_attente` viennent de `r` et y sont laissés à jour si
-// l'interruption tombe ici, plutôt que perdus au retour de la fonction.
+void ReadingModeBuilder::push_deco(RowLine& row, char32_t cp) {
+  Glyph g;
+  g.ch = cp;
+  g.width = char_width(cp);
+  g.offset = kNoSource;
+  g.style = sshos::Style{};
+  g.node = dom::kNullNode;
+  push_glyph(row, g);
+}
+
+void ReadingModeBuilder::push_deco_str(RowLine& row, const std::string& s) {
+  size_t p = 0;
+  while (p < s.size()) {
+    char32_t cp = 0;
+    p += utf8_decode(s, p, cp);
+    push_deco(row, cp);
+  }
+}
+
+// LA RETRAIT SUSPENDU : le marqueur ne va que sur la PREMIÈRE rangée du bloc ;
+// les suivantes reçoivent sa largeur EN ESPACES -- sans lui, la continuation
+// revient sous l'indentation nue et la puce ne veut plus rien dire.
+// L'indentation et le préfixe de citation, eux, sont posés sur CHAQUE rangée.
+RowLine ReadingModeBuilder::make_row(const BlockContext& ctx, bool premiere,
+                                     const std::vector<Glyph>& glyphes, size_t debut,
+                                     size_t fin) {
+  RowLine row;
+  for (uint16_t i = 0; i < ctx.indent; ++i) push_deco(row, U' ');
+  push_deco_str(row, ctx.prefix);
+  if (!ctx.marker.empty()) {
+    if (premiere) {
+      push_deco_str(row, ctx.marker);
+    } else {
+      const int large = sshos::text_cells(ctx.marker);
+      for (int i = 0; i < large; ++i) push_deco(row, U' ');
+    }
+  }
+  for (size_t i = debut; i < fin; ++i) {
+    if (glyphes[i].hard_break) continue;  // ne devrait pas arriver : garde de securite
+    push_glyph(row, glyphes[i]);
+  }
+  return row;
+}
+
+// LES PROPRIÉTAIRES DE BLOC, PILE EXPLICITE, JAMAIS UNE RÉCURSION -- un
+// document hostile de 2^20 <div> imbriqués (kMaxNodes) déborderait la pile
+// d'appel. `body` LUI-MÊME EST TOUJOURS PROPRIÉTAIRE, EN TÊTE : c'est lui qui
+// porte le texte nu d'un document sans balise, et le contenu en ligne
+// directement sous lui quand aucun enfant de bloc ne l'encadre.
 //
-// ⚠️ LE NŒUD A PU MOURIR ENTRE DEUX TENTATIVES : improbable (la marque
-// aurait déjà rendu ce bloc périmé pour une autre raison, donc reparti à
-// zéro plus haut dans rebuild()), mais un `std::optional` vide ne se
-// déréférence jamais -- on traite l'absence comme « ce nœud est fini » et on
-// continue le parcours, jamais un plantage.
-bool ReadingModeBuilder::continuer_noeud_texte(const dom::Document& doc, Interrupt& in,
-                                               Reprise& r) {
+// ⚠️ ORDRE DE DOCUMENT, DIT UNE FOIS. En dépilant `n`, on l'ENREGISTRE
+// D'ABORD (s'il est de bloc), PUIS on empile SES enfants EN ORDRE INVERSE
+// pour les dépiler dans l'ordre du document. Une première rédaction de cette
+// tâche empilait le résultat pendant l'ÉNUMÉRATION des enfants d'un nœud,
+// dans le MÊME ordre inversé que la pile elle-même -- ce qui donne l'ordre du
+// document À L'INTÉRIEUR d'un même niveau, mais rend les FRÈRES eux-mêmes en
+// ordre INVERSE dès qu'aucun d'eux n'a de descendant de bloc (le cas le plus
+// courant : `<h1>…</h1><p>…</p>` en ressortait `<p>` avant `<h1>`, prouvé par
+// une simulation Python avant d'écrire une ligne de C++). Enregistrer au
+// dépilement, jamais à l'empilement, est la forme qui ne s'inverse jamais.
+//
+// ⚠️ ON DESCEND DANS TOUT ÉLÉMENT NON ÉCARTÉ, BLOC OU EN LIGNE : un bloc peut
+// être niché sous un habillage en ligne mal formé (`<em><div>…</div></em>`),
+// et seul le walk_inline() de gather() s'arrête à la frontière de bloc -- ici,
+// on cherche TOUS les blocs, à quelque profondeur que ce soit.
+std::vector<dom::NodeId> ReadingModeBuilder::block_owners(const dom::Document& doc) {
+  std::vector<dom::NodeId> out;
+  const dom::NodeId body = doc.body();
+  if (!body.valid()) return out;
+  std::vector<dom::NodeId> pile{body};
+  while (!pile.empty()) {
+    const dom::NodeId n = pile.back();
+    pile.pop_back();
+    if (n != body) {
+      const std::optional<std::string_view> nom = doc.local_name(n);
+      if (nom && is_block_name(*nom)) out.push_back(n);
+    }
+    std::vector<dom::NodeId> enfants;
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+      if (doc.kind(*c) != dom::NodeKind::Element) continue;
+      const std::optional<std::string_view> nom = doc.local_name(*c);
+      if (nom && is_skipped_name(*nom)) continue;
+      enfants.push_back(*c);
+    }
+    for (size_t i = enfants.size(); i > 0; --i) pile.push_back(enfants[i - 1]);
+  }
+  out.insert(out.begin(), body);
+  return out;
+}
+
+// LE CONTEXTE HÉRITÉ D'UN BLOC.
+//
+// ⚠️ L'INDENTATION DE LISTE COMPTE LES <li> ANCÊTRES, JAMAIS LES <ul>/<ol>
+// ANCÊTRES. Une première rédaction (recopiée du brief) comptait chaque
+// ancêtre `is_list()` : elle donnait un retrait de 2 à un <li> de PREMIER
+// niveau, directement sous son <ul> -- faux, prouvé par
+// web_paint_reading_mode_a_list_hangs_its_continuation_rows, qui attend
+// « • alpha », SANS ESPACE EN TÊTE. Le retrait visuel d'un niveau 1 vient
+// ENTIÈREMENT de son propre marqueur ; ce n'est qu'un niveau d'imbrication
+// PLUS PROFOND -- un <li> sous un <li> -- qui doit pousser de 2 de plus. Une
+// simulation Python des deux formes, avant d'écrire le C++, a confirmé
+// laquelle des deux tient contre les trois cas de test de la liste imbriquée.
+BlockContext ReadingModeBuilder::context_of(const dom::Document& doc, dom::NodeId owner,
+                                            bool premier) {
+  BlockContext ctx;
+  const std::string_view nom = doc.local_name(owner).value_or(std::string_view{});
+
+  if (is_heading(nom)) {
+    ctx.attrs |= sshos::attr::Bold;
+    ctx.rule_under = (nom == "h1" || nom == "h2");
+  }
+  if (nom == "pre") ctx.pre = true;
+  if (nom == "hr") ctx.fill_rule = true;
+  if (is_list(nom)) ctx.is_list_container = true;
+
+  // LE MARQUEUR D'UN <li> : « • » sous ul, « N. » sous ol, N compté parmi les
+  // <li> FRÈRES. Le compte se refait à chaque reconstruction plutôt que
+  // d'être gardé : un compteur mémorisé serait un second état à invalider.
+  if (nom == "li") {
+    const std::optional<dom::NodeId> parent = doc.parent(owner);
+    const bool ordonnee =
+        parent && doc.local_name(*parent) && *doc.local_name(*parent) == "ol";
+    if (ordonnee) {
+      uint32_t rang = 0;
+      for (std::optional<dom::NodeId> c = doc.first_child(*parent); c;
+           c = doc.next_sibling(*c)) {
+        if (doc.kind(*c) == dom::NodeKind::Element && doc.local_name(*c) &&
+            *doc.local_name(*c) == "li") {
+          ++rang;
+        }
+        if (*c == owner) break;
+      }
+      ctx.marker = std::to_string(rang) + ". ";
+    } else {
+      ctx.marker = "\xe2\x80\xa2 ";  // U+2022 BULLET, espace
+    }
+  }
+
+  // LE RETRAIT ET LE PRÉFIXE, par remontée. La remontée s'arrête à <body>.
+  bool dans_li = false;
+  for (std::optional<dom::NodeId> a = doc.parent(owner); a; a = doc.parent(*a)) {
+    const std::optional<std::string_view> an = doc.local_name(*a);
+    if (!an) break;
+    if (*an == "body" || *an == "html") break;
+    if (*an == "li") {
+      dans_li = true;
+      ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
+    }
+    if (*an == "blockquote") {
+      ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
+      ctx.prefix = "\xe2\x94\x82 " + ctx.prefix;  // U+2502, prefixe le plus EXTERIEUR en tete
+    }
+  }
+  if (nom == "blockquote") {
+    ctx.indent = static_cast<uint16_t>(ctx.indent + 2);
+    ctx.prefix += "\xe2\x94\x82 ";
+  }
+
+  // LA RÈGLE DE L'INTERLIGNE, TROIS CLAUSES ICI (la quatrième se décide dans
+  // build_block(), une fois le nombre de rangées connu) :
+  //   (1) positionnelle -- jamais devant le premier bloc du document ;
+  //   (2) un <li> ne porte jamais d'interligne, il s'enchaîne à son frère ;
+  //   (3) une liste imbriquée n'ouvre pas de ligne blanche EN PLEIN MILIEU
+  //       d'une autre liste -- seule une liste de PREMIER niveau (pas
+  //       `dans_li`) reçoit l'interligne qui la sépare de ce qui précède.
+  ctx.leading_blank = !premier && nom != "li" && !(is_list(nom) && dans_li);
+  return ctx;
+}
+
+// REPRISE MI-NŒUD TEXTE : reprend le décodage de `r.noeud_texte` à
+// `r.position`. Distingue verbatim (<pre>, tabulation développée, `\n` ->
+// saut forcé) de prose (espaces réduits, un seul espace par suite).
+bool ReadingModeBuilder::continuer_noeud_texte(const dom::Document& doc, const BlockContext& ctx,
+                                               Interrupt& in, Reprise& r) const {
   const dom::NodeId n = r.noeud_texte;
   const std::optional<std::string_view> d_opt = doc.data(n);
   if (!d_opt) {
@@ -95,223 +276,375 @@ bool ReadingModeBuilder::continuer_noeud_texte(const dom::Document& doc, Interru
     const size_t used = utf8_decode(d, p, cp);
     const size_t off = base + p;
     p += used;
-    if (is_space(cp)) {
-      // ESPACES RÉDUITS : une suite entière devient UN espace, et il porte le
-      // décalage du PREMIER -- c'est ce qui garde source_at() pointé sur le
-      // début de la suite plutôt qu'au milieu.
-      if (!r.espace_en_attente && !r.glyphes.empty()) {
-        r.espace_en_attente = true;
-        r.glyphes.push_back(Glyph{U' ', 1, off});
+
+    if (ctx.pre) {
+      if (cp == U'\n') {
+        Glyph g;
+        g.hard_break = true;
+        g.offset = kNoSource;
+        r.glyphes.push_back(g);
+        r.col_pre = 0;
+      } else if (cp == U'\t') {
+        // LA TABULATION VA AU MULTIPLE DE 8 SUIVANT, compté depuis le début
+        // de la rangée courante -- une cellule qui la porterait serait
+        // invisible ET insélectionnable (char_width('\t') == 0). Les
+        // espaces qui la simulent sont DÉCORATIFS (kNoSource) : un octet de
+        // tabulation ne correspond à AUCUN d'entre eux en particulier.
+        const size_t n_espaces = 8 - (r.col_pre % 8);
+        for (size_t k = 0; k < n_espaces; ++k) {
+          Glyph g;
+          g.ch = U' ';
+          g.width = 1;
+          g.offset = kNoSource;
+          r.glyphes.push_back(g);
+        }
+        r.col_pre += n_espaces;
+      } else {
+        const char32_t vu = is_control(cp) ? char32_t(0xFFFD) : cp;
+        Glyph g;
+        g.ch = vu;
+        g.width = char_width(vu);
+        g.offset = off;
+        g.style = r.style_texte;
+        g.node = n;
+        r.glyphes.push_back(g);
+        r.col_pre += static_cast<size_t>(g.width < 0 ? 0 : g.width);
       }
-      continue;
+    } else {
+      const bool debut = r.glyphes.empty() || r.glyphes.back().hard_break;
+      if (is_space(cp)) {
+        if (!r.espace_en_attente && !debut) {
+          r.espace_en_attente = true;
+          Glyph g;
+          g.ch = U' ';
+          g.width = 1;
+          g.offset = off;
+          g.style = r.style_texte;
+          g.node = n;
+          r.glyphes.push_back(g);
+        }
+      } else {
+        r.espace_en_attente = false;
+        const char32_t vu = is_control(cp) ? char32_t(0xFFFD) : cp;
+        Glyph g;
+        g.ch = vu;
+        g.width = char_width(vu);
+        g.offset = off;
+        g.style = r.style_texte;
+        g.node = n;
+        r.glyphes.push_back(g);
+      }
     }
-    r.espace_en_attente = false;
-    if (is_control(cp)) cp = 0xFFFD;
-    r.glyphes.push_back(Glyph{cp, char_width(cp), off});
+
     // LE DÉCODAGE EST DÉJÀ UNE BOUCLE LONGUE : céder la main ici borne aussi
-    // tout ce qui suit, le repli ne travaillant que sur des glyphes déjà
-    // décodés. Même ruling que T7-R3 du J1.
+    // tout ce qui suit -- MÊME GRAIN que la tâche 7 (`continuer_noeud_texte`
+    // originale), sur lequel repose la convergence sous rafale continue de
+    // `Stop` (web_paint_reading_mode_an_ordinary_paragraph_survives_a_
+    // continuous_burst) et la reprise exacte à l'octet en plein milieu d'une
+    // séquence UTF-8 (`p` et `espace_en_attente` sont déjà à jour dans `r`).
     in.poll();
-    // `p` ET `espace_en_attente` SONT DÉJÀ À JOUR DANS `r` : la reprise est
-    // exacte, jamais un octet perdu ni rejoué.
     if (in.stopped()) return false;
   }
-  r.noeud_texte = dom::kNullNode;   // ce nœud est FINI
+  r.noeud_texte = dom::kNullNode;
   return true;
 }
 
-// RASSEMBLE LE TEXTE D'UN SOUS-ARBRE, ESPACES RÉDUITS -- REPRENABLE.
+// RASSEMBLE LE CONTENU EN LIGNE D'UN BLOC, STYLÉ -- PILE EXPLICITE, REPRENABLE.
 //
-// ⚠️ PILE EXPLICITE, JAMAIS LA PILE D'APPEL, ET C'EST UNE DÉVIATION DU CORPS DE
-// LA TÂCHE 2 (constat C2 de la revue). Le corps écrivait `gather()` RÉCURSIVE,
-// d'un niveau de pile par niveau d'imbrication, sans aucune borne de
-// profondeur. Rien en amont ne borne la profondeur : `Loader::kMaxFileBytes`
-// vaut 8 Mio et `Document::kMaxNodes` vaut 2²⁰, donc le constructeur d'arbre
-// bâtit sans broncher un arbre profond de centaines de milliers de niveaux.
-// MESURÉ, `ulimit -s` = 8192 : `"<html><body>" + "<b>"×45000` -- 135 018
-// octets, soit 1,6 % du plafond que le chargeur accepte -- tuait le moteur en
-// SIGSEGV.
-//
-// ⚠️ UNE PILE EXPLICITE PLUTÔT QU'UN `kMaxDepth`, ET C'EST LE POINT : un
-// compteur de profondeur aurait TRONQUÉ le contenu au-delà de la borne, alors
-// que « le mode lecture NE PERD JAMAIS DE CONTENU » est un invariant que ce
-// fichier tient partout ailleurs (le glyphe plus large que la rangée passe
-// quand même). La pile explicite ne perd rien.
-//
-// L'ORDRE DE DOCUMENT EST CONSERVÉ AU JETON PRÈS : les enfants sont empilés
-// EN ORDRE INVERSE pour être dépilés dans l'ordre du document.
-// ⚠️ LE DÉCALAGE D'UN OCTET DE DONNÉE EST `span.begin + i`, ET CET INVARIANT
-// EST CELUI DU CONSTRUCTEUR D'ARBRE : un nœud Text est bâti par append_data()
-// à partir de jetons CONTIGUS, et aucune transformation (référence de
-// caractère, normalisation de fin de ligne) n'existe encore -- elles arrivent
-// à la tâche 5, et c'est LÀ qu'il faudra porter le décalage jeton par jeton.
-// ⚠️ CE COMMENTAIRE EST UNE DETTE NOMMÉE, à relire à la tâche 5.
-//
-// ⚠️ REPRENABLE DEPUIS LE TOUR DE CORRECTION 1 : `r.pile` porte la suite du
-// parcours, `r.noeud_texte`/`r.position` le nœud interrompu s'il y en a un.
-// Rend FAUX ssi interrompu -- `r` porte alors l'état exact pour reprendre.
-bool ReadingModeBuilder::continuer_rassemblement(const dom::Document& doc, Interrupt& in,
-                                                 Reprise& r) {
+// ⚠️ NE DESCEND JAMAIS DANS UN DESCENDANT DE BLOC : il a son propre Block, et
+// le traverser ici peindrait son texte DEUX FOIS. Descend en revanche dans
+// TOUT élément EN LIGNE, en accumulant le style (em/strong/code/a[href]) --
+// c'est ce qu'un appel récursif ferait porter par la pile d'appel ; ici il
+// vit dans chaque entrée de la pile explicite, pour survivre à l'arrêt.
+bool ReadingModeBuilder::continuer_rassemblement(const dom::Document& doc,
+                                                 const BlockContext& ctx, Interrupt& in,
+                                                 Reprise& r) const {
   if (r.noeud_texte.valid()) {
-    if (!continuer_noeud_texte(doc, in, r)) return false;
+    if (!continuer_noeud_texte(doc, ctx, in, r)) return false;
   }
-  std::vector<dom::NodeId> enfants;
   while (!r.pile.empty()) {
     if (in.stopped()) return false;
-    const dom::NodeId n = r.pile.back();
+    const Reprise::PileItem it = r.pile.back();
     r.pile.pop_back();
+    const dom::NodeId n = it.id;
 
     const std::optional<dom::NodeKind> k = doc.kind(n);
     if (!k) continue;
     if (*k == dom::NodeKind::Comment || *k == dom::NodeKind::DocumentType) continue;
-    if (*k == dom::NodeKind::Element) {
-      // `style`, `title` et les enfants du <head> ne peignent RIEN (§10.3). Au
-      // J2 la liste est courte parce que le tokeniseur n'a pas encore de
-      // RAWTEXT ; la tâche 8 la reprend en même temps que les autres éléments.
-      const std::optional<std::string_view> nom = doc.local_name(n);
-      if (nom && (*nom == "style" || *nom == "title" || *nom == "script")) continue;
-      enfants.clear();
-      for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
-        enfants.push_back(*c);
-      }
-      for (size_t i = enfants.size(); i-- > 0;) r.pile.push_back(enfants[i]);
+    if (*k == dom::NodeKind::Text) {
+      r.noeud_texte = n;
+      r.position = 0;
+      r.style_texte = it.style;
+      if (!continuer_noeud_texte(doc, ctx, in, r)) return false;
       continue;
     }
-    if (*k != dom::NodeKind::Text) continue;
+    if (*k != dom::NodeKind::Element) continue;
+    const std::optional<std::string_view> nom_opt = doc.local_name(n);
+    if (!nom_opt) continue;
+    const std::string_view nom = *nom_opt;
+    if (is_skipped_name(nom)) continue;
+    if (nom == "br") {
+      // br FORCE une nouvelle rangée -- un marqueur, jamais du contenu peint.
+      Glyph g;
+      g.hard_break = true;
+      g.offset = kNoSource;
+      r.glyphes.push_back(g);
+      if (ctx.pre) r.col_pre = 0;
+      continue;
+    }
+    if (is_block_name(nom)) continue;  // frontiere de bloc : un AUTRE Block s'en charge
 
-    r.noeud_texte = n;
-    r.position = 0;
-    if (!continuer_noeud_texte(doc, in, r)) return false;
+    sshos::Style fils = it.style;
+    fils.attrs = static_cast<uint16_t>(fils.attrs | inline_attr(nom));
+    // a[href] : SOULIGNÉ EN PERMANENCE (§12 du maître, règle 4 -- `:hover`
+    // est impossible et ne le sera jamais).
+    if (nom == "a" && doc.attr(n, "href")) fils.attrs |= sshos::attr::Underline;
+
+    std::vector<dom::NodeId> enfants;
+    for (std::optional<dom::NodeId> c = doc.first_child(n); c; c = doc.next_sibling(*c)) {
+      enfants.push_back(*c);
+    }
+    for (size_t i = enfants.size(); i > 0; --i) {
+      r.pile.push_back(Reprise::PileItem{enfants[i - 1], fils});
+    }
+  }
+  return true;
+}
+
+// LE REPLI, REPRENABLE PAR RANGÉE. UNIFIE `<pre>` (BRUTAL, verbatim, jamais
+// d'absorption d'espace) et LA PROSE (GREEDY sur frontière de mots, espace de
+// coupure absorbé) : les deux partagent la MÊME logique de saut forcé
+// (`hard_break`, issu d'un `<br>` ou d'un `\n` de <pre>) -- un saut qui
+// termine une rangée déjà accumulée est absorbé SANS rangée vide
+// supplémentaire ; un saut rencontré EN TÊTE d'itération (deux sauts
+// consécutifs, ou un saut en tout début de bloc) EN PRODUIT une, VIDE.
+bool ReadingModeBuilder::continuer_repli(const BlockContext& ctx, uint16_t cols, bool pre,
+                                         Interrupt& in, Reprise& r, Block& out) {
+  const uint16_t sc = (cols == 0) ? 1 : cols;
+  const uint16_t marqueur_l = static_cast<uint16_t>(sshos::text_cells(ctx.marker));
+  const uint16_t prefixe_l = static_cast<uint16_t>(sshos::text_cells(ctx.prefix));
+  const uint16_t deco_l = static_cast<uint16_t>(ctx.indent + prefixe_l + marqueur_l);
+  // PLANCHER À 1 : au bord le plus étroit, le retrait d'une citation dépasse
+  // la rangée elle-même -- la décoration se peint quand même en entier (elle
+  // n'est jamais tronquée), et le CONTENU garde toujours au moins une colonne
+  // pour progresser (question ouverte n° 4, §18 : rien ne se perd).
+  const uint16_t large = (sc > deco_l) ? static_cast<uint16_t>(sc - deco_l) : uint16_t(1);
+
+  const std::vector<ReadingModeBuilder::Glyph>& g = r.glyphes;
+  size_t& i = r.position_repli;
+  while (i < g.size()) {
+    if (g[i].hard_break) {
+      // Rangée VIDE : un saut en tête d'itération -- soit en tout début de
+      // bloc, soit deux sauts consécutifs (une ligne blanche voulue).
+      out.rows.push_back(make_row(ctx, out.rows.empty(), g, i, i));
+      ++i;
+      in.poll();
+      if (in.stopped()) return false;
+      continue;
+    }
+
+    size_t largeur = 0, fin = i, derniere_coupe = 0;
+    bool coupe_trouvee = false, deborde = false;
+    while (fin < g.size() && !g[fin].hard_break) {
+      const size_t w = static_cast<size_t>(g[fin].width < 0 ? 0 : g[fin].width);
+      if (largeur + w > large) {
+        deborde = true;
+        break;
+      }
+      largeur += w;
+      ++fin;
+      if (!pre && fin < g.size() && !g[fin].hard_break && g[fin].ch == U' ') {
+        derniere_coupe = fin;
+        coupe_trouvee = true;
+      }
+    }
+    // REPLI GREEDY SUR FRONTIÈRE DE MOT (prose SEULEMENT) : si la rangée
+    // déborde et qu'une coupure a été vue, on recule jusqu'à elle. En <pre>,
+    // la coupe reste BRUTALE, à la colonne, quoi qu'il arrive.
+    if (!pre && deborde && coupe_trouvee && derniere_coupe > i) fin = derniere_coupe;
+    // UN GLYPHE (OU UN MOT) PLUS LARGE QUE LA RANGÉE PASSE QUAND MÊME : le
+    // mode lecture ne perd JAMAIS de contenu -- sans cette garde, la boucle
+    // n'avancerait pas d'un seul glyphe et tournerait pour toujours.
+    if (fin == i) ++fin;
+
+    out.rows.push_back(make_row(ctx, out.rows.empty(), g, i, fin));
+    i = fin;
+    if (i < g.size() && g[i].hard_break) {
+      // Le saut qui termine CETTE rangée est absorbé silencieusement : ce
+      // n'est pas une rangée vide EN PLUS, c'est la fin de celle-ci.
+      ++i;
+    } else if (!pre) {
+      // L'ESPACE DE COUPURE DISPARAÎT, verbatim en <pre> : chaque espace y
+      // compte, il n'y a rien à absorber.
+      while (i < g.size() && !g[i].hard_break && g[i].ch == U' ') ++i;
+    }
+    in.poll();
+    if (in.stopped()) return false;
   }
   return true;
 }
 
 // BÂTIT UN SEUL BLOC, EN REPRENANT `en_cours_` LÀ OÙ IL EN ÉTAIT.
-// `b.owner`/`b.rows` sont déjà préparés par l'appelant (rebuild()) : soit ils
-// portent la reprise d'une tentative précédente, soit ils viennent d'être
-// remis à zéro pour un bloc neuf -- ce corps ne fait qu'AJOUTER des rangées.
 Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bool premier,
-                                     Interrupt& in, Block& b) {
-  // TÂCHE 8 (la règle de l'interligne) : `premier` entre déjà dans la
-  // condition de péremption de rebuild() (b.built_at_first) ; ce corps-ci ne
-  // le lit pas encore -- il n'y a pas d'interligne à omettre au J2.
-  (void)premier;
+                                     bool dernier, bool contenu_avant, Interrupt& in, Block& b) {
+  const BlockContext ctx = context_of(doc, b.owner, premier);
+  Reprise& r = *en_cours_;
 
-  Reprise& r = *en_cours_;  // posé par rebuild() avant l'appel
-
-  if (!r.rassemblement_fini) {
-    if (!continuer_rassemblement(doc, in, r)) return Halt::Stopped;
-    r.rassemblement_fini = true;
-    // ESPACES DE BORD, UNE SEULE FOIS -- à la transition rassemblement ->
-    // repli, jamais répétée sur une reprise du repli lui-même : un bloc
-    // réduit à des blancs (le retour à la ligne entre deux balises d'un
-    // fichier formaté à la main) ne produit AUCUNE rangée.
-    while (!r.glyphes.empty() && r.glyphes.front().ch == U' ') r.glyphes.erase(r.glyphes.begin());
-    while (!r.glyphes.empty() && r.glyphes.back().ch == U' ') r.glyphes.pop_back();
-    if (r.glyphes.empty()) return Halt::Done;   // NI CONTENU NI SÉPARATEUR
+  // <hr> : LA RANGÉE EST LE FILET, PLEINE LARGEUR, ET C'EST TOUT LE BLOC --
+  // aucun contenu à rassembler, donc aucune reprise à porter : coût borné par
+  // `cols`, jamais par la taille du document.
+  if (ctx.fill_rule) {
+    b.rows.clear();
+    RowLine filet;
+    for (uint16_t x = 0; x < cols; ++x) push_deco(filet, U'─');
+    b.rows.push_back(std::move(filet));
+    if (ctx.leading_blank) b.rows.insert(b.rows.begin(), RowLine{});
+    if (dernier && (contenu_avant || !b.rows.empty())) b.rows.push_back(RowLine{});
+    return Halt::Done;
   }
 
-  // UN CHANGEMENT DE LARGEUR ENTRE DEUX TENTATIVES DU MÊME BLOC (un second
-  // redimensionnement pendant la même rafale) : SEUL le repli redémarre --
-  // le rassemblement ne dépend pas de `cols` et reste valide tel quel.
+  // PHASE 1 : RASSEMBLEMENT, SEMÉ UNE SEULE FOIS (`amorce`) avec le style de
+  // base du bloc -- Bold pour un titre, 0 sinon.
+  if (!r.amorce) {
+    sshos::Style base;
+    base.attrs = ctx.attrs;
+    std::vector<dom::NodeId> enfants;
+    for (std::optional<dom::NodeId> c = doc.first_child(b.owner); c; c = doc.next_sibling(*c)) {
+      enfants.push_back(*c);
+    }
+    for (size_t i = enfants.size(); i > 0; --i) {
+      r.pile.push_back(Reprise::PileItem{enfants[i - 1], base});
+    }
+    r.amorce = true;
+  }
+
+  if (!r.rassemblement_fini) {
+    if (!continuer_rassemblement(doc, ctx, in, r)) return Halt::Stopped;
+    r.rassemblement_fini = true;
+    // ESPACES DE BORD, UNE SEULE FOIS -- jamais en <pre> (verbatim).
+    if (!ctx.pre) {
+      while (!r.glyphes.empty() && !r.glyphes.front().hard_break &&
+             r.glyphes.front().ch == U' ') {
+        r.glyphes.erase(r.glyphes.begin());
+      }
+      while (!r.glyphes.empty() && !r.glyphes.back().hard_break && r.glyphes.back().ch == U' ') {
+        r.glyphes.pop_back();
+      }
+    }
+  }
+
+  // PHASE 2 : REPLI. Un changement de largeur entre deux tentatives ne rejette
+  // que cette phase -- le rassemblement, lui, ne dépend pas de `cols`.
   if (r.cols != cols) {
     r.position_repli = 0;
     b.rows.clear();
     r.cols = cols;
   }
-  const uint16_t sc = (cols == 0) ? 1 : cols;  // même garde que PlainTextPage::layout()
 
-  const std::vector<Glyph>& glyphes = r.glyphes;
-  size_t& i = r.position_repli;
-  while (i < glyphes.size()) {
-    // REPLI GREEDY SUR LES FRONTIÈRES DE MOTS, coupe brutale si un mot seul
-    // dépasse la largeur -- le mode lecture NE PERD JAMAIS DE CONTENU.
-    size_t largeur = 0;
-    size_t fin = i;
-    size_t derniere_coupe = 0;
-    while (fin < glyphes.size()) {
-      const size_t w = static_cast<size_t>(glyphes[fin].width);
-      if (largeur + w > sc) break;
-      largeur += w;
-      ++fin;
-      if (fin < glyphes.size() && glyphes[fin].ch == U' ') derniere_coupe = fin;
-    }
-    if (fin < glyphes.size() && derniere_coupe > i) fin = derniere_coupe;
-    if (fin == i) ++fin;  // un seul glyphe plus large que la rangée : il passe quand même
-    b.rows.push_back(make_row(glyphes, i, fin, r.owner));
-    i = fin;
-    while (i < glyphes.size() && glyphes[i].ch == U' ') ++i;  // l'espace de coupure est absorbé
-    in.poll();
-    // `i` EST DÉJÀ À JOUR DANS `r.position_repli`, ET `b.rows` DÉJÀ POUSSÉ :
-    // LE BLOC PARTIEL, PAS ESTAMPILLÉ PAR L'APPELANT, MAIS PAS PERDU NON PLUS.
-    if (in.stopped()) return Halt::Stopped;
+  if (r.glyphes.empty()) {
+    // NI CONTENU NI SÉPARATEUR (un bloc réduit à des blancs) -- sauf la
+    // rangée vide de l'interligne, posée plus bas si la quatrième clause
+    // (propriétaire de liste) le demande.
+  } else if (!continuer_repli(ctx, cols, ctx.pre, in, r, b)) {
+    return Halt::Stopped;
   }
-  // UNE RANGÉE VIDE PAR BLOC, EN QUEUE ET NON EN TÊTE : elle appartient au
-  // bloc, donc elle survit à la reconstruction sélective de cette tâche sans
-  // qu'un séparateur orphelin traîne devant le premier bloc.
-  b.rows.push_back(RowLine{});
+
+  if (ctx.rule_under && !b.rows.empty()) {
+    RowLine filet;
+    for (uint16_t x = 0; x < cols; ++x) push_deco(filet, U'─');
+    b.rows.push_back(std::move(filet));
+  }
+
+  // LA QUATRIÈME CLAUSE DE L'INTERLIGNE : un <div> qui ne contient que des
+  // <p> ne doit PAS ouvrir de ligne blanche, mais un <ul>, qui n'a jamais de
+  // contenu à lui, DOIT porter celle qui sépare la liste de ce qui précède.
+  if (ctx.leading_blank && (!b.rows.empty() || ctx.is_list_container)) {
+    b.rows.insert(b.rows.begin(), RowLine{});
+  }
+
+  // LA RANGÉE DE FIN DE DOCUMENT (justifiée empiriquement, voir
+  // Block::built_at_last) : le DERNIER propriétaire de block_owners() porte
+  // une rangée vide de queue, dès lors que LUI ou un bloc antérieur a produit
+  // du contenu -- jamais sur un document entièrement vide.
+  // Cas : web_paint_reading_mode_head_and_comments_paint_nothing (hauteur 2
+  // pour un unique bloc visible), web_paint_reading_mode_puts_a_blank_row_
+  // between_two_blocks (hauteur 4, PAS 3 : ni le seul interligne EN TÊTE des
+  // quatre clauses, ni une rangée de fin systématique par bloc, ne
+  // l'expliquent seuls).
+  if (dernier && (contenu_avant || !b.rows.empty())) {
+    b.rows.push_back(RowLine{});
+  }
   return Halt::Done;
 }
 
 Halt ReadingModeBuilder::rebuild(const dom::Document& doc, uint16_t cols, Interrupt& in,
                                  DisplayList& out) {
-  // ⚠️ IL N'Y A PAS DE out.clear(). Un changement de LARGEUR n'est PAS une
-  // mutation du DOM : le piloter par un vidage ferait qu'AUCUNE marque ne
-  // serait périmée et que rebuild() ne produirait RIEN -- ÉCRAN BLANC AU
-  // PREMIER REDIMENSIONNEMENT, en production, au J2.
-  // Cas : web_paint_reading_mode_a_width_change_rebuilds_every_block
-  //
-  // La liste des PROPRIÉTAIRES vient de l'arbre, pas de la liste : c'est elle
-  // qui décide combien de blocs existent, et dans quel ordre.
+  // ⚠️ IL N'Y A PAS DE out.clear(). Voir le commentaire de rebuild() dans
+  // reading_mode.hpp -- ÉCRAN BLANC AU PREMIER REDIMENSIONNEMENT sinon.
   const std::vector<dom::NodeId> proprietaires = block_owners(doc);
-  out.resize_owners(proprietaires);   // aligne blocs_ sur les propriétaires
+  out.resize_owners(proprietaires);
 
+  // ⚠️ « PREMIER » N'EST PAS L'INDICE 0, DEPUIS CETTE TÂCHE. block_owners()
+  // place désormais TOUJOURS <body> en tête (index 0), pour porter le texte
+  // nu d'un document sans balise -- mais <body> lui-même ne produit AUCUNE
+  // rangée dans le cas ordinaire (tous ses enfants directs sont des éléments
+  // de bloc). Si « premier » restait `i == 0`, le PREMIER bloc VISIBLE du
+  // document (un `<h1>` en tête, par exemple) se verrait à l'indice 1, donc
+  // PAS premier, et gagnerait une rangée vide au-dessus de lui -- faux : « un
+  // titre en tête de document commence à la rangée 0 » (§10.3, tâche 8).
+  // `contenu_deja_vu` piste, EN UNE PASSE, si un bloc d'indice STRICTEMENT
+  // inférieur a déjà produit une rangée -- que ce bloc vienne d'être rebâti
+  // ou qu'il ait été sauté (déjà à jour, son compte de rangées reste exact).
+  // Cas : web_paint_reading_mode_head_and_comments_paint_nothing,
+  // web_paint_reading_mode_wraps_a_paragraph_at_the_viewport_width.
+  // ⚠️ « DERNIER » -- SYMÉTRIQUE DE « PREMIER », voir Block::built_at_last.
+  // `contenu_deja_vu`, au moment où l'on atteint le DERNIER propriétaire,
+  // c'est `contenu_avant` : « un bloc STRICTEMENT antérieur a-t-il déjà
+  // produit une rangée ». Le dernier bloc lui-même peut encore en ajouter une
+  // (son propre contenu, ou son propre interligne) après ce point -- c'est
+  // pourquoi la décision de la rangée de fin, dans build_block(), regarde
+  // `contenu_avant || !b.rows.empty()` et non `contenu_avant` seul.
+  bool contenu_deja_vu = false;
   for (size_t i = 0; i < proprietaires.size(); ++i) {
     Block& b = out.block_at(i);
-    const bool premier = (i == 0);
+    const bool premier = !contenu_deja_vu;
+    const bool dernier = (i + 1 == proprietaires.size());
     const bool perime = b.owner != proprietaires[i] ||
                         doc.subtree_modified(proprietaires[i]) > b.built_at_revision ||
-                        b.built_at_cols != cols ||
-                        b.built_at_first != premier;
-    if (!perime) continue;
+                        b.built_at_cols != cols || b.built_at_first != premier ||
+                        b.built_at_last != dernier;
+    if (!perime) {
+      if (!b.rows.empty()) contenu_deja_vu = true;
+      continue;
+    }
 
-    // GRAIN DE L'INTERRUPTION : LA RANGÉE, plus un poll tous les kScanChunk
-    // glyphes À L'INTÉRIEUR d'une rangée -- exactement les deux grains de
-    // wrap_line() (page.cpp), et pour la même raison : ni le bloc seul (un
-    // <pre> de 8 Mio est UN bloc) ni le glyphe seul (une page de mille <p>
-    // courts) ne borne l'autre forme.
     in.poll();
-    if (in.stopped()) { out.reindex(); return Halt::Stopped; }
+    if (in.stopped()) {
+      out.reindex();
+      return Halt::Stopped;
+    }
 
-    // REPRISE INTRA-BLOC (tour de correction 1) : si `en_cours_` porte déjà
-    // CE propriétaire, une tentative précédente s'est arrêtée EN PLEIN
-    // MILIEU de ce bloc précis -- on continue son état tel quel, `b.rows`
-    // COMPRIS (déjà rempli des rangées de la tentative précédente). Sinon
-    // (bloc neuf, ou propriétaire qui a changé entre deux tentatives), on
-    // repart de zéro : nouvel état, `b.rows` vidé.
+    // REPRISE INTRA-BLOC : si `en_cours_` porte déjà CE propriétaire, on
+    // continue son état tel quel (`b.rows` compris). Sinon, on repart de
+    // zéro.
     if (!en_cours_ || en_cours_->owner != proprietaires[i]) {
       en_cours_.emplace();
       en_cours_->owner = proprietaires[i];
-      en_cours_->pile.push_back(proprietaires[i]);
       b.owner = proprietaires[i];
       b.rows.clear();
     }
 
-    if (build_block(doc, cols, premier, in, b) == Halt::Stopped) {
-      // ⚠️ LE BLOC PARTIEL N'EST PAS ESTAMPILLÉ : il reste périmé, et
-      // `en_cours_` porte désormais son état exact -- la PROCHAINE tentative
-      // reprend depuis là, elle ne refait pas ce qui est déjà fait.
+    if (build_block(doc, cols, premier, dernier, contenu_deja_vu, in, b) == Halt::Stopped) {
       out.reindex();
       return Halt::Stopped;
     }
-    // LE BLOC EST FINI : plus rien à reprendre pour lui.
     en_cours_.reset();
-    // ⚠️ LES TROIS ESTAMPILLES, ENSEMBLE. En oublier une fait boucler la
-    // reconstruction à chaque tour : la ligne de flottaison n'avance jamais.
     b.built_at_revision = doc.revision();
     b.built_at_cols = cols;
     b.built_at_first = premier;
+    b.built_at_last = dernier;
     out.note_rebuilt();
+    if (!b.rows.empty()) contenu_deja_vu = true;
   }
   out.reindex();
   return Halt::Done;

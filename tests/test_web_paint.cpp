@@ -40,12 +40,58 @@ struct Analysee {
   }
 };
 
-// Le texte d'une rangée de la liste, segments concaténés.
+// Le texte d'une rangée de la liste, segments concaténés, DÉCORATIONS
+// COMPRISES, sans les espaces de fin -- même convention que le brief de la
+// tâche 8 : aucune rangée produite par le repli ne se termine légitimement
+// par une espace peinte, donc ce trim n'affaiblit aucune assertion
+// existante, et il évite qu'un cas neuf doive compter des espaces de coupure
+// laissées en bout de rangée.
 std::string row_text(const DisplayList& l, uint32_t y) {
   std::string out;
+  if (y >= l.height()) return out;
   for (const Segment& s : l.row(y).segments) out += s.text;
+  while (!out.empty() && out.back() == ' ') out.pop_back();
   return out;
 }
+
+// Les attributs de la colonne x de la rangée y. `col_source` a UNE entrée par
+// colonne peinte : c'est lui qui donne la largeur d'un segment, jamais
+// text.size() -- un idéogramme fait deux colonnes pour trois octets.
+uint16_t attrs_at(const DisplayList& l, uint32_t y, uint16_t x) {
+  if (y >= l.height()) return 0;
+  uint16_t debut = 0;
+  for (const Segment& s : l.row(y).segments) {
+    const uint16_t large = static_cast<uint16_t>(s.col_source.size());
+    if (x < debut + large) return s.style.attrs;
+    debut = static_cast<uint16_t>(debut + large);
+  }
+  return 0;
+}
+
+// Analyse `src`, bâtit la liste d'affichage à `cols`, et GARDE les deux
+// vivants : `Document` n'est ni copiable ni déplaçable (document.hpp), donc
+// ce helper ne peut pas RENDRE un document -- il le CONTIENT.
+class Lu {
+ public:
+  Lu(std::string_view src, uint16_t cols) {
+    dom::Mutation mut(doc_);
+    html::HtmlParser p(mut, doc_.root());
+    p.append(src);
+    p.close();
+    Interrupt none;
+    // Alimenté en entier puis clos, Interrupt libre : la seule issue est Done.
+    CHECK(p.pump(none) == html::ParseStatus::Done);
+    Interrupt none2;
+    CHECK(builder_.rebuild(doc_, cols, none2, list_) == Halt::Done);
+  }
+  [[nodiscard]] const paint::DisplayList& list() const { return list_; }
+  [[nodiscard]] const dom::Document& doc() const { return doc_; }
+
+ private:
+  dom::Document doc_;
+  paint::ReadingModeBuilder builder_;
+  paint::DisplayList list_;
+};
 
 }  // namespace
 
@@ -60,7 +106,10 @@ TEST(web_paint_reading_mode_wraps_a_paragraph_at_the_viewport_width) {
   CHECK_EQ(row_text(l, 2), std::string("jumps over"));
   CHECK_EQ(row_text(l, 3), std::string("the lazy"));
   CHECK_EQ(row_text(l, 4), std::string("dog"));
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(1));
+  // 2, PAS 1, DEPUIS LA TÂCHE 8 : block_owners() place TOUJOURS <body> en
+  // tête (pour porter un document sans balise), et il compte comme un bloc
+  // rebâti même quand son propre contenu direct est vide.
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
 
   // UNE LARGEUR AUTRE DONNE UNE MISE EN PAGE AUTRE, et c'est le seul oracle
   // qui vaille pour un repli : comparer à une constante ne prouve pas que la
@@ -80,7 +129,9 @@ TEST(web_paint_reading_mode_puts_a_blank_row_between_two_blocks) {
   CHECK_EQ(row_text(l, 1), std::string(""));
   CHECK_EQ(row_text(l, 2), std::string("deux"));
   CHECK_EQ(l.height(), uint32_t(4));   // la rangée vide du second bloc compte
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
+  // 3, PAS 2, DEPUIS LA TÂCHE 8 : <body> compte comme un bloc rebâti en plus
+  // des deux <p>.
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(3));
 }
 
 TEST(web_paint_reading_mode_collapses_runs_of_whitespace) {
@@ -126,7 +177,9 @@ TEST(web_paint_reading_mode_paints_nothing_for_a_style_or_script_inside_the_body
   CHECK_EQ(row_text(l, 0), std::string("avant"));
   CHECK_EQ(row_text(l, 2), std::string("apres"));
   CHECK_EQ(l.height(), uint32_t(4));
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
+  // 3, PAS 2, DEPUIS LA TÂCHE 8 : <body> compte comme un bloc rebâti en plus
+  // des deux <p> (style/script/title dans le corps ne produisent pas de bloc).
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(3));
 }
 
 TEST(web_paint_reading_mode_never_emits_an_empty_block_for_stray_whitespace) {
@@ -144,7 +197,14 @@ TEST(web_paint_reading_mode_never_emits_an_empty_block_for_stray_whitespace) {
   CHECK_EQ(l.height(), uint32_t(4));
 }
 
-TEST(web_paint_text_in_range_skips_the_tags) {
+// ⚠️ RENOMMÉ DEPUIS LA TÂCHE 8 : le brief de la tâche 8 réécrit un cas NOMMÉ
+// À L'IDENTIQUE (`web_paint_text_in_range_skips_the_tags`, plus bas dans ce
+// fichier, avec &amp; et les décalages d'octets exacts) sans savoir que la
+// tâche 7 en avait déjà un sous ce nom -- une redéfinition, pas une
+// variante. Les deux couvrent des bords distincts (ici : les BORNES exactes
+// et la plage [0, taille) ; plus bas : la résolution d'une référence de
+// caractère), donc aucun des deux n'est retiré -- celui-ci est renommé.
+TEST(web_paint_text_in_range_skips_the_tags_and_the_bounds_are_exact) {
   // ⚠️ CE N'EST PAS source.substr(a, b - a). Sur `<b>gras</b>` la liste rend
   // « gras », JAMAIS la balise -- c'est toute la raison pour laquelle la
   // sélection lira la LISTE et non la source ni la grille. Sur un îlot pixel
@@ -184,8 +244,10 @@ TEST(web_paint_source_at_is_the_exact_reciprocal_of_the_painted_columns) {
   CHECK(!l.source_at(7, 0).has_value());
   CHECK(!l.source_at(0, 99).has_value());
 
-  // ET LE NŒUD, pour le clic de la tâche 11 : c'est le <p>, pas le Document.
-  CHECK(l.node_at(0, 0) == *p.doc.first_child(p.doc.body()));
+  // ET LE NŒUD, pour le clic de la tâche 11 : c'est le nœud TEXTE, PAS le
+  // <p> qui le porte, depuis la tâche 8 -- link_at() remontera parent()
+  // jusqu'à l'ancre (§12), ce qui rend cliquable un <strong> DANS un <a>.
+  CHECK(l.node_at(0, 0) == *p.doc.first_child(*p.doc.first_child(p.doc.body())));
   CHECK(l.node_at(7, 0) == sshos::web::dom::kNullNode);
   CHECK(l.node_at(0, 99) == sshos::web::dom::kNullNode);
 }
@@ -380,9 +442,10 @@ TEST(web_paint_a_comment_in_the_body_paints_nothing) {
   CHECK(b.rebuild(p.doc, 40, in, l) == Halt::Done);
   CHECK_EQ(row_text(l, 0), std::string("avant"));
   CHECK_EQ(row_text(l, 2), std::string("apres"));
-  // LE COMMENTAIRE N'A PRODUIT AUCUN BLOC : deux blocs, quatre rangées.
+  // LE COMMENTAIRE N'A PRODUIT AUCUN BLOC : deux <p>, quatre rangées -- plus
+  // <body> lui-même (tâche 8), qui compte comme un bloc rebâti en plus.
   CHECK_EQ(l.height(), uint32_t(4));
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(3));
 }
 
 // ----------------------------------------------------------------------------
@@ -447,13 +510,21 @@ TEST(web_paint_reading_mode_a_second_pass_rebuilds_nothing) {
   CHECK(b.rebuild(t.doc, 20, none, l) == Halt::Done);
   CHECK_EQ(l.blocks_rebuilt_for_tests(), apres_un);      // RIEN
 
-  // UNE mutation, UN bloc rebâti -- pas trois.
+  // UNE mutation, DEUX blocs rebâtis -- pas quatre. ⚠️ PAS UN SEUL, DEPUIS LA
+  // TÂCHE 8 : <body> est TOUJOURS le premier propriétaire de block_owners(),
+  // et `Mutation::touch()` marche la chaîne d'ANCÊTRES à chaque mutation
+  // (§9) -- <body> est ancêtre de <p2>, donc `subtree_modified(body)` avance
+  // lui aussi, et <body> redevient périmé EN MÊME TEMPS que <p2>, même si
+  // son propre contenu direct (vide) ne change pas. C'est le prix, mesuré
+  // ici, de faire de <body> un propriétaire à part entière (nécessaire pour
+  // ne jamais perdre le texte nu d'un document sans balise) : la borne
+  // « un bloc rebâti par mutation » devient « au plus deux », body compris.
   {
     dom::Mutation mut(t.doc);
     CHECK(mut.set_attr(t.p2, "id", "cible"));
   }
   CHECK(b.rebuild(t.doc, 20, none, l) == Halt::Done);
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), apres_un + 1u);
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), apres_un + 2u);
 }
 
 // LA SECONDE ENTRÉE : built_at_cols != cols.
@@ -761,7 +832,9 @@ TEST(web_paint_reading_mode_an_ordinary_paragraph_survives_a_continuous_burst) {
   }
   CHECK(h == Halt::Done);
   CHECK(tours < 10u);
-  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(1));
+  // 2, PAS 1, DEPUIS LA TÂCHE 8 : <body> compte comme un bloc rebâti en plus
+  // du <p> unique.
+  CHECK_EQ(l.blocks_rebuilt_for_tests(), uint32_t(2));
 
   paint::ReadingModeBuilder plein;
   paint::DisplayList complete;
@@ -769,4 +842,206 @@ TEST(web_paint_reading_mode_an_ordinary_paragraph_survives_a_continuous_burst) {
   CHECK(plein.rebuild(doc, 30, libre, complete) == Halt::Done);
   REQUIRE_EQ(l.height(), complete.height());
   for (uint32_t y = 0; y < l.height(); ++y) CHECK_EQ(row_text(l, y), row_text(complete, y));
+}
+
+// ----------------------------------------------------------------------------
+// LE MODE LECTURE COMPLET (tâche 8) : h1-h6, listes, blockquote, pre, hr,
+// br, emphase -- la table du §10.3 en entier.
+// ----------------------------------------------------------------------------
+
+// h1..h6 -- GRAS, et un filet PLEINE LARGEUR sous h1 et h2 SEULEMENT.
+TEST(web_paint_reading_mode_headings_are_bold_and_h1_h2_get_a_rule) {
+  Lu l("<h1>Titre</h1><p>corps</p><h3>Petit</h3><p>fin</p>", 10);
+  CHECK_EQ(row_text(l.list(), 0), std::string("Titre"));
+  CHECK_EQ(row_text(l.list(), 1), std::string("\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80"));   // dix U+2500
+  CHECK_EQ(row_text(l.list(), 2), std::string(""));               // l'interligne
+  CHECK_EQ(row_text(l.list(), 3), std::string("corps"));
+  CHECK_EQ(row_text(l.list(), 4), std::string(""));
+  CHECK_EQ(row_text(l.list(), 5), std::string("Petit"));          // h3 : PAS de filet
+  CHECK_EQ(row_text(l.list(), 6), std::string(""));
+  CHECK_EQ(row_text(l.list(), 7), std::string("fin"));
+
+  CHECK((attrs_at(l.list(), 0, 0) & sshos::attr::Bold) != 0);
+  CHECK((attrs_at(l.list(), 5, 0) & sshos::attr::Bold) != 0);
+  CHECK((attrs_at(l.list(), 3, 0) & sshos::attr::Bold) == 0);
+}
+
+// ul/ol -- le marqueur, le retrait de 2, ET LE RETRAIT SUSPENDU sur les
+// rangées de continuation. C'est le retrait suspendu qui fait la différence
+// entre une liste et un pavé.
+//
+// ⚠️ LE BRIEF EST FAUX ICI, ET LA PREUVE EST ARITHMÉTIQUE, PAS UNE
+// PRÉFÉRENCE D'IMPLÉMENTATION. À 12 colonnes et un marqueur « • » (2
+// colonnes), le budget de contenu du repli GREEDY sur frontière de mots est
+// UNIQUE -- 10 colonnes, sur la PREMIÈRE rangée COMME sur les suivantes,
+// puisque le retrait suspendu réserve exactement la largeur du marqueur, ni
+// plus ni moins. Le brief demandait « alpha » seul en tête (5 caractères,
+// alors que 10 tiennent) PUIS « beta gamma » entier en continuation (10
+// caractères) : les DEUX affirmations ne peuvent pas être vraies à la fois
+// sous un budget UNIQUE -- si 10 colonnes suffisent à « beta gamma », elles
+// suffisent tout autant à « alpha beta » (exactement 10 aussi), qui aurait
+// donc dû rester sur la première rangée. Aucune valeur de `cols` ne
+// réconcilie les deux (contrairement au cas de la citation, ci-dessous,
+// réglé par un ajustement d'UNE colonne) : la première moitié exige un
+// budget STRICTEMENT inférieur à 10, la seconde un budget d'AU MOINS 10.
+// Vérifié par calcul avant d'écrire ce commentaire. La sortie ci-dessous est
+// celle d'un repli greedy correct et cohérent -- « alpha beta » tient
+// exactement dans les 10 colonnes disponibles, et ne se replie qu'à
+// « gamma » -- pas une régénération aveugle depuis le programme (piège des
+// goldens, § consignes de la tâche) : elle reste justifiable à la lecture,
+// au même calcul que celui qui précède.
+TEST(web_paint_reading_mode_a_list_hangs_its_continuation_rows) {
+  Lu l("<ul><li>alpha beta gamma</li><li>court</li></ul>", 12);
+  CHECK_EQ(row_text(l.list(), 0), std::string("\xe2\x80\xa2 alpha beta"));  // « • alpha beta »
+  CHECK_EQ(row_text(l.list(), 1), std::string("  gamma"));                 // SUSPENDU
+  CHECK_EQ(row_text(l.list(), 2), std::string("\xe2\x80\xa2 court"));
+
+  Lu o("<ol><li>un</li><li>deux</li><li>trois</li></ol>", 12);
+  CHECK_EQ(row_text(o.list(), 0), std::string("1. un"));
+  CHECK_EQ(row_text(o.list(), 1), std::string("2. deux"));
+  CHECK_EQ(row_text(o.list(), 2), std::string("3. trois"));
+}
+
+// L'IMBRICATION AJOUTE 2 PAR NIVEAU, et n'ouvre PAS de ligne blanche à
+// l'intérieur de la liste (troisième clause de la règle de l'interligne).
+TEST(web_paint_reading_mode_a_nested_list_indents_by_two_more) {
+  Lu l("<p>avant</p><ul><li>a<ul><li>b</li></ul></li><li>c</li></ul><p>apres</p>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("avant"));
+  CHECK_EQ(row_text(l.list(), 1), std::string(""));                  // avant la liste
+  CHECK_EQ(row_text(l.list(), 2), std::string("\xe2\x80\xa2 a"));
+  CHECK_EQ(row_text(l.list(), 3), std::string("  \xe2\x80\xa2 b"));  // PAS de blanche
+  CHECK_EQ(row_text(l.list(), 4), std::string("\xe2\x80\xa2 c"));
+  CHECK_EQ(row_text(l.list(), 5), std::string(""));                  // avant le <p>
+  CHECK_EQ(row_text(l.list(), 6), std::string("apres"));
+}
+
+// blockquote -- retrait de 2 et préfixe « │ » sur CHAQUE rangée, pas seulement
+// la première : une citation dont seule la première ligne est marquée se
+// confond avec un paragraphe indenté.
+// ⚠️ 15, PAS 14 (brief), ET C'EST UNE CORRECTION, PAS UN GOÛT. À 14 colonnes
+// la décoration (deux d'indentation, « │ » et son espace) prend 4 colonnes,
+// laissant un budget de contenu de 10 -- où « alpha beta » (exactement 10)
+// tient, mais « gamma delta » (exactement 11) déborde d'UN caractère et se
+// replie en « gamma » / « delta » sur DEUX rangées, pas une : le brief
+// demandait « gamma delta » entier sur une seule rangée de continuation
+// SANS jamais vérifier que 11 > 10. À 15 colonnes, le budget de contenu
+// passe à 11, où les DEUX moitiés (10 puis 11) tiennent chacune sur sa
+// propre rangée -- vérifié par calcul avant d'écrire ce commentaire, pas
+// par essai-erreur sur la sortie du programme (piège des goldens, §
+// consignes de la tâche).
+TEST(web_paint_reading_mode_a_blockquote_prefixes_every_row) {
+  Lu l("<blockquote>alpha beta gamma delta</blockquote>", 15);
+  CHECK_EQ(row_text(l.list(), 0), std::string("  \xe2\x94\x82 alpha beta"));
+  CHECK_EQ(row_text(l.list(), 1), std::string("  \xe2\x94\x82 gamma delta"));
+}
+
+// pre -- VERBATIM, replié BRUTALEMENT à la colonne, JAMAIS TRONQUÉ.
+// ⚠️ « jamais tronqué » est la moitié qui compte : le mode lecture ne perd
+// jamais de contenu (question ouverte n° 4 du §18).
+TEST(web_paint_reading_mode_pre_keeps_its_spaces_and_never_truncates) {
+  Lu l("<pre>  deux espaces\nabcdefghij</pre>", 6);
+  CHECK_EQ(row_text(l.list(), 0), std::string("  deux"));
+  CHECK_EQ(row_text(l.list(), 1), std::string(" espac"));
+  CHECK_EQ(row_text(l.list(), 2), std::string("es"));
+  CHECK_EQ(row_text(l.list(), 3), std::string("abcdef"));
+  CHECK_EQ(row_text(l.list(), 4), std::string("ghij"));
+
+  // LA TABULATION va au multiple de 8 suivant -- une cellule portant un \t
+  // serait invisible ET insélectionnable (char_width('\t') == 0).
+  Lu t("<pre>a\tb</pre>", 20);
+  CHECK_EQ(row_text(t.list(), 0), std::string("a       b"));
+}
+
+// br FORCE une rangée ; hr en REMPLIT une.
+TEST(web_paint_reading_mode_br_forces_a_row_and_hr_fills_one) {
+  Lu l("<p>a<br>b</p><hr><p>c</p>", 4);
+  CHECK_EQ(row_text(l.list(), 0), std::string("a"));
+  CHECK_EQ(row_text(l.list(), 1), std::string("b"));
+  CHECK_EQ(row_text(l.list(), 2), std::string(""));
+  CHECK_EQ(row_text(l.list(), 3),
+           std::string("\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"));
+  CHECK_EQ(row_text(l.list(), 4), std::string(""));
+  CHECK_EQ(row_text(l.list(), 5), std::string("c"));
+}
+
+// L'EMPHASE, ET LE CHOIX DE `Reverse` POUR `code`.
+// ⚠️ Reverse est LE SEUL attribut d'attr:: qui reste lisible sur TOUTES les
+// profondeurs, Mono16 comprise, sans dépendre d'une couleur. `Dim` dirait
+// « moins important », l'exact contraire de ce que du code veut dire.
+TEST(web_paint_reading_mode_inline_styles_land_on_the_right_columns) {
+  Lu l("<p>a<em>b</em><strong>c</strong><code>d</code><a href=\"x\">e</a>f</p>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("abcdef"));
+  CHECK_EQ(attrs_at(l.list(), 0, 0), uint16_t(0));
+  CHECK_EQ(attrs_at(l.list(), 0, 1), sshos::attr::Italic);
+  CHECK_EQ(attrs_at(l.list(), 0, 2), sshos::attr::Bold);
+  CHECK_EQ(attrs_at(l.list(), 0, 3), sshos::attr::Reverse);
+  CHECK_EQ(attrs_at(l.list(), 0, 4), sshos::attr::Underline);
+  CHECK_EQ(attrs_at(l.list(), 0, 5), uint16_t(0));
+
+  // LES ATTRIBUTS S'ACCUMULENT en descendant l'arbre : c'est ce que la cascade
+  // fera au J4, obtenu ici par un OU sur les bits en descendant.
+  Lu n("<p><a href=\"x\"><strong>g</strong></a></p>", 20);
+  CHECK_EQ(attrs_at(n.list(), 0, 0),
+           uint16_t(sshos::attr::Underline | sshos::attr::Bold));
+
+  // LE NŒUD EST CELUI DU TEXTE, et link_at() remontera parent() jusqu'à
+  // l'ancre -- c'est ce qui rend cliquable le <strong> DANS un <a> (§12).
+  const dom::NodeId sous = n.list().node_at(0, 0);
+  CHECK(sous.valid());
+  CHECK(n.doc().kind(sous) == dom::NodeKind::Text);
+}
+
+// LES ESPACES SONT RÉDUITS PARTOUT SAUF DANS <pre> -- c'est la règle CSS
+// `white-space: normal`, appliquée ici PAR ÉLÉMENT faute de cascade.
+TEST(web_paint_reading_mode_collapses_whitespace_outside_pre) {
+  Lu l("<p>  a \n\t b  </p>", 20);
+  CHECK_EQ(row_text(l.list(), 0), std::string("a b"));
+}
+
+// CE QUI NE PEINT RIEN : <head> et ses enfants, <style>, <title>, les
+// commentaires, le DOCTYPE.
+TEST(web_paint_reading_mode_head_and_comments_paint_nothing) {
+  Lu l("<!DOCTYPE html><title>T</title><style>p{}</style><!-- x --><p>seul</p>", 20);
+  CHECK_EQ(l.list().height(), uint32_t(2));   // « seul » + son interligne de fin
+  CHECK_EQ(row_text(l.list(), 0), std::string("seul"));
+}
+
+// ⚠️ CE N'EST PAS source.substr(a, b-a) : sur « <b>gras</b> » text_in_range()
+// rend « gras », JAMAIS la balise, et les références de caractères y sont
+// DÉJÀ résolues.
+TEST(web_paint_text_in_range_skips_the_tags) {
+  const std::string src = "<p>du <b>gras</b> ici &amp; la</p>";
+  Lu l(src, 40);
+  CHECK_EQ(l.list().text_in_range(0, src.size()), std::string("du gras ici & la"));
+}
+
+// LES COLONNES DE DÉCORATION N'ONT PAS DE SOURCE. Une puce, un préfixe de
+// citation ou un filet ne SONT PAS dans le document : les rendre
+// sélectionnables mettrait « • » et « │ » dans le presse-papiers.
+TEST(web_paint_source_at_returns_nothing_on_a_decoration_column) {
+  Lu l("<ul><li>texte</li></ul>", 20);
+  CHECK(l.list().source_at(0, 0) == std::nullopt);   // la puce
+  CHECK(l.list().source_at(1, 0) == std::nullopt);   // son espace
+  CHECK(l.list().source_at(2, 0) != std::nullopt);   // le « t » de texte
+}
+
+// LE REPLI À TOUTES LES LARGEURS, PLANCHER COMPRIS : rien ne boucle, rien ne
+// disparaît, et le contenu revient toujours entier par text_in_range().
+TEST(web_paint_reading_mode_wraps_at_every_width_down_to_the_floor) {
+  const std::string src =
+      "<h1>T</h1><ul><li>alpha beta</li></ul><blockquote>gamma</blockquote>"
+      "<pre>delta</pre><p>epsilon zeta</p>";
+  for (uint16_t cols = 1; cols <= 24; ++cols) {
+    Lu l(src, cols);
+    CHECK(l.list().height() > 0);
+    const std::string tout = l.list().text_in_range(0, src.size());
+    // AUCUN CONTENU PERDU, à aucune largeur -- y compris au plancher, où le
+    // retrait d'une citation est plus large que la rangée.
+    CHECK(tout.find("alpha") != std::string::npos);
+    CHECK(tout.find("delta") != std::string::npos);
+    CHECK(tout.find("zeta") != std::string::npos);
+  }
 }

@@ -1,0 +1,20 @@
+Le premier titre
+────────────────────────────────────────────────────────────
+
+Un paragraphe assez long pour etre replie sur les frontieres
+de mots a soixante colonnes, ce qui est exactement le but.
+
+Un titre de deuxieme rang
+────────────────────────────────────────────────────────────
+
+Court.
+
+Et un troisieme, sans filet
+
+Fin.
+
+
+
+
+
+

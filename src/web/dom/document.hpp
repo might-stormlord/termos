@@ -49,21 +49,21 @@ class Document {
   // TOUS LES LECTEURS RENDENT UN optional ET SONT [[nodiscard]]. Une poignée
   // périmée doit produire une ABSENCE que l'appelant est OBLIGÉ de regarder.
   [[nodiscard]] std::optional<NodeKind> kind(NodeId n) const;
-  // ⚠️ ORPHELINE DÉCLARÉE, ABSENTE ELLE AUSSI DE LA LISTE DU CORPS : le mode
-  // lecture DESCEND l'arbre (first_child / next_sibling) et ne remonte jamais.
-  // Le premier appelant de production qui REMONTE est la résolution du <base>
-  // le plus proche puis `element.parentNode` de web/bind, J3. CE COMMENTAIRE
-  // DOIT ÊTRE RETIRÉ alors.
+  // APPELANT DE PRODUCTION (tâche 8, plus tôt que prévu -- §15.1 du plan de
+  // jalon l'attendait de web/bind au J3) : `ReadingModeBuilder::context_of()`
+  // (reading_mode.cpp) REMONTE par cet accesseur pour calculer le retrait et
+  // le préfixe d'un bloc (ancêtres <li>/<blockquote>) et le rang d'un <li>
+  // sous <ol> (son parent).
   [[nodiscard]] std::optional<NodeId> parent(NodeId n) const;
   [[nodiscard]] std::optional<NodeId> first_child(NodeId n) const;
   [[nodiscard]] std::optional<NodeId> next_sibling(NodeId n) const;
   [[nodiscard]] std::optional<std::string_view> local_name(NodeId n) const;
   [[nodiscard]] std::optional<std::string_view> data(NodeId n) const;
-  // ⚠️ ORPHELINE DÉCLARÉE, ABSENTE ELLE AUSSI DE LA LISTE DU CORPS. Les
-  // attributs sont ÉCRITS dès cette tâche (TreeBuilder::accept -> set_attr) et
-  // ne sont LUS par personne : le mode lecture du J2 ne consulte ni `id`, ni
-  // `href`, ni `class`. Son appelant de production est la résolution d'un
-  // a[href] cliqué, TÂCHE 11. CE COMMENTAIRE DOIT ÊTRE RETIRÉ alors.
+  // APPELANT DE PRODUCTION (tâche 8, plus tôt que prévu -- le §15.1 du plan
+  // de jalon l'attendait de la résolution d'un a[href] cliqué, TÂCHE 11) :
+  // `ReadingModeBuilder::continuer_rassemblement()` (reading_mode.cpp) lit
+  // `href` pour décider si un `<a>` gagne `attr::Underline` -- la tâche 11
+  // reste la première à en lire la VALEUR pour la suivre.
   [[nodiscard]] std::optional<std::string_view> attr(NodeId n, std::string_view name) const;
   [[nodiscard]] std::optional<SourceSpan> span(NodeId n) const;
 

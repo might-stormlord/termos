@@ -1,0 +1,20 @@
+Avant la liste.
+
+• Un element assez long pour deborder sur une seconde rangee
+  et montrer le retrait suspendu.
+• Court
+  • Imbrique
+  • Encore
+
+1. Premier
+2. Deuxieme
+3. Troisieme
+
+Apres la liste.
+
+
+
+
+
+
+

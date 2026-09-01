@@ -1,0 +1,20 @@
+Du texte en italique, du gras, du code(x), et un lien
+souligne.
+
+Un lien qui contient du gras cumule les deux attributs.
+
+Un element est un conteneur transparent.
+
+inconnu
+
+
+
+
+
+
+
+
+
+
+
+
