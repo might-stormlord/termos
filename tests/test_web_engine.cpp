@@ -53,7 +53,7 @@ uint16_t attrs_at(const Grid& g, uint16_t y, uint16_t x) {
 TEST(web_engine_html_page_paints_its_paragraphs) {
   HtmlPage page("<!DOCTYPE html>\n<html><head><title>T</title></head>"
                 "<body><p>Premier paragraphe</p><p>Second</p></body></html>",
-                Url{});
+                "", Url{});
   Interrupt in;
   CHECK(page.layout(30, in) == Halt::Done);
   CHECK_EQ(page.height(), uint32_t(4));
@@ -106,7 +106,7 @@ TEST(web_engine_html_page_carries_its_base_url_into_the_document) {
   // avec la résolution d'un `a[href]` cliqué, TÂCHE 11.
   const std::optional<Url> base = parse_url("file:///var/tmp/j2/dossier/page.html");
   REQUIRE(base.has_value());
-  HtmlPage page("<p>x</p>", *base);
+  HtmlPage page("<p>x</p>", "", *base);
   CHECK_EQ(page.document_for_tests().base_url().serialize(), base->serialize());
   CHECK_EQ(page.document_for_tests().base_url().path,
            std::string("/var/tmp/j2/dossier/page.html"));
@@ -119,7 +119,7 @@ TEST(web_engine_html_page_gives_no_cell_to_a_zero_width_mark) {
   // AUCUNE cellule -- sinon la grille du fil compte une colonne de plus que
   // col_source, et source_at() cesse d'être la réciproque exacte de paint().
   // render/cell.hpp ne représente pas les graphèmes composés (§9 du maître).
-  HtmlPage page(std::string("<p>e\xCC\x81x</p>"), Url{});
+  HtmlPage page(std::string("<p>e\xCC\x81x</p>"), "", Url{});
   Interrupt in;
   CHECK(page.layout(10, in) == Halt::Done);
   Grid g;
@@ -131,7 +131,7 @@ TEST(web_engine_html_page_does_not_relayout_when_only_the_scroll_moves) {
   std::string html = "<body>";
   for (int i = 0; i < 40; ++i) html += "<p>ligne " + std::to_string(i) + "</p>";
   html += "</body>";
-  HtmlPage page(html, Url{});
+  HtmlPage page(html, "", Url{});
   Interrupt in;
   CHECK(page.layout(40, in) == Halt::Done);
   const uint32_t h = page.height();
@@ -153,7 +153,7 @@ TEST(web_engine_html_page_feeds_the_parser_by_slices_and_still_gets_it_right) {
   html += "</p><p>apres</p>";
   CHECK(html.size() > HtmlPage::kFeedSlice * 2);
 
-  HtmlPage page(html, Url{});
+  HtmlPage page(html, "", Url{});
   Interrupt in;
   CHECK(page.layout(80, in) == Halt::Done);
   Grid g;
@@ -170,7 +170,7 @@ TEST(web_engine_html_page_resumes_a_layout_that_was_stopped) {
   std::string html = "<p>";
   for (int i = 0; i < 300; ++i) html += "mot ";
   html += "</p>";
-  HtmlPage page(html, Url{});
+  HtmlPage page(html, "", Url{});
   int vues = 0;
   Interrupt in([&] { return ++vues == 1; });
   CHECK(page.layout(20, in) == Halt::Stopped);
@@ -185,7 +185,7 @@ TEST(web_engine_html_page_resumes_a_layout_that_was_stopped) {
   CHECK(h == Halt::Done);
   CHECK(page.height() > 1);
 
-  HtmlPage temoin(html, Url{});
+  HtmlPage temoin(html, "", Url{});
   Interrupt libre;
   CHECK(temoin.layout(20, libre) == Halt::Done);
   CHECK_EQ(page.height(), temoin.height());
@@ -195,7 +195,7 @@ TEST(web_engine_html_page_source_at_survives_a_resize) {
   // LE FRÈRE EXACT de web_page_source_at_survives_a_resize (J1) : sans lui, la
   // couverture du J1 aurait RÉGRESSÉ au moment même où PlainTextPage cesse
   // d'être le seul type de page.
-  HtmlPage page("<p>alpha beta gamma delta</p>", Url{});
+  HtmlPage page("<p>alpha beta gamma delta</p>", "", Url{});
   Interrupt in;
   CHECK(page.layout(11, in) == Halt::Done);
   const std::optional<SourcePos> etroit = page.source_at(0, 1, 0);
@@ -220,7 +220,7 @@ TEST(web_engine_html_page_flushes_a_truncated_utf8_tail_into_the_document) {
   //
   // Sans le vidage, le 0xC3 final reste retenu pour toujours et le dernier
   // caractère de la page DISPARAÎT en silence.
-  HtmlPage page(std::string("<p>fin\xC3"), Url{});
+  HtmlPage page(std::string("<p>fin\xC3"), "", Url{});
   Interrupt in;
   CHECK(page.layout(40, in) == Halt::Done);
   Grid g;
@@ -236,7 +236,7 @@ TEST(web_engine_html_page_never_paints_wider_than_the_viewport) {
   // DEUX colonnes sur une grille d'UNE, et c'est le démon qui hériterait de
   // l'incohérence. Aucune fixture de la tâche ne peignait un glyphe pleine
   // chasse à une largeur qui ne le contient pas.
-  HtmlPage page("<p>日x</p>", Url{});
+  HtmlPage page("<p>日x</p>", "", Url{});
   Interrupt in;
   CHECK(page.layout(1, in) == Halt::Done);
   Grid g;
@@ -320,4 +320,28 @@ TEST(web_engine_make_page_keeps_the_named_error_page) {
   std::unique_ptr<Page> p = make_page(r, Url{});
   REQUIRE(p != nullptr);
   CHECK_EQ(premiere_rangee(*p, 40), std::string("Erreur : fichier introuvable"));
+}
+
+TEST(web_engine_make_page_hands_the_transport_charset_to_the_page) {
+  // ⚠️ SANS LA LIGNE `HtmlPage(resp.body, resp.charset, base)` DE
+  // make_page.cpp, CE CAS EST LE SEUL QUI TOMBE, et il tombe sur du mojibake
+  // plutôt que sur une valeur de retour : `data:` porte son charset dans le
+  // paramètre que load_data_url() vient de déplacer, et une page latin-1 lue
+  // en UTF-8 rend U+FFFD sur CHAQUE accent.
+  Response r;
+  r.id = 3;
+  r.ok = true;
+  r.mime = "text/html";
+  r.charset = "windows-1252";
+  r.body = "<p>caf\xE9</p>";
+  std::unique_ptr<Page> p = make_page(r, Url{});
+  REQUIRE(p != nullptr);
+  CHECK_EQ(premiere_rangee(*p, 40), std::string("café"));
+
+  // ET L'ÉTIQUETTE VIDE RETOMBE SUR LE DÉFAUT DÉCLARÉ, UTF-8 (§6).
+  r.charset.clear();
+  r.body = "<p>caf\xC3\xA9</p>";
+  std::unique_ptr<Page> q = make_page(r, Url{});
+  REQUIRE(q != nullptr);
+  CHECK_EQ(premiere_rangee(*q, 40), std::string("café"));
 }

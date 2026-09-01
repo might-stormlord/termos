@@ -45,6 +45,11 @@ class HtmlParser {
   // aujourd'hui aucun chemin qui puisse rentrer.
   [[nodiscard]] ParseStatus pump(Interrupt& in);
 
+  // L'ACCESSEUR QUE LE REDÉMARRAGE D'ENCODAGE EXIGE (tâche 3) : il gagne son
+  // appelant de production ICI, `HtmlPage::maybe_restart_encoding()`, qui lit
+  // `tree_builder().discovered_encoding()` à chaque tour de layout().
+  [[nodiscard]] const TreeBuilder& tree_builder() const { return tb_; }
+
  private:
   // ⚠️ L'ORDRE DE DÉCLARATION EST CHARGE-PORTANTE : `tok_` tient une référence
   // sur `in_`, donc `in_` se construit d'abord. L'inverser compile et lit un

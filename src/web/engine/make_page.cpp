@@ -29,10 +29,14 @@ std::string type_nu(std::string_view mime) {
 std::unique_ptr<Page> make_page(const Response& resp, const Url& base) {
   if (!resp.ok) return std::make_unique<PlainTextPage>("Erreur : " + resp.error);
   if (type_nu(resp.mime) == "text/html") {
-    // ⚠️ LA TÂCHE 3 AJOUTE ICI `resp.charset` : HtmlPage(resp.body,
-    // resp.charset, base). Une ligne, et elle EST la preuve de l'appelant du
-    // décodeur multi-encodages.
-    return std::make_unique<HtmlPage>(resp.body, base);
+    // ⚠️ `resp.charset` AVAIT UN ÉCRIVAIN DEPUIS LE J1 (le champ existait,
+    // loader.hpp:31) ET AUCUN LECTEUR NULLE PART DANS LE DÉPÔT. Cette tâche
+    // lui donne les deux : le Loader l'écrit (load_file()/load_data_url()),
+    // et cette ligne le lit. Sans elle, `decide()`, `encoding_from_label()`,
+    // `label_of()`, `windows1252_high()` et la branche windows-1252 du
+    // décodeur n'auraient pour tout appelant que des cas -- exactement ce que
+    // tools/atteignabilite.py existe pour signaler.
+    return std::make_unique<HtmlPage>(resp.body, resp.charset, base);
   }
   return std::make_unique<PlainTextPage>(resp.body);
 }

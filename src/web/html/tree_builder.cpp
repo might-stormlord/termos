@@ -32,6 +32,19 @@ TreeBuilder::Action TreeBuilder::accept(const Token& t) {
   if (const auto* s = std::get_if<StartTagToken>(&t)) {
     ensure_skeleton();
     text_ = dom::kNullNode;
+
+    // §6, LE <meta charset> TARDIF. `s->offset` est un décalage dans le flux
+    // DÉCODÉ (§7.6) ; en-dessous de kSniffBytes, text::decide() a déjà lu ce
+    // même <meta> avant même que ce jeton n'existe, donc rien à signaler ici.
+    if (s->name == "meta" && s->offset >= text::kSniffBytes && !discovered_) {
+      discovered_ = text::encoding_of_meta([s](std::string_view n) -> std::string_view {
+        for (const Attribute& a : s->attrs) {
+          if (a.name == n) return a.value;
+        }
+        return {};
+      });
+    }
+
     // LES TROIS ÉLÉMENTS DE STRUCTURE NE SE DÉDOUBLENT PAS : la balise
     // explicite désigne l'élément DÉJÀ synthétisé, et ses attributs s'y
     // posent. Sans cette branche, `<html><body>` produirait deux <html>

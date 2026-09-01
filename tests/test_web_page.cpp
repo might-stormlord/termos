@@ -1,13 +1,18 @@
 #include "web/engine/page.hpp"
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/utf8.hpp"
 #include "harness.hpp"
 #include "render/width.hpp"
 #include "web/engine/halt.hpp"
+#include "web/engine/html_page.hpp"
 #include "web/engine/interrupt.hpp"
+#include "web/text/sniff.hpp"
+#include "web/url/url.hpp"
 #include "web/wire/wire.hpp"
 
 using namespace sshos;
@@ -686,4 +691,121 @@ TEST(web_page_layout_stops_inside_a_single_gigantic_word) {
   // 2000 rangées si rien ne l'interrompt ; l'arrêt tombe quelques centaines
   // de glyphes après le début de la coupe.
   CHECK(page.height() < uint32_t(400));
+}
+
+namespace {
+
+// Une page dont le <meta charset> tombe DERRIÈRE le pré-balayage, avec un
+// accent en windows-1252 (0xE9) APRÈS lui : lue en UTF-8, l'octet est mal
+// formé et devient U+FFFD ; lue en windows-1252, c'est « é ».
+std::string page_tardive() {
+  std::string s = "<p>";
+  s.append(text::kSniffBytes, 'x');
+  s += "</p><meta charset=\"windows-1252\"><p>caf\xE9</p>";
+  return s;
+}
+
+}  // namespace
+
+TEST(web_page_html_a_late_meta_charset_restarts_the_decoding) {
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page(page_tardive(), /*charset_label=*/"", *base);
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  CHECK_EQ(page.encoding_restarts_for_tests(), size_t{1});
+  CHECK(page.text_in_range(SourcePos{0}, SourcePos{page.source_size_for_tests()})
+            .find("café") != std::string::npos);
+}
+
+TEST(web_page_html_a_second_contradictory_meta_charset_is_ignored) {
+  // ⚠️ `restarted_` N'EST PAS DE LA PRUDENCE, C'EST UNE BORNE DE TERMINAISON.
+  // Deux <meta> contradictoires au-delà du pré-balayage feraient osciller le
+  // moteur entre deux encodages INDÉFINIMENT, et Interrupt ne peut pas couper
+  // une boucle qui PROGRESSE. Retirer le garde ne rend pas ce cas rouge : il
+  // le rend ÉTERNEL, et c'est le superviseur de tests/main.cpp qui le tue
+  // (« timeout : le cas n'a pas rendu la main »). Le compteur ci-dessous rend
+  // le garde discriminé par une ASSERTION plutôt que par une horloge.
+  std::string s = "<p>";
+  s.append(text::kSniffBytes, 'x');
+  s += "</p><meta charset=\"windows-1252\"><p>caf\xE9</p>";
+  s.append(text::kSniffBytes, 'y');
+  s += "<meta charset=\"utf-8\"><p>fin</p>";
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page(s, "", *base);
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  CHECK_EQ(page.encoding_restarts_for_tests(), size_t{1});   // UN, jamais deux
+}
+
+namespace {
+
+// COMPTE RÉCURSIVEMENT, PILE EXPLICITE (même motif que
+// ReadingModeBuilder::gather(), web/paint/reading_mode.cpp) : le <meta> de
+// cette fixture n'est PAS un élément vide pour ce constructeur d'arbre --
+// la règle 2 des éléments vides est la TÂCHE 6, pas celle-ci -- donc il
+// s'ouvre et ne se referme JAMAIS, et le <p> qui le suit dans le balisage
+// devient son ENFANT plutôt que son frère. Compter seulement les enfants
+// DIRECTS de <body> manquerait donc ce <p>-là ; ce que ce cas vérifie
+// (le vidage n'en laisse pas QUATRE derrière lui) ne dépend pas de la
+// profondeur d'imbrication.
+size_t compte_paragraphes(const dom::Document& doc, dom::NodeId racine) {
+  size_t n = 0;
+  std::vector<dom::NodeId> pile{racine};
+  while (!pile.empty()) {
+    const dom::NodeId cur = pile.back();
+    pile.pop_back();
+    if (doc.local_name(cur) == std::string_view("p")) ++n;
+    for (std::optional<dom::NodeId> c = doc.first_child(cur); c; c = doc.next_sibling(*c)) {
+      pile.push_back(*c);
+    }
+  }
+  return n;
+}
+
+}  // namespace
+
+TEST(web_page_html_the_restart_empties_the_tree_before_rebuilding) {
+  // L'APPELANT DE PRODUCTION DE clear_children() ET DE remove(). Sans le
+  // vidage, le premier passage laisse ses nœuds derrière lui et le document
+  // porte DEUX fois le même bourrage.
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page(page_tardive(), "", *base);
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  const dom::Document& doc = page.document_for_tests();
+  CHECK_EQ(compte_paragraphes(doc, doc.body()), size_t{2});   // le bourrage et « café », pas quatre
+}
+
+TEST(web_page_html_a_page_declared_by_transport_needs_no_restart) {
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page("<p>caf\xE9</p>", "iso-8859-1", *base);
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  CHECK_EQ(page.encoding_restarts_for_tests(), size_t{0});
+  CHECK(page.text_in_range(SourcePos{0}, SourcePos{page.source_size_for_tests()})
+            .find("café") != std::string::npos);
+}
+
+TEST(web_page_html_a_late_meta_charset_agreeing_with_the_current_one_needs_no_restart) {
+  // ⚠️ LE GARDE `*e == dec_.encoding()` DE maybe_restart_encoding(), discriminé
+  // ICI et SEULEMENT ici : les trois autres cas de cette famille ne portent
+  // soit AUCUN <meta> tardif (celui du dessus), soit un <meta> tardif que
+  // `restarted_` a déjà court-circuité avant d'atteindre cette ligne (les
+  // deux tests de contradiction). Un <meta charset> tardif qui RÉPÈTE
+  // l'encodage déjà actif -- ici windows-1252 des DEUX côtés, transport ET
+  // <meta> -- ne doit PAS redémarrer : sans ce test d'égalité, le moteur
+  // reconstruirait tout l'arbre pour arriver EXACTEMENT au même encodage.
+  std::string s = "<p>";
+  s.append(text::kSniffBytes, 'x');
+  s += "</p><meta charset=\"iso-8859-1\"><p>caf\xE9</p>";
+  const std::optional<Url> base = parse_url("file:///p.html");
+  REQUIRE(base.has_value());
+  HtmlPage page(s, "iso-8859-1", *base);
+  Interrupt in;
+  CHECK(page.layout(40, in) == Halt::Done);
+  CHECK_EQ(page.encoding_restarts_for_tests(), size_t{0});
 }

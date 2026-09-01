@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "web/dom/mutation.hpp"
 #include "web/dom/node.hpp"
 #include "web/html/tokenizer.hpp"
+#include "web/text/sniff.hpp"
 
 namespace sshos::web::html {
 
@@ -49,6 +51,19 @@ class TreeBuilder {
 
   [[nodiscard]] Action accept(const Token& t);
 
+  // <meta charset> DÉCOUVERT AU-DELÀ DU PRÉ-BALAYAGE de kSniffBytes (§6).
+  // ⚠️ AU-DELÀ SEULEMENT, ET C'EST LA MOITIÉ DU CONTRAT : dans les
+  // kSniffBytes, text::decide() l'a DÉJÀ lu et le décodeur est déjà le bon ;
+  // le signaler ferait redémarrer le moteur pour arriver au même encodage --
+  // une reconstruction complète de l'arbre, pour rien, sur chaque page
+  // ordinaire, qui porte justement son <meta> en tête.
+  // ⚠️ ET LE PREMIER GAGNE : deux <meta> tardifs contradictoires ne font pas
+  // osciller cette valeur. La borne de terminaison vit tout de même chez
+  // l'appelant (`HtmlPage::restarted_`), parce que c'est LUI qui boucle.
+  [[nodiscard]] std::optional<text::Encoding> discovered_encoding() const {
+    return discovered_;
+  }
+
  private:
   void ensure_skeleton();
   [[nodiscard]] dom::NodeId current() const;
@@ -67,6 +82,7 @@ class TreeBuilder {
   std::vector<std::string> noms_;
   dom::NodeId text_ = dom::kNullNode;  // le nœud Text ouvert, pour append_data
   bool stopped_ = false;
+  std::optional<text::Encoding> discovered_;
 };
 
 }  // namespace sshos::web::html

@@ -68,9 +68,9 @@ class Mutation {
 
   // DÉTACHE. Le nœud et son sous-arbre restent VIVANTS (poignées valides) tant
   // qu'ils sont référencés -- c'est la sémantique du DOM.
-  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est le REDÉMARRAGE
-  // D'ENCODAGE, tâche 3 (via clear_children). CE COMMENTAIRE DOIT ÊTRE RETIRÉ
-  // à la tâche 3.
+  // APPELANT DE PRODUCTION : clear_children(), ci-dessous, en boucle sur
+  // chaque enfant -- lui-même appelé par HtmlPage::maybe_restart_encoding()
+  // (tâche 3) quand un <meta charset> tardif contredit le décodeur courant.
   [[nodiscard]] bool remove(NodeId child);
 
   // ---- ATTRIBUTS. Écrase si le nom existe, ajoute sinon, ORDRE D'INSERTION
@@ -94,8 +94,9 @@ class Mutation {
   [[nodiscard]] bool set_data(NodeId node, std::string_view data, SourceSpan span);
 
   // ---- DESTRUCTION EN MASSE, ÉCRITE EN TERMES DE remove().
-  // ⚠️ ORPHELINE DÉCLARÉE : appelant de production à la tâche 3 (redémarrage
-  // d'encodage, mut_.clear_children(doc_.root())). RETIRER CE COMMENTAIRE ALORS.
+  // APPELANT DE PRODUCTION : HtmlPage::maybe_restart_encoding() (tâche 3),
+  // `mut_.clear_children(doc_.root())` -- le redémarrage d'encodage vide
+  // l'arbre avant de rejouer l'analyse sous le bon décodeur.
   void clear_children(NodeId parent);
 
   // ---- DESTRUCTION DÉFINITIVE : libère le créneau et INCRÉMENTE `gen` (en

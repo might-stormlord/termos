@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstring>
@@ -11,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include "web/text/sniff.hpp"
 
 namespace sshos::web {
 namespace {
@@ -226,6 +229,15 @@ void load_file(const std::string& raw_path, Response& resp, Interrupt& in) {
 
   resp.ok = true;
   resp.mime = guess_mime_from_extension(path);
+  // L'ÉCRIVAIN DE `Response::charset`, ET IL NE LIT QUE LE BOM (§5.2). Le
+  // chargeur n'analyse pas de HTML : y chercher un <meta charset> créerait
+  // l'arête web/loader -> web/html, qui n'a AUCUNE raison d'exister. Le
+  // <meta> est reniflé plus haut, dans HtmlPage, par text::decide().
+  // ⚠️ LU AVANT LE std::move CI-DESSOUS, évidemment -- et c'est le genre de
+  // ligne qu'un correctif ultérieur déplace sans y penser.
+  if (const auto e = text::bom(std::string_view(body).substr(0, std::min<size_t>(body.size(), 3)))) {
+    resp.charset = std::string(text::label_of(*e));
+  }
   resp.body = std::move(body);
 }
 
@@ -259,6 +271,31 @@ void load_data_url(const std::string& opaque, Response& resp) {
                 kBase64Suffix)) {
     is_base64 = true;
     header.resize(header.size() - kBase64Suffix.size());
+  }
+
+  // LE PARAMÈTRE `;charset=`, RETIRÉ DE `mime` ET DÉPOSÉ DANS `charset`
+  // (§5.2). ⚠️ UN PARAMÈTRE INCONNU EST IGNORÉ, PAS REFUSÉ : le corps reste
+  // servi. Une page à demi lisible bat une page absente, et `shift_jis`
+  // (satellite J5a) est le cas normal, pas l'attaque.
+  // ⚠️ ET IL SORT DU MIME DANS LES DEUX CAS, connu ou non : make_page()
+  // compare le type de média SANS SES PARAMÈTRES, et laisser un `charset`
+  // inconnu derrière lui ferait dépendre le branchement d'une étiquette
+  // qu'on vient justement de déclarer inconnue.
+  for (size_t p = header.find(';'); p != std::string::npos; p = header.find(';', p + 1)) {
+    const size_t eq = header.find('=', p + 1);
+    if (eq == std::string::npos) break;
+    std::string_view cle(header.data() + p + 1, eq - p - 1);
+    while (!cle.empty() && (cle.front() == ' ' || cle.front() == '\t')) cle.remove_prefix(1);
+    while (!cle.empty() && (cle.back() == ' ' || cle.back() == '\t')) cle.remove_suffix(1);
+    if (!ci_equals(cle, "charset")) continue;
+    size_t fin = header.find(';', eq + 1);
+    if (fin == std::string::npos) fin = header.size();
+    const std::string valeur = header.substr(eq + 1, fin - eq - 1);
+    if (const auto enc = text::encoding_from_label(valeur)) {
+      resp.charset = std::string(text::label_of(*enc));  // CANONIQUE, pas l'alias
+    }
+    header.erase(p, fin - p);
+    break;
   }
   resp.mime = header.empty() ? "text/plain" : header;
 

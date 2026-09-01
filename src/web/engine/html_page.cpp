@@ -5,6 +5,7 @@
 
 #include "common/utf8.hpp"
 #include "render/width.hpp"
+#include "web/text/sniff.hpp"
 
 namespace sshos::web {
 namespace {
@@ -31,12 +32,18 @@ void push_cell(WireRow& row, char32_t ch, Color fg, Color bg, uint16_t attrs) {
 
 }  // namespace
 
-HtmlPage::HtmlPage(std::string source, Url base)
+HtmlPage::HtmlPage(std::string source, std::string_view charset_label, Url base)
     : src_(std::move(source)),
       doc_(std::move(base)),
       mut_(doc_),
-      parser_(mut_, doc_.root()),
-      dec_(text::Encoding::Utf8) {}
+      parser_(std::in_place, mut_, doc_.root()),
+      // ⚠️ LE POINT OÙ decide() ENTRE EN PRODUCTION (§6). `head` est BORNÉ à
+      // kSniffBytes -- au-delà, c'est le <meta> tardif et le redémarrage
+      // (maybe_restart_encoding()) qui prennent le relais, jamais ce
+      // constructeur.
+      dec_(text::decide(
+          std::string_view(src_).substr(0, std::min(src_.size(), text::kSniffBytes)),
+          charset_label)) {}
 
 std::string_view HtmlPage::next_slice() {
   const size_t n = std::min(kFeedSlice, src_.size() - fed_);
@@ -48,7 +55,7 @@ std::string_view HtmlPage::next_slice() {
 Halt HtmlPage::layout(uint16_t cols, Interrupt& in) {
   cols_ = cols;
   while (!parse_done_) {
-    switch (parser_.pump(in)) {
+    switch (parser_->pump(in)) {
       case html::ParseStatus::Done:
         parse_done_ = true;
         break;
@@ -62,20 +69,49 @@ Halt HtmlPage::layout(uint16_t cols, Interrupt& in) {
         // tranches viennent de la socket : ce bloc ne change pas.
         if (fed_ >= src_.size()) {
           if (!closed_) {
-            parser_.append(dec_.finish());
-            parser_.close();
+            parser_->append(dec_.finish());
+            parser_->close();
             closed_ = true;
           }
           break;
         }
-        parser_.append(dec_.decode(next_slice()));
+        parser_->append(dec_.decode(next_slice()));
         break;
     }
+    // §6, EN FIN DE CORPS DE BOUCLE : c'est ce qui permet à un <meta charset>
+    // découvert AVANT même la fin du document de déclencher le redémarrage
+    // tout de suite, sans attendre `Done` -- et, si `parse_done_` vient
+    // d'être posé par le `case Done` ci-dessus, c'est aussi ce qui permet à
+    // restart_with() de le REMETTRE à faux et de faire continuer la boucle
+    // avec le parseur neuf.
+    maybe_restart_encoding();
   }
-  // ⚠️ LA TÂCHE 3 INSÈRE ICI `maybe_restart_encoding()` (une seule fois par
-  // document, `restarted_`), et la TÂCHE 9 la branche AwaitingScript du
-  // switch ci-dessus. Les deux atterrissent dans une boucle qui TOURNE DÉJÀ.
   return builder_.rebuild(doc_, cols, in, list_);
+}
+
+void HtmlPage::maybe_restart_encoding() {
+  // ⚠️ `restarted_` N'EST PAS DE LA PRUDENCE, C'EST UNE BORNE DE TERMINAISON.
+  // Une page qui porte DEUX <meta charset> contradictoires au-delà du
+  // pré-balayage ferait osciller le moteur entre deux encodages
+  // INDÉFINIMENT, et Interrupt ne peut pas couper une boucle qui PROGRESSE :
+  // chaque tour consomme, chaque tour recommence. Le second redémarrage est
+  // IGNORÉ. Cas : web_page_html_a_second_contradictory_meta_charset_is_ignored
+  if (restarted_) return;
+  const std::optional<text::Encoding> e = parser_->tree_builder().discovered_encoding();
+  if (!e || *e == dec_.encoding()) return;
+  restarted_ = true;
+  ++encoding_restarts_;
+  mut_.clear_children(doc_.root());  // -> Mutation::remove(), en boucle
+  restart_with(*e);
+}
+
+void HtmlPage::restart_with(text::Encoding e) {
+  dec_ = text::Decoder(e);
+  fed_ = 0;   // les octets BRUTS de src_ sont redécodés depuis le début
+  parse_done_ = false;
+  closed_ = false;                      // dec_.finish()/parser_->close() n'ont pas eu lieu
+  parser_.emplace(mut_, doc_.root());   // analyseur NEUF : voir l'en-tête
+  list_ = paint::DisplayList{};         // aucun bloc ne survit à un arbre vidé
 }
 
 void HtmlPage::paint(Grid& out, uint32_t scroll, uint16_t rows) const {

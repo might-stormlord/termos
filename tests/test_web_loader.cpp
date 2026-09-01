@@ -424,3 +424,69 @@ TEST(web_loader_guesses_text_plain_for_an_unknown_extension) {
   CHECK(r->ok);
   CHECK_EQ(r->mime, std::string("text/plain"));
 }
+
+TEST(web_loader_a_file_with_a_bom_gets_its_charset) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string path = dir.write_file("bom.html", "\xEF\xBB\xBF<p>salut</p>");
+
+  Loader loader;
+  (void)loader.start(Request{file_url(path)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);
+  CHECK_EQ(r->mime, std::string("text/html"));
+  CHECK_EQ(r->charset, std::string("UTF-8"));
+  // ⚠️ LE BOM RESTE DANS LE CORPS. C'est le décodeur qui le retire, pas le
+  // chargeur : `body` porte les octets du fichier, et HtmlPage les conserve
+  // BRUTS pour pouvoir les redécoder si un <meta> tardif contredit.
+  CHECK_EQ(r->body.substr(0, 3), std::string("\xEF\xBB\xBF"));
+}
+
+TEST(web_loader_a_file_without_a_bom_leaves_the_charset_empty) {
+  TempDir dir;
+  REQUIRE(dir.valid());
+  const std::string path = dir.write_file("nu.html", "<p>salut</p>");
+
+  Loader loader;
+  (void)loader.start(Request{file_url(path)});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->charset.empty());   // le chargeur ne DEVINE pas : decide() décidera
+}
+
+TEST(web_loader_a_data_url_moves_the_charset_out_of_the_mime) {
+  Loader loader;
+  (void)loader.start(Request{data_url("text/html;charset=iso-8859-1,%3Cp%3E%E9%3C/p%3E")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);
+  CHECK_EQ(r->mime, std::string("text/html"));          // SANS le paramètre
+  CHECK_EQ(r->charset, std::string("windows-1252"));    // CANONIQUE, pas l'alias
+  CHECK_EQ(r->body, std::string("<p>\xE9</p>"));
+}
+
+TEST(web_loader_a_data_url_with_an_unknown_charset_still_serves_its_body) {
+  Loader loader;
+  (void)loader.start(Request{data_url("text/html;charset=shift_jis,abc")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK(r->ok);                                  // un paramètre inconnu est IGNORÉ,
+  CHECK_EQ(r->body, std::string("abc"));         // jamais un refus
+  CHECK(r->charset.empty());
+  CHECK_EQ(r->mime, std::string("text/html"));   // et il est retiré du mime quand même
+}
+
+TEST(web_loader_a_data_url_keeps_a_parameter_that_is_not_charset) {
+  Loader loader;
+  (void)loader.start(Request{data_url("text/html;boundary=xyz,abc")});
+  Interrupt in;
+  const std::optional<Response> r = loader.poll(in);
+  REQUIRE(r.has_value());
+  CHECK_EQ(r->mime, std::string("text/html;boundary=xyz"));
+  CHECK(r->charset.empty());
+}

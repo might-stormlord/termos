@@ -20,6 +20,23 @@ bool is_continuation(unsigned char b) { return (b & 0xC0) == 0x80; }
 }  // namespace
 
 std::string Decoder::decode(std::string_view bytes) {
+  // ⚠️ WINDOWS-1252 NE PEUT PAS ÉCHOUER : les 256 octets ont une image
+  // (windows1252_high()), donc ni séquence incomplète à garder, ni U+FFFD à
+  // produire. Un décodeur symétrique de celui d'UTF-8 « par prudence » aurait
+  // ajouté deux chemins qu'aucun octet ne peut jamais atteindre. Et AUCUNE
+  // logique de BOM ici : un vrai BOM UTF-8 en tête aurait déjà fait gagner
+  // UTF-8 dans decide() (le BOM gagne toujours, §6) -- cette branche ne voit
+  // donc jamais un document qui en porte un.
+  if (enc_ == Encoding::Windows1252) {
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (const char b : bytes) {
+      out += encode_utf8(windows1252_high(static_cast<uint8_t>(b)));
+    }
+    at_start_ = false;
+    return out;
+  }
+
   // LA QUEUE RETENUE EST RECOLLÉE DEVANT, ET UNE SEULE FOIS : la copie coûte
   // au plus trois octets par tranche de kFeedSlice.
   std::string tampon;
@@ -55,6 +72,7 @@ std::string Decoder::decode(std::string_view bytes) {
         return out;
       }
       out += encode_utf8(0xFFFD);
+      at_start_ = false;
       ++i;
       continue;
     }
@@ -64,6 +82,17 @@ std::string Decoder::decode(std::string_view bytes) {
     // rend JAMAIS 0. Ne pas en écrire un second ici : il y en a déjà eu deux
     // dans ce dépôt, et c'est l'extraction qui les a réduits à un.
     const size_t used = utf8_decode(src, i, cp);
+    if (at_start_) {
+      // ⚠️ CE GARDE NE S'ÉVALUE QU'UNE FOIS PAR DOCUMENT (`at_start_` bascule
+      // ici quel que soit `cp`), et c'est ce qui empêche un SECOND U+FEFF,
+      // plus loin dans le flux, de disparaître à son tour : la norme n'en
+      // retire qu'un, en tête.
+      at_start_ = false;
+      if (cp == 0xFEFF) {
+        i += used;
+        continue;
+      }
+    }
     out += encode_utf8(cp);
     i += used;
   }

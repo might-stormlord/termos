@@ -14,6 +14,7 @@
 #include "web/engine/interrupt.hpp"
 #include "web/html/tokenizer.hpp"
 #include "web/html/tree_builder.hpp"
+#include "web/text/sniff.hpp"
 
 using namespace sshos::web;
 using namespace sshos::web::html;
@@ -596,4 +597,32 @@ TEST(web_html_parser_hands_back_the_control_when_interrupted_and_resumes) {
   Interrupt libre;
   CHECK(p2.pump(libre) == ParseStatus::Done);
   CHECK_EQ(complet, serialize_tree(d2, d2.root()));
+}
+
+TEST(web_html_tree_builder_reports_only_a_late_meta_charset) {
+  sshos::web::dom::Document doc;
+  sshos::web::dom::Mutation mut(doc);
+  HtmlParser p(mut, doc.root());
+  Interrupt in;
+  // Un <meta> DANS le pré-balayage : rien à signaler, decide() l'a déjà lu.
+  p.append("<meta charset=windows-1252><p>a</p>");
+  p.close();
+  CHECK(p.pump(in) == ParseStatus::Done);
+  CHECK(!p.tree_builder().discovered_encoding().has_value());
+}
+
+TEST(web_html_tree_builder_reports_a_meta_charset_beyond_the_prescan) {
+  sshos::web::dom::Document doc;
+  sshos::web::dom::Mutation mut(doc);
+  HtmlParser p(mut, doc.root());
+  Interrupt in;
+  std::string bourrage = "<p>";
+  bourrage.append(text::kSniffBytes, 'x');
+  bourrage += "</p><meta charset=windows-1252><p>a</p>";
+  p.append(bourrage);
+  p.close();
+  CHECK(p.pump(in) == ParseStatus::Done);
+  const auto e = p.tree_builder().discovered_encoding();
+  REQUIRE(e.has_value());
+  CHECK(*e == text::Encoding::Windows1252);
 }

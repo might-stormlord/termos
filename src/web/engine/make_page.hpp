@@ -25,7 +25,7 @@ namespace sshos::web {
 // dans le corps.
 //
 //   !resp.ok      -> PlainTextPage("Erreur : " + resp.error)
-//   « text/html » -> HtmlPage(resp.body, base)
+//   « text/html » -> HtmlPage(resp.body, resp.charset, base)
 //   tout le reste -> PlainTextPage(resp.body)
 //
 // Le type de média est comparé SANS SES PARAMÈTRES, SANS CASSE et SANS BLANCS
