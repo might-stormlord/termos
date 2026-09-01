@@ -51,18 +51,31 @@ dom::WriteOutcome InputStream::write_at_insertion_point(std::string_view utf8) {
 void InputStream::push_insertion_point() { insertion_points_.push_back(pos_); }
 
 void InputStream::pop_insertion_point() {
-  // ⚠️ PAS DE GARDE SUR UNE PILE VIDE, ET C'EST DÉCLARÉ : le seul appelant de
-  // production sera resume_after_script() (tâche 9), qui est appelé sur TOUS
-  // les chemins de sortie du script, en face d'un push unique. Un pop sans
-  // push serait un défaut de HtmlParser, pas une entrée à valider ici -- et
-  // une garde muette le cacherait. `empty()` reste testé parce que le
-  // vector le fait déjà (le back() d'une pile vide est UB, pas un crash).
+  // ⚠️ GARDE NON DISCRIMINÉE, ET DÉCLARÉE TELLE (rapport de la tâche 4, G12) :
+  // AUCUN cas ne tombe quand on la retire, et il ne doit pas y en avoir. Un pop
+  // sans push serait un défaut de HtmlParser -- le seul appelant de production
+  // sera resume_after_script() (tâche 9), appelé sur TOUS les chemins de sortie
+  // du script en face d'un push unique -- pas une entrée à valider ici. Elle
+  // n'est pas là pour valider : elle est là parce que `pop_back()` sur un
+  // vector vide est un COMPORTEMENT INDÉFINI, et qu'un no-op silencieux vaut
+  // mieux qu'une corruption silencieuse. Un cas qui appellerait pop sur une
+  // pile vide serait exactement le test complaisant que le §16.3 interdit.
   if (!insertion_points_.empty()) insertion_points_.pop_back();
 }
 
 bool InputStream::has_insertion_point() const { return !insertion_points_.empty(); }
 
 void InputStream::compact() {
+  // ⚠️ `<=` PLUTÔT QUE `<` SUR LE SEUIL EST UNE ÉQUIVALENCE DÉCLARÉE (campagne
+  // de mutation de la tâche 4, M17, seule survivante sur 23) : le seuil est une
+  // POLITIQUE DE MÉMOIRE, pas un contrat, et déclencher la compaction un octet
+  // plus tôt ou plus tard n'est observable par rien. Un cas qui distinguerait
+  // les deux GÈLERAIT la constante dans un contrat -- c'est exactement le test
+  // complaisant que le §16.3 interdit.
+  // ⚠️ LE SECOND TERME, LUI, N'EST PAS UNE POLITIQUE : sans lui,
+  // `pos_ - kUnconsumeMargin` déborde par en dessous dès qu'un appelant abaisse
+  // le seuil sous la marge. Cas : la branche `compact_at = 16` de
+  // web_html_oracle_o1_the_token_stream_ignores_compaction.
   if (pos_ <= compact_at_ || pos_ <= kUnconsumeMargin) return;
   const size_t drop = pos_ - kUnconsumeMargin;
   buf_.erase(0, drop);

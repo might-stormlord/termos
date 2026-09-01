@@ -806,16 +806,34 @@ TEST(web_html_input_stream_compaction_keeps_unconsume_working) {
   // tokeniseur : compacter jusqu'à pos_ EXACTEMENT rendrait unconsume(1)
   // impossible juste après. La marge la couvre, et sa taille est justifiée
   // dans input_stream.hpp.
+  //
+  // ⚠️ ET IL FAUT S'ARRÊTER AU LENDEMAIN IMMÉDIAT D'UNE COMPACTION, PAS « QUELQUE
+  // PART APRÈS ». Une rédaction consommait 400 octets d'affilée et tombait, par
+  // hasard arithmétique, à 76 octets du dernier rebasage : la marge n'y servait
+  // à rien, et la mutation `drop = pos_` -- compacter jusqu'à pos_ EXACTEMENT,
+  // c'est-à-dire supprimer la marge -- SURVIVAIT à la campagne (M13). C'est
+  // juste après le rebasage, et là seulement, que la marge est la seule chose
+  // qui rende unconsume(1) possible.
   InputStream in;
   in.set_compact_at_for_tests(80);
   in.append(std::string(500, 'a') + "Z");
   in.close();
-  for (int i = 0; i < 400; ++i) (void)in.next();
+  while (in.compactions_for_tests() == 0) (void)in.next();
   const size_t p = in.pos();
   in.unconsume(1);
   CHECK_EQ(in.pos(), p - 1);
   CHECK_EQ(in.next(), int('a'));
   CHECK(in.compactions_for_tests() > 0);
+  // Et la marge tient encore quatre compactions plus loin : ce n'est pas la
+  // PREMIÈRE qui est un cas particulier.
+  for (int k = 0; k < 4; ++k) {
+    const size_t avant = in.compactions_for_tests();
+    while (in.compactions_for_tests() == avant) (void)in.next();
+    const size_t q = in.pos();
+    in.unconsume(1);
+    CHECK_EQ(in.pos(), q - 1);
+    CHECK_EQ(in.next(), int('a'));
+  }
 }
 
 TEST(web_html_input_stream_peek_past_the_end_is_not_the_end_of_the_document) {
