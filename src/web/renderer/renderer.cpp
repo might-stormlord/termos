@@ -222,6 +222,16 @@ bool same_document(const Url& a, const Url& b) {
          a.has_host == b.has_host && a.has_query == b.has_query;
 }
 
+// VRAI si `a` et `b` sont EXACTEMENT la même URL, fragment compris --
+// same_document() ci-dessus l'omet délibérément (c'est toute sa raison
+// d'être pour la règle du fragment, §12.2). Celle-ci sert un besoin
+// différent : DISTINGUER UN RECHARGEMENT D'UNE VRAIE NAVIGATION dans la
+// branche Navigate (voir son commentaire, tour de correction 1). Champ par
+// champ pour la même raison que same_document() : pas d'operator== sur Url.
+bool same_url(const Url& a, const Url& b) {
+  return same_document(a, b) && a.has_fragment == b.has_fragment && a.fragment == b.fragment;
+}
+
 // TRONQUE À kMaxTitleBytes SUR UNE FRONTIÈRE UTF-8.
 // ⚠️ CE N'EST PAS DE L'HYGIÈNE : FromEngineDecoder REFUSE un titre plus
 // long et pose frames_.fail() -- DANS LE DÉMON, qui en conclut que « ce
@@ -417,11 +427,41 @@ std::string RendererCore::run() {
                        // DÉPART.
                        const std::optional<Url> avant_ce_saut = st.current_url;
                        st.current_url = *parsed;
-                       if (avant_ce_saut) st.back.push_back(*avant_ce_saut);
-                       // UNE NAVIGATION NEUVE OUBLIE « AVANCER » : sans ça,
-                       // le bouton mènerait quelque part que l'utilisateur
-                       // n'a jamais visité DEPUIS cette page-ci.
-                       st.forward.clear();
+                       // UN RECHARGEMENT (F5, [Recharger]) NE TOUCHE PAS À
+                       // L'HISTORIQUE (DIVERGENCE DÉCLARÉE, tour de
+                       // correction 1) : reload_page() envoie un Navigate
+                       // avec la MÊME chaîne url_, qui reparse ICI vers la
+                       // MÊME Url que `avant_ce_saut`. Empiler quand même
+                       // poussait un DOUBLON de la page courante sur
+                       // `back` -- observé : back.size() == 2 après un
+                       // seul rechargement, et un premier HistoryBack ne
+                       // faisait alors que RECHARGER LA MÊME PAGE (rien ne
+                       // bouge à l'écran), sur un jalon « souris d'abord »
+                       // où ce que fait ce bouton est le produit. `<`
+                       // devait être cliqué DEUX FOIS pour revenir en
+                       // arrière. Cas :
+                       // web_renderer_reloading_does_not_duplicate_the_history_entry.
+                       //
+                       // ⚠️ CE N'EST PAS same_document() : celle-là ignore
+                       // le fragment par construction (§12.2), et une
+                       // navigation tapée vers UNIQUEMENT un fragment
+                       // différent doit rester une VRAIE entrée
+                       // d'historique sur ce chemin -- seul activate_link()
+                       // (le clic sur un lien) a la règle « même document
+                       // -> ne recharge pas ». same_url() compare tout,
+                       // fragment compris : SEULE une URL rigoureusement
+                       // IDENTIQUE est un rechargement.
+                       if (!avant_ce_saut || !same_url(*avant_ce_saut, *parsed)) {
+                         if (avant_ce_saut) st.back.push_back(*avant_ce_saut);
+                         // UNE NAVIGATION NEUVE OUBLIE « AVANCER » : sans
+                         // ça, le bouton mènerait quelque part que
+                         // l'utilisateur n'a jamais visité DEPUIS cette
+                         // page-ci. RESTREINT AU MÊME `if`, POUR LA MÊME
+                         // RAISON QUE LE PUSH CI-DESSUS : un rechargement
+                         // ne doit pas non plus effacer une pile "avancer"
+                         // légitime -- rien n'a été quitté.
+                         st.forward.clear();
+                       }
                        st.pending_request = loader_.start(Request{*parsed});
                      },
                      [&](const Viewport& m) {

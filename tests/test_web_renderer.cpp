@@ -1965,3 +1965,129 @@ TEST(web_renderer_refuses_a_link_whose_resolved_url_is_absurdly_long) {
   }
   CHECK(dit);
 }
+
+// ---------------------------------------------------------------------
+// TOUR DE CORRECTION 1 -- deux cas nommés par le relecteur.
+// ---------------------------------------------------------------------
+
+TEST(web_renderer_reloading_does_not_duplicate_the_history_entry) {
+  // DIVERGENCE DÉCLARÉE (voir le commentaire de la branche Navigate,
+  // renderer.cpp) : un Navigate vers l'URL DÉJÀ courante -- exactement ce
+  // que reload_page() (F5, [Recharger]) envoie -- empilait quand même
+  // l'ancienne URL sur `back`. Un rechargement produisait donc un DOUBLON :
+  // back.size() == 2 après un seul F5, et un premier HistoryBack ne
+  // faisait que RECHARGER LA MÊME PAGE (rien ne bouge à l'écran) --
+  // il fallait cliquer < DEUX FOIS pour revenir en arrière.
+  const std::string un = depose("reload1.html", "<body><p>PAGE UNE</p></body>");
+  const std::string deux = depose("reload2.html", "<body><p>PAGE DEUX</p></body>");
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 6}}, ToEngine{Navigate{0, un}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{Navigate{0, deux}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+
+  // LE RECHARGEMENT : LA MÊME CHAÎNE `deux`, exactement ce que
+  // WebApp::reload_page() envoie (browser.cpp) -- jamais une nouvelle URL.
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string c = core.feed(request_bytes({ToEngine{Navigate{0, deux}}}));
+  const auto msgs_c = decode_back(c);
+  const Grid* g3 = first_grid(msgs_c);
+  REQUIRE(g3 != nullptr);
+
+  {
+    const TabState* st = onglet(core, 0);
+    REQUIRE(st != nullptr);
+    // UN SEUL `un` SUR LA PILE, PAS DEUX : le rechargement de `deux` ne
+    // touche pas à l'historique.
+    CHECK_EQ(st->back.size(), size_t(1));
+  }
+
+  // UN SEUL HistoryBack DOIT SUFFIRE À MONTRER « PAGE UNE » -- pas un
+  // second clic sur < qui rattraperait le doublon.
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g3->seq}}}));
+  const std::string d = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_d = decode_back(d);
+  const Grid* g4 = first_grid(msgs_d);
+  REQUIRE(g4 != nullptr);
+  bool revenu = false;
+  for (uint16_t y = 0; y < g4->rows; ++y) {
+    if (row_text(*g4, y).find("PAGE UNE") != std::string::npos) revenu = true;
+  }
+  CHECK(revenu);
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->back.size(), size_t(0));
+}
+
+TEST(web_renderer_clicking_a_link_after_going_back_forgets_the_forward_stack) {
+  // DISCRIMINE LE st.forward.clear() D'activate_link() (le clic sur un
+  // lien), DISTINCT DE CELUI DE LA BRANCHE Navigate (déjà discriminé par
+  // web_renderer_a_new_navigation_forgets_the_forward_stack) : les deux
+  // vivent à deux endroits différents de renderer.cpp, et rien avant ce
+  // cas n'exerçait celui-ci. MÊME APPAREILLAGE QUE
+  // web_renderer_a_click_on_a_link_navigates_to_it : MouseIn{Press} sur
+  // les coordonnées réellement peintes du lien.
+  const std::string cible = depose("fwd_cible.html", "<body><p>CIBLE</p></body>");
+  (void)cible;
+  const std::string page_a = depose(
+      "fwd_a.html", "<body><p><a href=\"termos_j2_fwd_cible.html\">SUIVRE</a></p></body>");
+  const std::string page_b = depose("fwd_b.html", "<body><p>PAGE B</p></body>");
+
+  RendererCore core;
+  const std::string r1 = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 8}}, ToEngine{Navigate{0, page_a}},
+  }));
+  const auto msgs_1 = decode_back(r1);
+  const Grid* g1 = first_grid(msgs_1);
+  REQUIRE(g1 != nullptr);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string r2 = core.feed(request_bytes({ToEngine{Navigate{0, page_b}}}));
+  const auto msgs_2 = decode_back(r2);
+  const Grid* g2 = first_grid(msgs_2);
+  REQUIRE(g2 != nullptr);
+
+  // RETOUR SUR page_a : `forward` PORTE DÉSORMAIS page_b.
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g2->seq}}}));
+  const std::string r3 = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_3 = decode_back(r3);
+  const Grid* g3 = first_grid(msgs_3);
+  REQUIRE(g3 != nullptr);
+  {
+    const TabState* st = onglet(core, 0);
+    REQUIRE(st != nullptr);
+    REQUIRE_EQ(st->forward.size(), size_t(1));
+  }
+
+  // LE LIEN, RETROUVÉ DANS LA GRILLE FRAÎCHEMENT REPEINTE (g3, pas g1) :
+  // page_a a été rechargée depuis le disque par start_load(), c'est un
+  // objet Page neuf.
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g3->rows && !trouve; ++y) {
+    const size_t i = row_text(*g3, y).find("SUIVRE");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g3->seq}}}));
+  (void)core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+
+  const TabState* apres = onglet(core, 0);
+  REQUIRE(apres != nullptr);
+  // LE CLIC A OUBLIÉ « AVANCER » : page_b n'a jamais été visitée DEPUIS
+  // page_a par ce chemin-ci.
+  CHECK_EQ(apres->forward.size(), size_t(0));
+}
