@@ -1,0 +1,284 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "web/engine/interrupt.hpp"
+#include "web/html/input_stream.hpp"
+#include "web/html/tokenizer.hpp"
+
+// LE HARNAIS DES TROIS ORACLES DU §16.1, ÉCRIT AVANT LE TOKENISEUR COMPLET.
+// Il vit dans tests/ et pas dans src/ : la comparaison de deux flux de jetons
+// n'a aucun appelant de production, et un operator== sur html::Token dans src/
+// serait une méthode née sans appelant -- le défaut apparu vingt-quatre fois
+// sur ce projet.
+//
+// ⚠️ CE FICHIER EST UN EN-TÊTE, PAS UN `test_*.cpp` : le glob de
+// CMakeLists.txt:26 ne prend que tests/test_*.cpp, et
+// target_include_directories(termos_tests PRIVATE tests) (CMakeLists.txt:28)
+// rend `#include "html_oracles.hpp"` disponible. Précédent : tests/harness.hpp
+// et tests/fake_apps.hpp.
+namespace oracles {
+
+// xorshift64*, JAMAIS rand() ni l'horloge : un échec doit se rejouer depuis sa
+// seule graine.
+struct Rng {
+  uint64_t s;
+  uint64_t next() {
+    s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+    return s * 0x2545F4914F6CDD1DULL;
+  }
+  uint32_t below(uint32_t n) { return static_cast<uint32_t>(next() % n); }
+};
+
+// L'AXE « N TRANCHES ALÉATOIRES » D'O1, ET SA SEULE SOURCE D'ALÉA. Les tailles
+// sont dans [1, 16] : au-delà, un document de corpus tiendrait dans une seule
+// tranche et l'axe ne dirait plus rien.
+[[nodiscard]] inline std::vector<size_t> tranches_aleatoires(Rng& rng, size_t n) {
+  std::vector<size_t> t;
+  t.reserve(n);
+  for (size_t i = 0; i < n; ++i) t.push_back(size_t{1} + rng.below(16));
+  return t;
+}
+
+// UN JETON APLATI ET COMPARABLE.
+// ⚠️ LES DÉCALAGES SONT UN CHAMP À PART, ET C'EST TOUTE LA STRUCTURE DES
+// ORACLES : O1 compare des VALEURS (« le même flux quel que soit le
+// calendrier »), O3 compare des ÉTENDUES (« la partition »). Les mélanger
+// ferait qu'un défaut de rebasage se présenterait comme un défaut
+// d'ordonnancement, et on chercherait dans le mauvais fichier. C'est pourquoi
+// same_value() ignore offset/end et que same_stream() les compare SÉPARÉMENT,
+// avec son propre message.
+// ⚠️ `kind` EST UN ÉNUMÉRATEUR NOMMÉ, PAS `t.index()`. À la tâche 5 le variant
+// passe de quatre à six alternatives et `CharacterToken` glisse de l'index 2 à
+// l'index 4 : un cas qui comparerait `f.kind == 2` changerait de sens sans
+// changer d'une ligne, et aucun compilateur ne le dirait. Les quatre champs
+// `data`/`public_id`/`system_id`/`force_quirks` sont posés DÈS MAINTENANT et
+// restent inertes jusqu'à la tâche 5 : ils ne coûtent rien, et les ajouter
+// plus tard obligerait à retoucher `same_value()` et `show()`.
+enum class Kind : uint8_t { Doctype, StartTag, EndTag, Comment, Character, Eof };
+
+struct Flat {
+  Kind kind = Kind::Eof;
+  std::string name, data, public_id, system_id;
+  char32_t ch = 0;
+  bool self_closing = false, force_quirks = false;
+  std::vector<std::pair<std::string, std::string>> attrs;
+  size_t offset = 0, end = 0;
+
+  [[nodiscard]] bool same_value(const Flat& o) const {
+    return kind == o.kind && name == o.name && data == o.data &&
+           public_id == o.public_id && system_id == o.system_id && ch == o.ch &&
+           self_closing == o.self_closing && force_quirks == o.force_quirks &&
+           attrs == o.attrs;
+  }
+  [[nodiscard]] std::string show() const {
+    std::string s = "#" + std::to_string(static_cast<int>(kind)) +
+                    " [" + std::to_string(offset) + "," +
+                    std::to_string(end) + ")";
+    if (!name.empty()) s += " <" + name + ">";
+    if (ch != 0) s += " ch=U+" + std::to_string(static_cast<uint32_t>(ch));
+    if (!data.empty()) s += " data=" + data;
+    return s;
+  }
+};
+
+// ⚠️ QUATRE BRANCHES, PARCE QUE LE VARIANT A QUATRE ALTERNATIVES À CETTE
+// TÂCHE. LA TÂCHE 5 EN AJOUTE DEUX -- `DoctypeToken` et `CommentToken` -- ET
+// C'EST LA SEULE LIGNE DE CE FICHIER QU'ELLE AIT À TOUCHER AVEC `corpus()`.
+// Le `std::get_if` sur un type absent du variant ne compile pas : le garde
+// est mécanique, pas une convention.
+inline Flat flatten(const sshos::web::html::Token& t) {
+  namespace h = sshos::web::html;
+  Flat f;
+  if (const auto* s = std::get_if<h::StartTagToken>(&t)) {
+    f.kind = Kind::StartTag;
+    f.name = s->name; f.self_closing = s->self_closing;
+    for (const h::Attribute& a : s->attrs) f.attrs.emplace_back(a.name, a.value);
+    f.offset = s->offset; f.end = s->end;
+  } else if (const auto* e = std::get_if<h::EndTagToken>(&t)) {
+    f.kind = Kind::EndTag;
+    f.name = e->name; f.offset = e->offset; f.end = e->end;
+  } else if (const auto* c = std::get_if<h::CharacterToken>(&t)) {
+    f.kind = Kind::Character;
+    f.ch = c->ch; f.offset = c->offset; f.end = c->end;
+  } else if (const auto* e = std::get_if<h::EofToken>(&t)) {
+    f.kind = Kind::Eof;
+    f.offset = e->offset; f.end = e->end;
+  }
+  return f;
+}
+
+struct FeedPlan {
+  // Les tailles successives des append(), CYCLIQUES. Vide = un seul bloc.
+  std::vector<size_t> slices;
+  // La source d'Interrupt rend vrai à CHAQUE consultation ; le pilote fait
+  // reset() puis rappelle next(). Interrupt::poll() ne consulte qu'un passage
+  // sur 256, donc la reprise est exercée tous les 256 octets consommés.
+  bool interrupt_always = false;
+  // 0 = le seuil de production (64 Kio). Sinon, ABAISSÉ pour qu'une compaction
+  // ait lieu PENDANT qu'une insertion est vivante -- le seul chemin qui exerce
+  // le rebasage d'insertion_points_.
+  size_t compact_at = 0;
+  // L'insertion d'O2 : dès que pos() atteint write_at, pousser un point
+  // d'insertion, écrire `write`, dépiler.
+  size_t write_at = 0;
+  std::string write;
+  // LA LOI DE CONCATÉNATION, EXERCÉE PAR LE PILOTE : write("A"); write("B")
+  // doit rendre exactement ce que rend write("AB"). Sans ce drapeau, le cas
+  // « concaténation » comparerait deux exécutions du MÊME plan -- une égalité
+  // vraie par construction, c'est-à-dire un test qui n'asserte rien.
+  bool write_in_two_halves = false;
+};
+
+struct Run {
+  std::vector<Flat> tokens;
+  size_t midbuffer_insertions = 0;
+  size_t compactions = 0;
+  size_t interruptions = 0;
+  size_t document_size = 0;
+  size_t inserted_at = 0;
+  // ⚠️ UN ORACLE À LUI TOUT SEUL : NeedInput sur un flux CLOS est un tokeniseur
+  // qui ne lit pas closed(), c'est-à-dire LE défaut classique d'un tokeniseur
+  // reprenable. Sans ce drapeau, le pilote bouclerait et le superviseur de
+  // délai dirait « timeout », ce qui n'accuse personne.
+  bool stuck = false;
+};
+
+inline Run drive(std::string_view doc, const FeedPlan& plan) {
+  using sshos::web::Interrupt;
+  using sshos::web::html::InputStream;
+  using sshos::web::html::Token;
+  using sshos::web::html::Tokenizer;
+  using sshos::web::html::Yield;
+
+  Run r;
+  InputStream in;
+  if (plan.compact_at != 0) in.set_compact_at_for_tests(plan.compact_at);
+  Tokenizer tok(in);
+  Interrupt intr(plan.interrupt_always ? Interrupt::Source([] { return true; })
+                                       : Interrupt::Source());
+
+  size_t fed = 0, slice_i = 0;
+  const bool avec_ecriture = !plan.write.empty();
+  auto feed_more = [&]() {
+    if (fed >= doc.size()) { in.close(); return; }
+    size_t n = doc.size() - fed;
+    if (!plan.slices.empty()) {
+      n = plan.slices[slice_i++ % plan.slices.size()];
+      if (n == 0) n = 1;
+      if (n > doc.size() - fed) n = doc.size() - fed;
+    }
+    in.append(doc.substr(fed, n));
+    fed += n;
+    if (fed >= doc.size()) in.close();
+  };
+
+  // ⚠️ LA LETTRE D'O2 : « ALIMENTER D EN ENTIER ». La queue après write_at est
+  // alors DÉJÀ en tampon et NON consommée, donc l'insertion tombe à
+  // `at < buf_.size()` et fait un vrai memmove. Sans ça, l'oracle dégénère en
+  // append nu -- l'une des deux formes dégénérées nommées au §16.1.
+  if (avec_ecriture) { in.append(doc); fed = doc.size(); in.close(); }
+
+  bool ecrit = false;
+  for (;;) {
+    if (avec_ecriture && !ecrit && in.pos() >= plan.write_at) {
+      in.push_insertion_point();
+      r.inserted_at = in.pos();
+      if (plan.write_in_two_halves) {
+        const size_t moitie = plan.write.size() / 2;
+        (void)in.write_at_insertion_point(std::string_view(plan.write).substr(0, moitie));
+        (void)in.write_at_insertion_point(std::string_view(plan.write).substr(moitie));
+      } else {
+        (void)in.write_at_insertion_point(plan.write);
+      }
+      in.pop_insertion_point();
+      ecrit = true;
+    }
+    Token t;
+    const Yield y = tok.next(t, intr);
+    if (y == Yield::Token) { r.tokens.push_back(flatten(t)); continue; }
+    if (y == Yield::Interrupted) { ++r.interruptions; intr.reset(); continue; }
+    if (y == Yield::NeedInput) {
+      if (in.closed()) { r.stuck = true; break; }
+      feed_more();
+      continue;
+    }
+    break;   // Yield::Done
+  }
+  r.midbuffer_insertions = in.midbuffer_insertions_for_tests();
+  r.compactions = in.compactions_for_tests();
+  r.document_size = doc.size() + (ecrit ? plan.write.size() : 0);
+  return r;
+}
+
+// Rend une chaîne VIDE en cas d'accord, un diagnostic sinon : CHECK_EQ sur des
+// std::string imprime la différence, ce qu'un CHECK(bool) ne fait pas.
+//
+// ⚠️ LES DÉCALAGES SONT TOUJOURS COMPARÉS. Une rédaction portait un paramètre
+// `bool avec_decalages` dont TOUS les sites d'appel passaient `true` : un
+// paramètre à valeur unique est une branche née sans producteur, le défaut
+// signature de ce projet. Coupé plutôt que déclaré.
+inline std::string same_stream(const Run& a, const Run& b) {
+  if (a.tokens.size() != b.tokens.size()) {
+    return "tailles : " + std::to_string(a.tokens.size()) + " vs " +
+           std::to_string(b.tokens.size());
+  }
+  for (size_t i = 0; i < a.tokens.size(); ++i) {
+    if (!a.tokens[i].same_value(b.tokens[i])) {
+      return "jeton " + std::to_string(i) + " : " + a.tokens[i].show() + " vs " +
+             b.tokens[i].show();
+    }
+    if (a.tokens[i].offset != b.tokens[i].offset || a.tokens[i].end != b.tokens[i].end) {
+      return "etendue " + std::to_string(i) + " : " + a.tokens[i].show() + " vs " +
+             b.tokens[i].show();
+    }
+  }
+  return {};
+}
+
+inline std::string check_partition(const Run& r) {
+  if (r.tokens.empty()) return "aucun jeton : le flux n'a meme pas rendu un EofToken";
+  if (r.tokens.front().offset != 0) {
+    return "tok[0].offset = " + std::to_string(r.tokens.front().offset) + ", attendu 0";
+  }
+  for (size_t i = 0; i + 1 < r.tokens.size(); ++i) {
+    if (r.tokens[i].end != r.tokens[i + 1].offset) {
+      return "trou/chevauchement en " + std::to_string(i) + " : " + r.tokens[i].show() +
+             " puis " + r.tokens[i + 1].show();
+    }
+  }
+  if (r.tokens.back().end != r.document_size) {
+    return "tok.back().end = " + std::to_string(r.tokens.back().end) + ", taille = " +
+           std::to_string(r.document_size);
+  }
+  return {};
+}
+
+// LE CORPUS. À la tâche 4 il n'emploie que ce que le tokeniseur RÉDUIT de la
+// tâche 2 sait faire (texte, balise ouvrante, attributs, balise fermante) : un
+// oracle qui échoue parce que le code n'existe pas encore ne prouve rien.
+// ⚠️ LA TÂCHE 5 L'ÉLARGIT ICI MÊME -- commentaires, DOCTYPE, RAWTEXT,
+// références de caractères -- et n'a AUCUN autre fichier à toucher.
+inline const std::vector<std::string>& corpus() {
+  static const std::vector<std::string> c = {
+      "",
+      "a",
+      "<p>a</p>",
+      "<p class=\"x y\" id=z>bonjour</p><p>deux</p>",
+      "<div a=1 b='2' c>texte avec des espaces</div>",
+      "<p>" + std::string(4096, 'x') + "</p>",
+      "<a href=/suite>lien</a> et du texte apres",
+      "<p><p><p>trois ouvertures sans fermeture",
+      "</p>fermante orpheline",
+      "<img/><br />",
+  };
+  return c;
+}
+
+}  // namespace oracles

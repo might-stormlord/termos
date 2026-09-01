@@ -24,4 +24,8 @@ ParseStatus HtmlParser::pump(Interrupt& in) {
   }
 }
 
+dom::WriteOutcome HtmlParser::document_write(std::string_view utf8) {
+  return in_.write_at_insertion_point(utf8);
+}
+
 }  // namespace sshos::web::html

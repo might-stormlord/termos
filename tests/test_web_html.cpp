@@ -626,3 +626,236 @@ TEST(web_html_tree_builder_reports_a_meta_charset_beyond_the_prescan) {
   REQUIRE(e.has_value());
   CHECK(*e == text::Encoding::Windows1252);
 }
+
+// ----------------------------------------------------------------------------
+// LES CAS UNITAIRES D'`InputStream` (tâche 4) : le point d'insertion en PILE,
+// la compaction à TROIS rebasages, et le quota.
+// ----------------------------------------------------------------------------
+
+using sshos::web::dom::WriteOutcome;
+
+namespace {
+std::string vider(InputStream& in) {
+  std::string s;
+  for (int c = in.next(); c >= 0; c = in.next()) s += static_cast<char>(c);
+  return s;
+}
+}  // namespace
+
+TEST(web_html_input_stream_a_write_without_an_insertion_point_is_refused) {
+  // LE RETOUR TERNAIRE, ET POURQUOI CE N'EST PAS UN bool : `NoInsertionPoint`
+  // veut dire « hors analyse », donc document.open() implicite au J3. Un
+  // booléen ne peut pas l'exprimer, et le type de RETOUR est justement ce
+  // qu'on ne peut pas changer après coup sans toucher chaque liaison.
+  InputStream in;
+  in.append("abc");
+  CHECK(!in.has_insertion_point());
+  CHECK(in.write_at_insertion_point("x") == WriteOutcome::NoInsertionPoint);
+  in.close();
+  CHECK_EQ(vider(in), std::string("abc"));
+}
+
+TEST(web_html_input_stream_an_empty_write_is_not_an_insertion) {
+  // ⚠️ LA PREMIÈRE DES DEUX FORMES DÉGÉNÉRÉES D'O2, FERMÉE MÉCANIQUEMENT : un
+  // axe d'insertion à CHAÎNE VIDE passerait tout l'oracle avec un
+  // `write_at_insertion_point(std::string_view) {}` à corps vide. La parade
+  // est la statistique `at < buf_.size()`, et elle ne vaut que si une écriture
+  // vide ne la gonfle PAS -- sans quoi il suffirait d'écrire "" à chaque
+  // position pour la faire monter sans jamais déplacer un octet.
+  // C'est le cas qui discrimine `if (utf8.empty()) return;` dans insert_at().
+  InputStream in;
+  in.append("abc");
+  in.push_insertion_point();
+  CHECK(in.write_at_insertion_point("") == WriteOutcome::Written);
+  CHECK_EQ(in.midbuffer_insertions_for_tests(), size_t{0});
+  CHECK_EQ(in.written_for_tests(), size_t{0});
+  CHECK(in.write_at_insertion_point("X") == WriteOutcome::Written);
+  CHECK_EQ(in.midbuffer_insertions_for_tests(), size_t{1});
+  in.pop_insertion_point();
+  in.close();
+  CHECK_EQ(vider(in), std::string("Xabc"));
+}
+
+TEST(web_html_input_stream_the_insertion_point_is_a_stack_not_a_slot) {
+  // ⚠️ LE WHATWG EXIGE DE SAUVER ET RESTAURER LE POINT D'INSERTION AUTOUR DE
+  // L'EXÉCUTION D'UN SCRIPT (« let the old insertion point have the same value
+  // as the current insertion point »). Une std::optional unique perd le point
+  // du script ENGLOBANT, et le write suivant atterrit au mauvais endroit -- en
+  // silence.
+  //
+  // ⚠️ ET LES DEUX POINTS RESTENT DEVANT `pos_` : c'est l'invariant `ip >= pos_`
+  // du théorème de stabilité. Le point INTÉRIEUR naît à l'intérieur du texte
+  // que le point EXTÉRIEUR vient d'écrire -- exactement la forme d'un
+  // document.write imbriqué -- et le point extérieur, lui, est DÉJÀ au-delà.
+  InputStream in;
+  in.append("Z");                          // la queue non consommee
+  in.push_insertion_point();               // point EXTERIEUR, a l'indice 0
+  CHECK(in.write_at_insertion_point("<s>") == WriteOutcome::Written);
+  CHECK_EQ(in.next(), int('<'));           // le tokeniseur avance DANS l'ecrit
+  CHECK_EQ(in.next(), int('s'));           // pos_ = 2, exterieur = 3
+  in.push_insertion_point();               // point INTERIEUR, a l'indice 2
+  CHECK(in.write_at_insertion_point("I") == WriteOutcome::Written);
+  in.pop_insertion_point();
+  CHECK(in.has_insertion_point());         // l'exterieur est TOUJOURS la
+  CHECK(in.write_at_insertion_point("E") == WriteOutcome::Written);
+  in.pop_insertion_point();
+  CHECK(!in.has_insertion_point());
+  in.close();
+  // « I » est allé à l'indice 2, « E » à l'indice 4 (le point extérieur, qui a
+  // avancé de l'écriture intérieure) : le point extérieur n'a pas été écrasé
+  // par le point intérieur.
+  CHECK_EQ(vider(in), std::string("I>EZ"));
+}
+
+TEST(web_html_input_stream_an_insertion_never_moves_a_consumed_byte) {
+  // LE THÉORÈME DE STABILITÉ (§4.6). C'est lui, et lui seul, qui autorise un
+  // tampon PLAT et permet à SourcePos{size_t} -- figé au J1, consommé par
+  // text_in_range() et source_at() -- de survivre à document.write.
+  InputStream in;
+  in.append("abcdefgh");
+  std::string consomme;
+  for (int i = 0; i < 4; ++i) consomme += static_cast<char>(in.next());
+  const size_t avant = in.pos();
+  in.push_insertion_point();
+  (void)in.write_at_insertion_point("ZZZ");
+  in.pop_insertion_point();
+  CHECK_EQ(in.pos(), avant);               // le curseur n'a pas bougé
+  in.unconsume(4);
+  in.close();
+  const std::string tout = vider(in);
+  CHECK_EQ(tout.substr(0, 4), consomme);   // les octets consommés sont INTACTS
+  CHECK_EQ(tout, std::string("abcdZZZefgh"));
+}
+
+TEST(web_html_input_stream_a_write_beyond_the_quota_is_refused) {
+  // kMaxWrittenBytes est PUBLIQUE pour qu'un cas construise une charge
+  // EXACTEMENT à la limite, comme kMaxDataUrlBytes.
+  // ⚠️ VALEUR PROVISOIRE, NON MESURÉE, ET DÉCLARÉE TELLE : elle borne un coût
+  // en O(queue non consommée) PAR ÉCRITURE, et le J2 n'a AUCUN producteur
+  // d'écriture. Mesure au J3, protocole de kMaxFileBytes. Ne pas la citer
+  // comme un fait : le premier relevé de kMaxFileBytes avait gravé
+  // « 230,0 ms » alors que c'était du bruit.
+  InputStream in;
+  in.append("x");
+  in.push_insertion_point();
+  const std::string gros(InputStream::kMaxWrittenBytes - 4, 'a');
+  CHECK(in.write_at_insertion_point(gros) == WriteOutcome::Written);
+  CHECK(in.write_at_insertion_point("abcd") == WriteOutcome::Written);
+  CHECK_EQ(in.written_for_tests(), InputStream::kMaxWrittenBytes);
+  CHECK(in.write_at_insertion_point("e") == WriteOutcome::Quota);
+}
+
+TEST(web_html_input_stream_compaction_rebases_the_cursor) {
+  // REBASAGE (1) : `pos_`. C'EST LE DÉFAUT CONNU DE FrameReader::compact()
+  // (common/framing.cpp:24 et :43), une couche plus bas.
+  InputStream in;
+  in.set_compact_at_for_tests(80);
+  in.append(std::string(300, 'a') + "FIN");
+  in.close();
+  const std::string lu = vider(in);
+  CHECK(in.compactions_for_tests() > 0);
+  CHECK_EQ(lu.size(), size_t{303});
+  CHECK_EQ(lu.substr(300), std::string("FIN"));
+}
+
+TEST(web_html_input_stream_compaction_rebases_the_document_offset) {
+  // REBASAGE (2) : `base_`, pour que pos() continue de rendre un décalage
+  // DOCUMENT. Sans lui, pos() REPART EN ARRIÈRE à chaque compaction, et O3
+  // tombe -- mais O3 seul ne dirait pas LAQUELLE des trois lignes manque.
+  InputStream in;
+  in.set_compact_at_for_tests(80);
+  in.append(std::string(500, 'a'));
+  in.close();
+  size_t attendu = 0;
+  for (int c = in.next(); c >= 0; c = in.next()) {
+    ++attendu;
+    CHECK_EQ(in.pos(), attendu);
+  }
+  CHECK(in.compactions_for_tests() > 0);
+  CHECK_EQ(in.pos(), size_t{500});
+}
+
+TEST(web_html_input_stream_compaction_rebases_a_live_insertion_point) {
+  // REBASAGE (3) : chaque entrée d'`insertion_points_`. OUBLIER LA TROISIÈME
+  // EST LE MÊME DÉFAUT QUE (1), UNE COUCHE PLUS BAS.
+  //
+  // ⚠️ LA SEULE FORME OÙ IL EST DISCRIMINÉ, ET ELLE N'EST PAS CELLE QU'ON
+  // CROIT. Une compaction ne peut PAS survenir en consommant pendant qu'un
+  // point est vivant : rien ne consomme entre un push et son pop (§4.5), et
+  // l'invariant `ip >= pos_` en dépend. Ce qui reste, et qui est exactement le
+  // cas de production du J3, c'est DEUX ÉCRITURES SUCCESSIVES du même script
+  // avec une compaction ENTRE LES DEUX -- déclenchée par la première, puisque
+  // document.write() est l'autre chemin de croissance non bornée du tampon.
+  // Sans le rebasage, la seconde écriture atterrit `drop` octets trop loin.
+  InputStream in;
+  in.append(std::string(70, 'a') + std::string(100, 'b'));
+  for (int i = 0; i < 70; ++i) (void)in.next();     // pos_ = 70, aucune compaction
+  CHECK_EQ(in.compactions_for_tests(), size_t{0});
+  in.push_insertion_point();                        // ip = pos_ = 70
+  in.set_compact_at_for_tests(65);                  // le seuil descend MAINTENANT
+  CHECK(in.write_at_insertion_point("UN") == WriteOutcome::Written);
+  CHECK(in.compactions_for_tests() > 0);            // sinon le cas ne prouve rien
+  CHECK(in.write_at_insertion_point("DEUX") == WriteOutcome::Written);
+  in.pop_insertion_point();
+  in.close();
+  CHECK_EQ(vider(in), std::string("UNDEUX") + std::string(100, 'b'));
+}
+
+TEST(web_html_input_stream_compaction_keeps_unconsume_working) {
+  // LA MARGE DE RECONSOMMATION. « Reconsume in state X » est la respiration du
+  // tokeniseur : compacter jusqu'à pos_ EXACTEMENT rendrait unconsume(1)
+  // impossible juste après. La marge la couvre, et sa taille est justifiée
+  // dans input_stream.hpp.
+  InputStream in;
+  in.set_compact_at_for_tests(80);
+  in.append(std::string(500, 'a') + "Z");
+  in.close();
+  for (int i = 0; i < 400; ++i) (void)in.next();
+  const size_t p = in.pos();
+  in.unconsume(1);
+  CHECK_EQ(in.pos(), p - 1);
+  CHECK_EQ(in.next(), int('a'));
+  CHECK(in.compactions_for_tests() > 0);
+}
+
+TEST(web_html_input_stream_peek_past_the_end_is_not_the_end_of_the_document) {
+  // ⚠️ -1 NE VEUT PAS DIRE « fin du document » : il faut lire closed() pour
+  // trancher. Un tokeniseur qui ne le fait pas ÉCHOUE TOUTE COMPARAISON
+  // MULTI-OCTETS À UNE FRONTIÈRE DE TRANCHE (`<!DOCTYPE`, `<!--`,
+  // `</scr`+`ipt>`). C'est LE défaut classique d'un tokeniseur reprenable.
+  InputStream in;
+  in.append("<!");
+  CHECK_EQ(in.peek(0), int('<'));
+  CHECK_EQ(in.peek(1), int('!'));
+  CHECK_EQ(in.peek(2), -1);
+  CHECK(!in.closed());        // ... et pourtant le document n'est PAS fini
+  in.append("--");
+  CHECK_EQ(in.peek(2), int('-'));
+  in.close();
+  CHECK_EQ(in.peek(4), -1);
+  CHECK(in.closed());         // MAINTENANT -1 veut dire la fin
+}
+
+TEST(web_html_input_stream_append_after_close_is_ignored_but_a_write_is_not) {
+  // close() dit « plus rien ne VIENDRA » -- du réseau. Un document.write au
+  // point d'insertion n'est pas du réseau : il vient du document lui-même, et
+  // le WHATWG l'autorise pendant toute l'analyse. Confondre les deux gèlerait
+  // le J3 sur une page dont le dernier script écrit.
+  InputStream in;
+  in.append("ab");
+  in.close();
+  in.append("IGNORE");
+  in.push_insertion_point();
+  CHECK(in.write_at_insertion_point("W") == WriteOutcome::Written);
+  in.pop_insertion_point();
+  CHECK_EQ(vider(in), std::string("Wab"));
+}
+
+TEST(web_html_parser_document_write_without_an_insertion_point_says_so) {
+  // LA PORTE DE document.write(), branchée sur DomHost::set_write_hook() au J3.
+  sshos::web::dom::Document doc;
+  sshos::web::dom::Mutation mut(doc);
+  HtmlParser p(mut, doc.root());
+  CHECK(!p.has_insertion_point());
+  CHECK(p.document_write("<b>x</b>") == WriteOutcome::NoInsertionPoint);
+}

@@ -5,6 +5,7 @@
 
 #include "web/dom/mutation.hpp"
 #include "web/dom/node.hpp"
+#include "web/dom/write_outcome.hpp"
 #include "web/engine/interrupt.hpp"
 #include "web/html/input_stream.hpp"
 #include "web/html/tokenizer.hpp"
@@ -49,6 +50,26 @@ class HtmlParser {
   // appelant de production ICI, `HtmlPage::maybe_restart_encoding()`, qui lit
   // `tree_builder().discovered_encoding()` à chaque tour de layout().
   [[nodiscard]] const TreeBuilder& tree_builder() const { return tb_; }
+
+  // LA PORTE DE document.write(), branchée sur DomHost::set_write_hook().
+  // ⚠️ ORPHELINE DÉCLARÉE (§15.1, n° 2). SON FUTUR APPELANT DE PRODUCTION :
+  // `DomHost::call_method(root, "write", …)` -> le crochet posé par
+  // `HtmlPage`, au **J3**. INDIFFÉRABLE parce qu'elle porte le retour
+  // TERNAIRE (`NoInsertionPoint` = `document.open()` implicite), impossible à
+  // rétablir après coup sans toucher chaque liaison écrite d'ici là.
+  // ⚠️ RETIRER CE PARAGRAPHE le jour où `web/bind` l'appelle.
+  //
+  // ⚠️ ELLE NE PORTE PAS DE GARDE `in_pump_`, ET C'EST DÉLIBÉRÉ : le garde qui
+  // rend la promesse « pump() n'est jamais réentrée » OBSERVABLE arrive avec
+  // son producteur -- la branche `RunScript`, tâche 9 -- exactement comme le
+  // dit le commentaire de `pump()` ci-dessus. Un `bool in_pump_` qui ne serait
+  // jamais mis à vrai serait une garde qui MENT, pas une garde non
+  // discriminée : « préfère couper à déclarer ».
+  [[nodiscard]] dom::WriteOutcome document_write(std::string_view utf8);
+
+  // ⚠️ ORPHELINE DÉCLARÉE, MÊME ENTRÉE : lue par le J3 pour distinguer « le
+  // document est en cours d'analyse » de « document.open() implicite ».
+  [[nodiscard]] bool has_insertion_point() const { return in_.has_insertion_point(); }
 
  private:
   // ⚠️ L'ORDRE DE DÉCLARATION EST CHARGE-PORTANTE : `tok_` tient une référence
