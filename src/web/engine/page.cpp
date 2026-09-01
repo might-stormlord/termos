@@ -362,8 +362,8 @@ std::optional<SourcePos> PlainTextPage::source_at(uint16_t x, uint16_t y,
 
 // LES TROIS REPLIS (tâche 11) : un fichier texte n'a ni lien, ni ancre, ni
 // titre -- les inventer serait une devinette affichée comme un fait.
-std::optional<Url> PlainTextPage::link_at(uint16_t, uint16_t, uint32_t) const {
-  return std::nullopt;
+Page::LinkHit PlainTextPage::link_at(uint16_t, uint16_t, uint32_t) const {
+  return LinkHit{};
 }
 
 std::optional<uint32_t> PlainTextPage::row_of_fragment(std::string_view) const {

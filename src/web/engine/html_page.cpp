@@ -185,7 +185,7 @@ std::optional<SourcePos> HtmlPage::source_at(uint16_t x, uint16_t y, uint32_t sc
   return SourcePos{*off};
 }
 
-std::optional<Url> HtmlPage::link_at(uint16_t x, uint16_t y, uint32_t scroll) const {
+Page::LinkHit HtmlPage::link_at(uint16_t x, uint16_t y, uint32_t scroll) const {
   const dom::NodeId touche = list_.node_at(x, scroll + static_cast<uint32_t>(y));
   // ⚠️ ON REMONTE PAR Document::parent() JUSQU'AU PREMIER ANCÊTRE PORTANT
   // UN href : c'est ce qui rend cliquable le <strong> à l'intérieur d'un
@@ -198,13 +198,20 @@ std::optional<Url> HtmlPage::link_at(uint16_t x, uint16_t y, uint32_t scroll) co
   // REPRISE.md, défaut n° 10).
   for (dom::NodeId n = touche; n.valid();) {
     if (const std::optional<std::string_view> href = doc_.attr(n, "href")) {
-      return parse_url(*href, &doc_.base_url());
+      // ⚠️ ON REND `has_href` MÊME QUAND L'ANALYSE ÉCHOUE : c'est ce qui
+      // permet à l'appelant de dire « URL invalide : … » (§13) au lieu de ne
+      // rien faire du tout. Voir Page::LinkHit (page.hpp).
+      LinkHit hit;
+      hit.has_href = true;
+      hit.href.assign(*href);
+      hit.url = parse_url(*href, &doc_.base_url());
+      return hit;
     }
     const std::optional<dom::NodeId> p = doc_.parent(n);
     if (!p) break;
     n = *p;
   }
-  return std::nullopt;
+  return LinkHit{};
 }
 
 std::optional<uint32_t> HtmlPage::row_of_fragment(std::string_view id) const {

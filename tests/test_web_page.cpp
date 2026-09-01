@@ -899,8 +899,8 @@ TEST(web_page_plain_text_has_no_links_no_fragments_and_no_title) {
   PlainTextPage p("bonjour\nhttp://exemple.invalide/ ceci n'est pas un lien\n");
   Interrupt in;
   CHECK(p.layout(40, in) == Halt::Done);
-  CHECK(!p.link_at(0, 0, 0).has_value());
-  CHECK(!p.link_at(5, 1, 0).has_value());
+  CHECK(!p.link_at(0, 0, 0).url.has_value());
+  CHECK(!p.link_at(5, 1, 0).url.has_value());
   CHECK(!p.row_of_fragment("quoi").has_value());
   CHECK_EQ(std::string(p.title()), std::string(""));
 }
@@ -913,7 +913,7 @@ TEST(web_page_html_link_at_resolves_a_relative_href_against_the_base) {
 
   uint16_t x = 0, y = 0;
   REQUIRE(cellule_du_mot(p, 60, 10, "suivre", x, y));
-  const std::optional<Url> u = p.link_at(x, y, 0);
+  const std::optional<Url> u = p.link_at(x, y, 0).url;
   REQUIRE(u.has_value());
   // RÉSOLUE ICI, PAS CHEZ L'APPELANT : la base est Document::base_url(),
   // et RendererCore ne tient que l'URL DEMANDÉE.
@@ -932,7 +932,7 @@ TEST(web_page_html_link_at_climbs_to_the_anchor_from_a_nested_element) {
 
   uint16_t x = 0, y = 0;
   REQUIRE(cellule_du_mot(p, 60, 10, "GRAS", x, y));
-  const std::optional<Url> u = p.link_at(x, y, 0);
+  const std::optional<Url> u = p.link_at(x, y, 0).url;
   REQUIRE(u.has_value());
   CHECK_EQ(u->serialize(), std::string("file:///var/tmp/cible.html"));
 }
@@ -945,9 +945,9 @@ TEST(web_page_html_link_at_answers_nothing_off_a_link) {
   CHECK(p.layout(60, in) == Halt::Done);
   uint16_t x = 0, y = 0;
   REQUIRE(cellule_du_mot(p, 60, 10, "ordinaire", x, y));
-  CHECK(!p.link_at(x, y, 0).has_value());
+  CHECK(!p.link_at(x, y, 0).url.has_value());
   // Et une cellule sans aucun nœud (au-delà de la fin de la rangée).
-  CHECK(!p.link_at(58, y, 0).has_value());
+  CHECK(!p.link_at(58, y, 0).url.has_value());
 }
 
 TEST(web_page_html_link_at_uses_the_scroll_the_way_paint_does) {
@@ -975,7 +975,7 @@ TEST(web_page_html_link_at_uses_the_scroll_the_way_paint_does) {
     const size_t i = t.find("final");
     if (i == std::string::npos) continue;
     trouve = true;
-    const std::optional<Url> u = p.link_at(static_cast<uint16_t>(i), y, defile);
+    const std::optional<Url> u = p.link_at(static_cast<uint16_t>(i), y, defile).url;
     REQUIRE(u.has_value());
     CHECK_EQ(u->serialize(), std::string("file:///var/tmp/c.html"));
   }

@@ -206,6 +206,37 @@ void WebApp::navigate_to(std::string typed) {
   } else {
     url_ = typed;
   }
+  // LE PLAFOND DU FIL, DU COTE DE L'EMETTEUR.
+  //
+  // ATTENTION : ToEngineDecoder REFUSE un Navigate dont l'url depasse
+  // kMaxUrlBytes (wire.cpp:144) et pose frames_.fail(), que FrameReader ne
+  // remet JAMAIS a faux (framing.cpp:11) -- le moteur cesse alors de decoder
+  // quoi que ce soit. Mesure par la revue finale : un Navigate de 71 688
+  // octets fait rendre ZERO octet au feed() du moteur. Une URL trop longue
+  // COLLEE dans la barre arretait donc le moteur, en silence, depuis le J1.
+  //
+  // La regle est « l'App n'emet JAMAIS ce que son pair refuse par contrat » ;
+  // c'est la meme que celle qui vient d'etre posee dans start_load(), du cote
+  // du moteur.
+  //
+  // ATTENTION -- GARDE DECLAREE NON DISCRIMINEE, ET LE CONSTAT QUI L'A
+  // DEMANDEE EST CONTESTE. Le rapport de tranche annonce qu'« une URL de plus
+  // de 64 Kio TAPEE dans la barre tue le moteur » ; sa mesure construit
+  // pourtant le Navigate a la main et le donne au decodeur, sans passer par la
+  // barre. Or la barre borne son tampon d'edition (urlbar.cpp,
+  // kMaxEditBytes = 2048) et navigate_to() n'a qu'un seul appelant de
+  // production, la soumission de cette barre : AUCUN chemin de production ne
+  // peut franchir kMaxUrlBytes = 65 536 aujourd'hui. Cette garde-ci est donc
+  // de la defense de profondeur pour le J3 (ou un script pourra naviguer), et
+  // aucun test ne la discrimine -- elle est declaree telle plutot que couverte
+  // par un cas complaisant qui appellerait navigate_to() lui-meme.
+  // Ce qui EST couvert, c'est la COMPOSITION des deux bornes, par le vrai
+  // appelant : browser_the_address_bar_can_never_emit_a_url_the_wire_refuses.
+  if (typed.size() > web::kMaxUrlBytes) {
+    url_ = "URL invalide : trop longue pour le protocole";
+    loading_ = false;
+    return;
+  }
   send(web::ToEngine{web::Navigate{kTab, typed}});
   loading_ = true;
 }

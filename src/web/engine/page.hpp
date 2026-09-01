@@ -139,8 +139,23 @@ class Page {
   //
   // APPELANT DE PRODUCTION (tâche 11) : la branche `Press` de `MouseIn`
   // dans `RendererCore::run()`.
-  [[nodiscard]] virtual std::optional<Url> link_at(uint16_t x, uint16_t y,
-                                                   uint32_t scroll) const = 0;
+  // ⚠️ DEUX ISSUES, ET LES DISTINGUER **EST** LE CORRECTIF. `link_at()` rendait
+  // `std::optional<Url>` : l'échec d'ANALYSE d'un `href` devenait le même
+  // `nullopt` que « pas de lien ici », et l'appelant ne pouvait plus les
+  // séparer. Un clic sur `<a href="http://[casse">` ne peignait donc RIEN --
+  // silencieux, sur un jalon « souris d'abord » -- alors que le §13 de la spec
+  // du jalon 2 distingue explicitement les deux lignes et exige, pour un
+  // `href` non analysable contre la base, une page « URL invalide : … »,
+  // exactement comme la branche `Navigate` du J1. L'incohérence était interne
+  // à la même fonction : `activate_link()` peint bien « URL invalide : lien
+  // trop long » pour l'AUTRE motif de refus.
+  struct LinkHit {
+    bool has_href = false;    // un ancêtre porte un href, analysable ou non
+    std::string href;         // le href BRUT, pour le nommer à l'utilisateur
+    std::optional<Url> url;   // vide ssi has_href && href inanalysable
+  };
+  [[nodiscard]] virtual LinkHit link_at(uint16_t x, uint16_t y,
+                                        uint32_t scroll) const = 0;
 
   // LA RANGÉE OÙ COMMENCE L'ÉLÉMENT D'IDENTIFIANT `id`, ou nullopt.
   // PlainTextPage rend toujours nullopt.
@@ -185,8 +200,7 @@ class PlainTextPage : public Page {
   [[nodiscard]] std::string text_in_range(SourcePos a, SourcePos b) const override;
   [[nodiscard]] std::optional<SourcePos> source_at(uint16_t x, uint16_t y,
                                                     uint32_t scroll) const override;
-  [[nodiscard]] std::optional<Url> link_at(uint16_t x, uint16_t y,
-                                           uint32_t scroll) const override;
+  [[nodiscard]] LinkHit link_at(uint16_t x, uint16_t y, uint32_t scroll) const override;
   [[nodiscard]] std::optional<uint32_t> row_of_fragment(std::string_view id) const override;
   [[nodiscard]] std::string_view title() const override;
 

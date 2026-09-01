@@ -252,8 +252,38 @@ std::string clamp_title(std::string_view t) {
 // `affiche` est ce que la barre d'URL montrera : la chaîne TAPÉE pour un
 // Navigate (inchangé depuis le J1), la forme sérialisée pour un lien ou un
 // retour, qui n'ont pas de chaîne tapée.
+//
+// ⚠️ LA GARDE DE LONGUEUR VIT ICI, ET C'EST LE POINT QUI COMPTE. Elle vivait
+// dans `activate_link()` SEULEMENT ; `HistoryBack` et `HistoryForward`
+// écrivaient le MÊME champ par le MÊME chemin sans elle. Or `Url::serialize()`
+// POURCENT-ENCODE : une URL ACCEPTÉE par le fil (<= kMaxUrlBytes, garde de
+// wire.cpp:144) peut resérialiser jusqu'à TROIS FOIS plus long. Mesuré par la
+// revue finale : une `data:` de texte accentué de 48 015 octets tapée dans la
+// barre passe le décodeur, et `back[0].serialize()` fait 144 015 octets ; le
+// moteur émet alors un `Status` que `FromEngineDecoder` (wire.cpp:258)
+// REFUSE, `FrameReader::failed_` n'est jamais remis à faux (framing.cpp:11),
+// et `browser.cpp:684` conclut par `::kill(-engine_.pid, SIGKILL)` avec
+// « le moteur a envoye n'importe quoi ». **Un clic sur `<` tuait le moteur.**
+//
+// Poser la garde sur le CHEMIN COMMUN plutôt que sur l'un de ses trois
+// appelants est ce qui la rend vraie pour le quatrième : la règle est « rien
+// n'entre dans `st.url` que le pair puisse refuser », et elle appartient à
+// l'écrivain de `st.url`, pas à chacun de ses appelants.
+// Cas : web_renderer_a_history_entry_too_long_to_send_never_reaches_the_wire.
 void start_load(TabState& st, Loader& loader, Interrupt& in, const Url& dest,
                 std::string affiche) {
+  if (affiche.size() > kMaxUrlBytes) {
+    if (st.pending_request) {
+      loader.cancel(*st.pending_request);
+      st.pending_request.reset();
+    }
+    in.reset();
+    st.page = std::make_unique<PlainTextPage>("URL invalide : lien trop long");
+    st.scroll = 0;
+    st.needs_layout = true;
+    st.dirty = true;
+    return;
+  }
   if (st.pending_request) {
     loader.cancel(*st.pending_request);
     st.pending_request.reset();
@@ -276,10 +306,12 @@ void apply_fragment(TabState& st, std::string_view id) {
 // L'ACTIVATION D'UN LIEN. Elle SEULE porte la règle du fragment.
 void activate_link(TabState& st, Loader& loader, Interrupt& in, const Url& dest) {
   const std::string serialisee = dest.serialize();
-  // MÊME FRONTIÈRE QUE clamp_title(), AUTRE CHAMP : cette URL a été
-  // FABRIQUÉE DANS LE MOTEUR par résolution d'un href, elle n'a traversé
-  // aucun décodeur. Nommée, jamais avalée -- exactement comme la branche
-  // Navigate du J1.
+  // ⚠️ LA GARDE DE LONGUEUR N'EST PLUS ICI : elle est descendue dans
+  // `start_load()`, le seul écrivain de `st.url`, parce qu'`HistoryBack` et
+  // `HistoryForward` écrivent le même champ par le même chemin et ne
+  // l'avaient pas. La garder EN PLUS ici serait une seconde autorité sur le
+  // même fait -- et le chemin « même document » ci-dessous, qui n'appelle PAS
+  // start_load(), a le sien juste en dessous.
   if (serialisee.size() > kMaxUrlBytes) {
     st.page = std::make_unique<PlainTextPage>("URL invalide : lien trop long");
     st.scroll = 0;
@@ -325,6 +357,39 @@ void activate_link(TabState& st, Loader& loader, Interrupt& in, const Url& dest)
     return;
   }
   start_load(st, loader, in, dest, serialisee);
+}
+
+// UNE TRAVERSÉE D'HISTORIQUE -- `<` OU `>`. Les piles ont DÉJÀ été bougées par
+// l'appelant ; ici, on ne fait que rejoindre `dest`.
+//
+// ⚠️ ELLE PORTE LA RÈGLE « MÊME DOCUMENT », QUE LE CHEMIN DU RETOUR N'AVAIT
+// PAS. `activate_link()` la tient depuis la tâche 11 ; les deux branches
+// d'historique appelaient `start_load()` inconditionnellement. Un `<` entre
+// deux ancres du MÊME fichier RELISAIT donc le fichier sur le disque et
+// réanalysait tout l'arbre -- prouvé en réécrivant le fichier entre l'aller et
+// le retour : le retour affichait le NOUVEAU contenu, et le retour après
+// effacement affichait « Erreur : impossible d'ouvrir ». C'est exactement le
+// coût que le §12.2 refuse pour l'ALLER (« un aller-retour complet pour un
+// déplacement de curseur »), omis sur sa marche arrière. Au J3, ce serait
+// l'état DOM/JS de la page jeté en silence à chaque `<` entre deux ancres.
+// Cas : web_renderer_going_back_between_two_anchors_does_not_reload.
+void traverse_history(TabState& st, Loader& loader, Interrupt& in, const Url& dest) {
+  if (st.current_url && st.page && same_document(*st.current_url, dest)) {
+    const std::string serialisee = dest.serialize();
+    if (serialisee.size() > kMaxUrlBytes) {
+      st.page = std::make_unique<PlainTextPage>("URL invalide : lien trop long");
+      st.scroll = 0;
+      st.needs_layout = true;
+      st.dirty = true;
+      return;
+    }
+    st.current_url = dest;
+    st.url = serialisee;
+    apply_fragment(st, dest.has_fragment ? std::string_view(dest.fragment) : std::string_view());
+    st.dirty = true;
+    return;
+  }
+  start_load(st, loader, in, dest, dest.serialize());
 }
 
 // APPLIQUE une réponse de Loader à l'onglet qui l'attendait, si un tel
@@ -599,9 +664,22 @@ std::string RendererCore::run() {
                                      "au mauvais geste");
                        if (m.action == static_cast<uint8_t>(MouseAction::Press) &&
                            m.button == 0 && st.page) {
-                         if (const std::optional<Url> cible =
-                                 st.page->link_at(m.x, m.y, st.scroll)) {
-                           activate_link(st, loader_, *interrupt_, *cible);
+                         const Page::LinkHit lien =
+                             st.page->link_at(m.x, m.y, st.scroll);
+                         if (lien.url) {
+                           activate_link(st, loader_, *interrupt_, *lien.url);
+                           st.dirty = true;
+                         } else if (lien.has_href) {
+                           // §13 : « href non analysable contre la base ->
+                           // page "URL invalide : …", exactement comme la
+                           // branche Navigate du J1 ». Un clic SILENCIEUX
+                           // était le contraire de ce que le §13 demande, et
+                           // de ce que l'autre motif de refus (lien trop
+                           // long) fait déjà dans activate_link().
+                           st.page = std::make_unique<PlainTextPage>(
+                               "URL invalide : " + clamp_title(lien.href));
+                           st.scroll = 0;
+                           st.needs_layout = true;
                            st.dirty = true;
                          }
                        }
@@ -620,7 +698,7 @@ std::string RendererCore::run() {
                        const Url dest = st.back.back();
                        st.back.pop_back();
                        if (st.current_url) st.forward.push_back(*st.current_url);
-                       start_load(st, loader_, *interrupt_, dest, dest.serialize());
+                       traverse_history(st, loader_, *interrupt_, dest);
                      },
                      [&](const HistoryForward& m) {
                        auto it = tabs_.find(m.tab);
@@ -630,7 +708,7 @@ std::string RendererCore::run() {
                        const Url dest = st.forward.back();
                        st.forward.pop_back();
                        if (st.current_url) st.back.push_back(*st.current_url);
-                       start_load(st, loader_, *interrupt_, dest, dest.serialize());
+                       traverse_history(st, loader_, *interrupt_, dest);
                      },
                      [&](const Credit& m) {
                        auto it = tabs_.find(m.tab);

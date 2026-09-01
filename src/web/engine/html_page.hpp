@@ -58,7 +58,7 @@ class HtmlPage : public Page {
   // d'un <a>) ; row_of_fragment() traverse la liste d'affichage à la
   // recherche de la première rangée dont un segment atteint le décalage
   // source de l'élément ciblé ; title() délègue à Document::title().
-  [[nodiscard]] std::optional<Url> link_at(uint16_t x, uint16_t y,
+  [[nodiscard]] LinkHit link_at(uint16_t x, uint16_t y,
                                            uint32_t scroll) const override;
   [[nodiscard]] std::optional<uint32_t> row_of_fragment(std::string_view id) const override;
   [[nodiscard]] std::string_view title() const override;

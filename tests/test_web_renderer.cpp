@@ -1604,6 +1604,197 @@ TEST(web_renderer_a_click_on_a_link_navigates_to_it) {
   CHECK(st->url.find("cible.html") != std::string::npos);
 }
 
+// ⚠️ LE CRITICAL DE LA TRANCHE 5 : UN CLIC SUR `<` TUAIT LE MOTEUR.
+// `activate_link()` bornait la longueur de l'URL sérialisée avant de la ranger
+// dans `st.url` ; les deux branches d'historique écrivaient le MÊME champ par
+// le MÊME chemin SANS la borne. Or `Url::serialize()` pourcent-encode : une
+// `data:` de texte accentué de 48 015 octets, ACCEPTÉE par le fil, sérialise à
+// 144 015 octets -- le `Status` émis est alors refusé par `FromEngineDecoder`,
+// `FrameReader::failed_` n'est jamais remis à faux, et `browser.cpp` conclut
+// par un SIGKILL au moteur avec « le moteur a envoyé n'importe quoi ».
+//
+// ⚠️ IL ASSERTE L'ÉTAT, PAS LE CODE DE RETOUR : le dégât n'est pas « l'appel a
+// échoué », c'est « une trame que le pair refuse a été émise ». Le cas vérifie
+// donc que le Status émis reste ENCODABLE, c'est-à-dire re-décodable.
+TEST(web_renderer_a_history_entry_too_long_to_send_never_reaches_the_wire) {
+  // Une data: d'accents : chaque octet non-ASCII devient %XX à la
+  // sérialisation, donc x3. 30 000 « é » = 60 000 octets tapés (sous les
+  // 65 536 du fil), 180 000 sérialisés (bien au-dessus).
+  std::string longue = "data:text/html,";
+  for (int i = 0; i < 30000; ++i) longue += "\xc3\xa9";
+  CHECK(longue.size() < web::kMaxUrlBytes);
+
+  const std::string court = depose("retour_court.html", "<body><p>COURT</p></body>");
+
+  RendererCore core;
+  const std::string un = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, longue}},
+  }));
+  const auto msgs_un = decode_back(un);
+  const Grid* g0 = first_grid(msgs_un);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+  const std::string deux = core.feed(request_bytes({ToEngine{Navigate{0, court}}}));
+  const auto msgs_deux = decode_back(deux);
+  const Grid* gd = first_grid(msgs_deux);
+  REQUIRE(gd != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, gd->seq}}}));
+  const TabState* avant = onglet(core, 0);
+  REQUIRE(avant != nullptr);
+  REQUIRE_EQ(avant->back.size(), size_t{1});
+
+  const std::string octets = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+
+  // (1) L'ÉTAT : `st.url` ne porte JAMAIS plus que ce que le fil accepte.
+  const TabState* apres = onglet(core, 0);
+  REQUIRE(apres != nullptr);
+  CHECK(apres->url.size() <= web::kMaxUrlBytes);
+
+  // (2) LE DÉGÂT LUI-MÊME : tout ce que le moteur a émis se redécode. Sans la
+  //     garde, `FromEngineDecoder` pose `fail()` et rend ZÉRO message.
+  FromEngineDecoder d;
+  size_t vus = 0;
+  d.feed(octets);
+  while (d.next().has_value()) ++vus;
+  CHECK(!d.failed());
+  CHECK(vus > size_t(0));
+}
+
+// ⚠️ LE JUMEAU, DE L'AUTRE CÔTÉ DU FIL. `<` n'est pas le seul chemin qui
+// fabrique une URL : `HistoryForward` en est un aussi, et il empruntait le
+// même `start_load()` sans garde. La garde vit désormais chez l'ÉCRIVAIN de
+// `st.url`, pas chez chacun de ses trois appelants.
+TEST(web_renderer_the_forward_button_is_guarded_like_the_back_button) {
+  std::string longue = "data:text/html,";
+  for (int i = 0; i < 30000; ++i) longue += "\xc3\xa9";
+  const std::string court = depose("avant_court.html", "<body><p>COURT</p></body>");
+
+  RendererCore core;
+  const std::string un = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, court}},
+  }));
+  const auto msgs_un = decode_back(un);
+  const Grid* g0 = first_grid(msgs_un);
+  REQUIRE(g0 != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g0->seq}}}));
+  const std::string deux = core.feed(request_bytes({ToEngine{Navigate{0, longue}}}));
+  const auto msgs_deux2 = decode_back(deux);
+  const Grid* g1b = first_grid(msgs_deux2);
+  REQUIRE(g1b != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1b->seq}}}));
+  const std::string ret = core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const auto msgs_ret = decode_back(ret);
+  const Grid* gr = first_grid(msgs_ret);
+  REQUIRE(gr != nullptr);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, gr->seq}}}));
+  const TabState* milieu = onglet(core, 0);
+  REQUIRE(milieu != nullptr);
+  REQUIRE_EQ(milieu->forward.size(), size_t{1});
+
+  const std::string octets = core.feed(request_bytes({ToEngine{HistoryForward{0}}}));
+  const TabState* apres = onglet(core, 0);
+  REQUIRE(apres != nullptr);
+  CHECK(apres->url.size() <= web::kMaxUrlBytes);
+  FromEngineDecoder d;
+  d.feed(octets);
+  size_t vus = 0;
+  while (d.next().has_value()) ++vus;
+  CHECK(!d.failed());
+  CHECK(vus > size_t(0));
+}
+
+// UN `href` INANALYSABLE DOIT LE DIRE. Le §13 distingue deux lignes : « clic
+// sur une cellule sans nœud, ou sur un nœud sans href » -> rien ne se passe ;
+// « href non analysable contre la base » -> page « URL invalide : … ». La
+// seconde n'existait pas : `link_at()` rendait le même `nullopt` pour les deux
+// et le clic était SILENCIEUX, sur un jalon « souris d'abord ».
+TEST(web_renderer_a_click_on_an_unparsable_href_says_so) {
+  const std::string url =
+      depose("hrefcasse.html", "<body><p><a href=\"http://[casse\">HREFCASSE</a></p></body>");
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g1->rows && !trouve; ++y) {
+    const size_t i = row_text(*g1, y).find("HREFCASSE");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  const std::string b = core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+  const auto msgs_b = decode_back(b);
+  const Grid* g2 = first_grid(msgs_b);
+  REQUIRE(g2 != nullptr);
+  // ⚠️ CHERCHÉ DANS LA GRILLE REJOUÉE, jamais dans le flux brut.
+  bool dit = false;
+  for (uint16_t y = 0; y < g2->rows; ++y) {
+    if (row_text(*g2, y).find("URL invalide") != std::string::npos) dit = true;
+  }
+  CHECK(dit);
+}
+
+// `<` ENTRE DEUX ANCRES DU MÊME DOCUMENT NE RECHARGE PLUS RIEN.
+// La règle « même document » vivait sur le chemin du CLIC et pas sur sa marche
+// arrière : `<` relisait le fichier sur le disque et réanalysait tout l'arbre.
+// ⚠️ LE CAS LE PROUVE EN RÉÉCRIVANT LE FICHIER ENTRE L'ALLER ET LE RETOUR --
+// asserter « le retour a marché » ne discrimine rien, c'est le RECHARGEMENT
+// qui est le dégât.
+TEST(web_renderer_going_back_between_two_anchors_does_not_reload) {
+  const std::string url = depose(
+      "ancres.html",
+      "<body><p id=\"a\">AVANT</p><p style=\"x\">.</p><p id=\"b\">BAS</p>"
+      "<p><a href=\"#b\">VERSB</a></p></body>");
+  RendererCore core;
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}},
+      ToEngine{Navigate{0, url + "#a"}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Grid* g1 = first_grid(msgs_a);
+  REQUIRE(g1 != nullptr);
+  uint16_t cx = 0, cy = 0;
+  bool trouve = false;
+  for (uint16_t y = 0; y < g1->rows && !trouve; ++y) {
+    const size_t i = row_text(*g1, y).find("VERSB");
+    if (i == std::string::npos) continue;
+    cx = static_cast<uint16_t>(i);
+    cy = y;
+    trouve = true;
+  }
+  REQUIRE(trouve);
+  (void)core.feed(request_bytes({ToEngine{Credit{0, g1->seq}}}));
+  (void)core.feed(request_bytes({ToEngine{MouseIn{
+      0, 1, static_cast<uint8_t>(MouseAction::Press), 0, cx, cy, 0}}}));
+
+  // LE FICHIER CHANGE SOUS LES PIEDS DU MOTEUR.
+  (void)depose("ancres.html", "<body><p id=\"a\">APRES</p></body>");
+
+  (void)core.feed(request_bytes({ToEngine{HistoryBack{0}}}));
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  // (1) LE RETOUR A EU LIEU.
+  CHECK(st->url.find("#a") != std::string::npos);
+  // (2) ET LE DOCUMENT N'A PAS ÉTÉ RELU : « AVANT » est toujours là, « APRES »
+  //     n'y est pas. Sans la règle, le retour affichait le NOUVEAU contenu --
+  //     et une page d'erreur si le fichier avait disparu.
+  REQUIRE(st->page != nullptr);
+  Grid g;
+  st->page->paint(g, 0, 10);
+  std::string tout;
+  for (uint16_t y = 0; y < g.rows; ++y) tout += row_text(g, y);
+  CHECK(tout.find("AVANT") != std::string::npos);
+  CHECK(tout.find("APRES") == std::string::npos);
+}
+
 TEST(web_renderer_a_click_that_hits_no_link_does_nothing_at_all) {
   const std::string url = depose("simple.html", "<body><p>rien du tout</p></body>");
   RendererCore core;

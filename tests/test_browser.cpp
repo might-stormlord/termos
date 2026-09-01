@@ -1369,6 +1369,46 @@ TEST(browser_typing_and_enter_in_the_address_bar_navigates_to_what_was_typed) {
   }
 }
 
+// L'APP NE PEUT PAS EMETTRE UNE URL QUE LE FIL REFUSE.
+//
+// ATTENTION, ET C'EST UNE CONTESTATION DU CONSTAT DE LA REVUE : le rapport de
+// tranche annonce qu'« une URL de plus de 64 Kio TAPEE dans la barre tue le
+// moteur ». La mesure qui l'appuie construit le Navigate a la main et le
+// donne au decodeur -- elle ne passe pas par la barre. La barre, elle, borne
+// son tampon d'edition (urlbar.cpp, kMaxEditBytes = 2048), donc la saisie ne
+// peut PAS atteindre kMaxUrlBytes = 65 536. Le chemin n'est pas atteignable.
+//
+// Ce cas epingle la propriete qui compte -- la COMPOSITION des deux bornes --
+// plutot que la garde. Il passe par le VRAI appelant (Ctrl+L, frappe, Entree)
+// et il rougirait le jour ou quelqu'un remonterait kMaxEditBytes au-dessus de
+// kMaxUrlBytes, c'est-a-dire le jour ou le defaut deviendrait reel.
+//
+// La garde de navigate_to() reste ecrite, en defense de profondeur, et elle
+// est DECLAREE NON DISCRIMINEE : aucun appelant de production ne peut la
+// franchir aujourd'hui. Voir le commentaire sur place (browser.cpp).
+TEST(browser_the_address_bar_can_never_emit_a_url_the_wire_refuses) {
+  FauxMoteur m;
+  WebApp app(m.launcher());
+  FakeHost host;
+  app.attach(host);
+  app.on_resize(Size{40, 10});
+  (void)m.received();
+
+  app.on_key(KeyEvent{Key::Char, U'l', mod::Ctrl});
+  for (int i = 0; i < 3000; ++i) app.on_key(KeyEvent{Key::Char, U'a', 0});
+  app.on_key(KeyEvent{Key::Enter, 0, 0});
+
+  const auto vus = m.received();
+  REQUIRE_EQ(count_of<web::Navigate>(vus), 1);
+  for (const auto& msg : vus) {
+    if (const auto* n = std::get_if<web::Navigate>(&msg)) {
+      CHECK(n->url.size() <= web::kMaxUrlBytes);
+      // ET LA BORNE DE LA BARRE A BIEN MORDU : 3 000 frappes, 2 048 octets.
+      CHECK(n->url.size() < size_t(3000));
+    }
+  }
+}
+
 TEST(browser_escape_cancels_the_address_edit_without_navigating) {
   FauxMoteur m;
   WebApp app(m.launcher());
