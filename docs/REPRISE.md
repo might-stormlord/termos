@@ -999,9 +999,12 @@ l'optimisation par tranches, **7 380 ms après**. Deux cas expirent volontaireme
 > qu'ils attendent la **récolte d'un enfant** plutôt qu'un état : `test_pty.cpp:279`
 > (`CHECK(reaped_within(p))`), `test_session.cpp:4655` (`REQUIRE(ran)`) et
 > `test_terminal.cpp:1314` (`REQUIRE(wait_until_zombie(…, 3000))`). Relevé le
-> 1ᵉʳ septembre 2026 : `pty_` seul échoue **une fois sur trois** en Release sur un arbre
-> propre. Ce ne sont pas des régressions ; c'est la même famille que « un test doit
-> récolter ses enfants », et la dette est ouverte.
+> 1ᵉʳ septembre 2026 : `pty_` échouerait **une fois sur trois** en Release sur un arbre
+> propre — **ce chiffre ne s'est pas reproduit** : la re-revue a mesuré **38 essais sur 38
+> propres**, dont 12 sous charge artificielle. C'est la **fréquence** « un tiers » qui était
+> fausse ; la **fragilité structurelle** des trois sites ci-dessus, elle, reste réelle — ce
+> ne sont pas des régressions, c'est la même famille que « un test doit récolter ses
+> enfants » — et la dette reste ouverte.
 
 **Ajouter un fichier de tests ne demande rien** : `CMakeLists.txt` fait un
 `GLOB tests/test_*.cpp`. Le nom du fichier n'a pas d'importance, mais le **préfixe
