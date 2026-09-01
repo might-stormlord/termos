@@ -44,9 +44,17 @@ fond survit a une coupure et continue de muter src/ sous les doigts.
     pgrep -af mutation
 """
 import io, os, shutil, subprocess, sys
-# La racine se deduit du fichier, jamais du chemin de la machine de
-# l'auteur : le depot est public et personne d'autre n'a /home/storm.
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# ⚠️ LA RACINE SE DEDUIT DU REPERTOIRE COURANT, PAS DU FICHIER. La notice
+# ci-dessus (l. 11-14) ordonne `cp tools/mutation.py /var/tmp/ma_campagne.py`
+# puis de lancer le script depuis la racine du depot : un calcul par
+# __file__ (dirname(dirname(...))) fonctionne tant que le fichier reste sous
+# tools/, mais une fois COPIE a plat dans /var/tmp, dirname(dirname(...))
+# rend /var au lieu de la racine du depot -- et chaque chemin relatif
+# (FILES, BAK, cwd du build) part alors chercher CMakeLists.txt sous /var.
+# Jamais un chemin en dur (le depot est public, personne d'autre n'a
+# /home/storm) : os.getcwd() est le seul invariant qui tient a la fois pour
+# `python3 tools/mutation.py` et pour la copie recommandee.
+ROOT = os.getcwd()
 # ⚠️ /var/tmp, JAMAIS /tmp (contraintes globales §4, et l'incident du tmpfs
 # de 2,7 Go qu'une compilation d'essai a rempli). Ce chemin disait /tmp
 # jusqu'a la revue finale du jalon 1 (M4 de la tranche 5) -- dans l'outil
