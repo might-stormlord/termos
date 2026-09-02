@@ -290,6 +290,7 @@ du fichier.
 | **L'ASCII fallback est testé mais INATTEIGNABLE.** `Host`/`App` n'exposent aucun signal « client UTF-8 » ; `Session::border()` ne sort jamais de la session ; `apps/files/files.cpp:264` code EXACTEMENT le même `Border::Unicode` en dur. | Câbler ça étend le contrat `App` partagé par `Terminal`, `Files` ET `Editor` — une décision de jalon, pas un correctif de barre d'URL. |
 | ⚠️ **`balayage.py` indexe par nom NU — CORRIGÉ AU TOUR DE CORRECTION 1, l'énoncé d'avant inversait le sens du fait.** Une méthode dont le nom collisionne avec un appel ailleurs est invisible à l'outil : `Page::layout`, `Loader::start`/`poll`/`cancel` ont chacune un appelant de PRODUCTION, vérifié à la tâche 9 bis et écrit noir sur blanc dans leur propre en-tête (`page.hpp:33`, `loader.hpp:88` : « APPELANT DE PRODUCTION (tâche 9 bis) ») — mais `balayage.py` ne le confirmera JAMAIS, parce qu'un homonyme (`Panel`/`Menu`/`Help`/`Modal`/`Band::layout`, `FileJob::cancel`) rend le nom nu `src>0` ailleurs dans le dépôt. Ce ne sont PAS des méthodes mortes : c'est l'angle mort de l'outil qui est réel, pas l'inverse. `loader.hpp:99-100` le dit lui-même (corrigé au tour de correction 2, ND-3 : citait `page.hpp:39-41` par erreur) : « ne pas lire son absence de la liste des candidats comme une preuve qu'elle a un appelant ». Deux autres angles morts ont été réparés en chemin (attributs en tête de ligne ; `using`). ⚠️ Un troisième, longtemps annoncé (« un attribut SEUL sur la ligne au-dessus d'une déclaration »), **a été éprouvé et n'existe pas** : `decl()` est sans état, la ligne de déclaration commence alors par une lettre et `DECL` la capture normalement — vérifié sur les trois formes (déclaration nue, définition en ligne, signature étalée sur deux lignes), toutes précédées d'un `[[nodiscard]]` seul, avec `python3 tools/balayage.py --racine <racine d'essai>` : les trois ressortent. Le seul angle mort réel qui subsiste est l'indexation par nom NU. | L'indexation qualifiée par classe est le correctif propre ; différé (outil transverse, pas spécifique à ce jalon). |
 | **`Page::text_in_range()` / `source_at()` sans appelant de production.** Aucune sélection n'existe au J1. Gardées parce qu'elles forcent la mise en page à conserver les décalages source, ce qui ne se reconstitue pas après coup ; leurs tests prouvent la correspondance, pas son usage. Premier appelant : J4. **Ne pas les retirer en croyant nettoyer.** | Sélection = §17.2, tranchée « oui », exigée dès J4. |
+| ⚠️ **`col_source` (`display_list.hpp:24`) mélange deux systèmes de coordonnées dès qu'un nœud Text porte une référence de caractère** — déclaré et mesuré sur place (`display_list.hpp:28-50`) : sur `<p>a&amp;b&amp;c&amp;d&amp;e</p>`, la colonne 2 vise l'octet source 32 au lieu de 36, la colonne 8 vise 38 au lieu de 53. La dérive ne peut que RAPETISSER un décalage, jamais sortir du nœud : **conséquence nulle au J2**. | La correction exacte demande un décalage source PAR POINT DE CODE, porté du tokeniseur (`CharacterToken::offset`) jusqu'au nœud Text — or `Mutation::append_data()` fond des milliers de jetons en UN nœud et ne garde qu'une ÉTENDUE. Un champ de plus par nœud Text, sur le chemin le plus chaud du jalon : différé. **Exigible avant la sélection du J4**, qui a besoin d'une correspondance exacte. |
 | **`Journal` vit sous `daemon/`.** `web/renderer/renderer.cpp` en ouvre un pour raconter sa propre mort (un journal tenu par le survivant ne peut pas la raconter). `couches.py` porte l'arête comme exemption NOMMÉE, pas silencieuse. | Le déplacer vers `common/` touche les fichiers du démon ; ce jalon a assez de pièces mobiles. |
 | **`EngineRestartBudget` duplique l'algorithme de `RestartBudget`** (`src/client/restart.hpp`) à l'identique — **PRESCRITE par la spec** (l.355, « un `RestartBudget` de la même forme que `src/client/restart.hpp` ») et justifiée sur place en dix lignes à la naissance de la classe (`src/apps/browser/browser.hpp:170-179`, `799bedb` — dix-neuf commits avant `cc934fe`, qui a écrit ce dossier) : l'inclure depuis `apps/browser` créerait une arête `apps/browser -> client` qu'aucune règle de `couches.py` n'attend. Ils partagent une DISCIPLINE, pas un type. | Layering strict ; fusionner demanderait un point d'extension partagé qu'aucune tâche n'a demandé. |
 | ~~**`kWireVersion` est défini et jamais vérifié.**~~ **CLOS À LA REVUE FINALE (I1 de la tranche 3).** Le scénario redouté était réel et pire qu'annoncé : `make_browser()` lançait le moteur par le **chemin installé**, pas par l'inode, donc un démon survivant à une mise à jour lançait une AUTRE version comme moteur, sur un protocole **sans poignée de main de version**. Le correctif est `engine_exe_path()` (`/proc/self/exe`, voir `apps/browser/spawn.hpp`) : les deux processus sont désormais toujours la même image, la question de version ne se pose plus, et `kWireVersion` a été **retirée** plutôt que câblée. Effet de bord : `catalog.cpp` n'inclut plus `daemon/`. | — |
@@ -491,6 +492,35 @@ python3 -u tools/mesure_bande_passante.py --page /var/tmp/termos_j2_mesure.html
 | … et ce que le tranchage achète | À **tranche 0** (aucun tranchage), le pire intervalle passe à **16,02 – 58,22 ms** sur les quatre formes. C'est ça, l'effet de `kFeedSlice` : pas le débit — il est du même ordre — mais la **latence de réponse au geste**. |
 | Le cas de garde du budget | `web_html_feedslice_holds_the_hundred_millisecond_budget` : total **~92 – 102 ms**, pire intervalle **~1,0 – 1,2 ms**. |
 | `kMaxWrittenBytes` (`input_stream.hpp:139`) | **8 Mio, NON MESURÉ, NON MESURABLE AU J2** — aucun producteur d'écriture (`document.write` n'a pas d'appelant avant `web/bind`, J3). **Ne pas le citer comme un fait** : le premier relevé de `kMaxFileBytes` avait gravé « 230,0 ms » comme un fait alors que c'était du bruit. |
+
+### Le plafond de profondeur, et le résidu quadratique qu'il ne ferme pas
+
+Le plafond de profondeur de l'arbre (`TreeBuilder::kMaxProfondeur`, **256**, `tree_builder.hpp:171`)
+borne `point_d_insertion()` (`tree_builder.cpp:71-74`) : au-delà de 256 niveaux, l'élément
+excédentaire est rattaché à l'ancêtre du plafond plutôt qu'à `current()`. Documenté sur place,
+mesuré : sans lui, une chaîne de profondeur *n* coûtait *n²/2* pas dans `Mutation::touch()`, et
+60 Ko de `<b>` imbriqués valaient 3,4 s. **Ce plafond borne la PROFONDEUR de l'arbre ; il ne
+borne pas la TAILLE de la pile `open_` du constructeur d'arbre.**
+
+⚠️ **`TreeBuilder::close_open()` (`tree_builder.cpp:125`) balaie toute la pile `open_` depuis le
+sommet à chaque appel**, jusqu'à trouver le nom cherché ou une borne de portée
+(`is_scope_boundary()`, `tree_builder.cpp:37-41`) — et le correctif ci-dessus a **délibérément**
+laissé cette pile non tronquée : plafonner le point d'insertion ne plafonne pas `open_.size()`.
+Un document qui empile des éléments qui ne sont NI une borne de portée NI le nom cherché
+(typiquement une longue chaîne de `<b>`, suivie de balises `<p>`/`<li>` qui déclenchent la
+RÈGLE 3 et appellent `close_open()`) reste donc **quadratique** dans le nombre de balises,
+indépendamment de la profondeur réelle de l'arbre.
+
+Mesuré par la re-revue finale : **560 Ko → 48 s**, pire intervalle entre deux consultations
+d'`Interrupt` **82 ms et croissant**. Le budget de 100 ms du §14.3 du maître (spec
+`docs/superpowers/specs/2026-08-21-navigateur-design.md`, ligne 879 : « une page synthétique
+qui occupe 10 s doit s'arrêter en moins de 100 ms ») cède donc vers **1,1 Mo** — très loin
+sous les **8 Mio** de `Loader::kMaxFileBytes` (`loader.hpp:152`), la borne d'entrée censée
+protéger ce chemin.
+
+Deux nuances qui comptent : c'est **arrêtable** (`Stop` aboutit — le budget cède plus tôt que
+prévu, ce n'est pas un gel) et c'est **préexistant** — la vague de correction ne l'a pas causé,
+elle l'a **révélé** en retirant ce qui le masquait ailleurs dans ce même fichier.
 
 ### Les outils, éprouvés contre une réponse connue
 
