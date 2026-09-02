@@ -142,15 +142,11 @@ void ReadingModeBuilder::push_deco(RowLine& row, char32_t cp) {
   push_glyph(row, g);
 }
 
-void ReadingModeBuilder::push_deco_str(RowLine& row, const std::string& s) {
-  size_t p = 0;
-  while (p < s.size()) {
-    char32_t cp = 0;
-    p += utf8_decode(s, p, cp);
-    push_deco(row, cp);
-  }
-}
-
+// ⚠️ IL N'Y A PLUS DE `push_deco_str()`, ET C'EST `atteignabilite.py` QUI L'A
+// TRANCHÉ. Le budget de décoration de `make_row()` doit s'arrêter GLYPHE PAR
+// GLYPHE ; une fonction qui pose une chaîne entière ne peut pas le porter, et
+// la garder « au cas où » aurait été la quinzième méthode née sans appelant de
+// ce dépôt -- que le compilateur ne voit pas sur un membre de classe.
 // LA RETRAIT SUSPENDU : le marqueur ne va que sur la PREMIÈRE rangée du bloc ;
 // les suivantes reçoivent sa largeur EN ESPACES -- sans lui, la continuation
 // revient sous l'indentation nue et la puce ne veut plus rien dire.

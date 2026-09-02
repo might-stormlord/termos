@@ -14,8 +14,12 @@ Usage :
     python3 -u /var/tmp/ma_campagne.py > camp.log  # jamais derriere un tube
     python3 -u /var/tmp/ma_campagne.py M4 M7   # rejoue une selection
 
-CINQ REGLES, toutes payees comptant :
+SIX REGLES, toutes payees comptant :
 
+0. LANCER DEPUIS LA RACINE DU DEPOT, TOUJOURS : `ROOT = os.getcwd()`, donc
+   `cd <depot> && python3 -u /var/tmp/ma_campagne.py`. Lance ailleurs, le
+   script echoue BRUYAMMENT (FileNotFoundError sur la sauvegarde ou sur le
+   restore), jamais en silence -- mais autant ne pas le decouvrir ainsi.
 1. COMMITER AVANT. La sauvegarde n'est fiable que sur un arbre propre.
 2. SAUVEGARDE FRAICHE ET COMPLETE : `rm -rf <bak>` avant toute campagne
    qui suit une modification. Une sauvegarde de la campagne d'avant
@@ -45,8 +49,11 @@ fond survit a une coupure et continue de muter src/ sous les doigts.
 """
 import io, os, shutil, subprocess, sys
 # ⚠️ LA RACINE SE DEDUIT DU REPERTOIRE COURANT, PAS DU FICHIER. La notice
-# ci-dessus (l. 11-14) ordonne `cp tools/mutation.py /var/tmp/ma_campagne.py`
-# puis de lancer le script depuis la racine du depot : un calcul par
+# ci-dessus montre `cp tools/mutation.py /var/tmp/ma_campagne.py` -- elle
+# n'ordonnait PAS de lancer depuis la racine du depot, et ce paragraphe le lui
+# faisait dire (petite version du motif « citation inventee » du §10, dans
+# l'outil dont le §10 raconte l'histoire) ; la regle 6 de la notice le dit
+# desormais pour de vrai. Un calcul par
 # __file__ (dirname(dirname(...))) fonctionne tant que le fichier reste sous
 # tools/, mais une fois COPIE a plat dans /var/tmp, dirname(dirname(...))
 # rend /var au lieu de la racine du depot -- et chaque chemin relatif
@@ -111,8 +118,16 @@ for name, rel, old, new in M:
     io.open(full, "w", encoding="utf-8").write(s.replace(old, new))
     b = subprocess.run(["cmake", "--build", "build-release", "-j%d" % os.cpu_count()],
                        cwd=ROOT, capture_output=True, text=True, errors="replace")
-    if " error" in b.stdout + b.stderr:
-        broken.append((name, "ne compile pas")); print("!! %-50s NE COMPILE PAS" % name, flush=True); continue
+    # ⚠️ LE CODE DE RETOUR, ET PAS SEULEMENT LA SOUS-CHAINE " error". Il etait
+    # ignore : une compilation qui echoue SANS produire " error" (echec
+    # d'edition de liens, `make: *** ... Error 1` avec un E majuscule et sans
+    # espace devant, disque plein, cmake absent) laissait le BINAIRE PRECEDENT
+    # en place, la suite tournait dessus, et la mutation etait rapportee
+    # « VIT ». Constate en vrai par la revue finale de la tranche 6 : une
+    # mutation qui declenchait -Werror=unused-variable a fait rendre rc=2 a
+    # cmake, et le verdict rendu etait celui des mutants PRECEDENTS.
+    if b.returncode != 0 or " error" in b.stdout + b.stderr:
+        broken.append((name, "ne compile pas")); print("!! %-50s NE COMPILE PAS (rc=%d)" % (name, b.returncode), flush=True); continue
     dead, line = False, ""
     for f in FILTERS:
         try:

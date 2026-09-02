@@ -69,11 +69,22 @@ INTERDIT.add(("apps/browser", "daemon"))
 # Ecrit en LISTE BLANCHE explicite plutot qu'en ajoutant une paire de plus :
 # un module neuf sous web/ (web/js au J3, web/css au J4) doit etre interdit
 # PAR DEFAUT a l'application, jamais autorise par oubli.
+#
+# ATTENTION -- IL A FALLU DEUX ECRITURES POUR QUE CETTE PHRASE SOIT VRAIE. La
+# premiere disait « liste blanche » et etait, dans son corps, une ENUMERATION
+# FIXE de neuf modules -- c'est-a-dire une liste NOIRE derivee a la main :
+#
+#     for _m in ("web/text", "web/dom", ..., "web/url"):
+#         if _m not in _BROWSER_AUTORISE:
+#             INTERDIT.add(("apps/browser", _m))
+#
+# `web/js`, NOMME DANS LE COMMENTAIRE lui-meme, n'etait pas dans
+# l'enumeration : `refus(apps/browser -> web/js)` rendait `[]`, `--strict`
+# restait vert, `--essai` restait vert (aucun temoin ne portait web/js), et le
+# §12 du dossier de reprise affirmait au relecteur que le cas etait couvert.
+# Un ensemble ferme ne peut pas exprimer une regle sur un ensemble OUVERT :
+# la moitie « par defaut » est une REGLE, elle vit dans refus().
 _BROWSER_AUTORISE = {"web/wire", "web/url"}
-for _m in ("web/text", "web/dom", "web/html", "web/paint", "web/engine",
-           "web/loader", "web/renderer", "web/wire", "web/url"):
-    if _m not in _BROWSER_AUTORISE:
-        INTERDIT.add(("apps/browser", _m))
 
 # LES ONZE ARETES DU JALON 2 (§4.3 de la spec du jalon). couches.py savait
 # DEJA deriver web/text, web/dom, web/html et web/paint -- couche() rend
@@ -121,7 +132,7 @@ EXEMPTE = {
 #
 # web/dom, web/html et web/paint ont le droit de NOMMER web/engine, mais
 # seulement par ses deux FEUILLES. interrupt.hpp et halt.hpp n'incluent
-# RIEN de web/ ; page.hpp, lui, inclut web/wire/wire.hpp (page.hpp:11) --
+# RIEN de web/ ; page.hpp, lui, inclut web/wire/wire.hpp (page.hpp) --
 # l'inclure depuis web/dom traînerait LE PROTOCOLE DU FIL DANS L'ARBRE, et
 # web/engine (HtmlPage) reviendrait en sens inverse. Le cycle passerait par
 # deux aretes parfaitement AUTORISEES, et aucun outil qui compare des
@@ -177,7 +188,7 @@ def scan(racine):
     Comparer des RÉPERTOIRES ne peut pas dire « web/dom a le droit d'inclure
     web/engine/interrupt.hpp et web/engine/halt.hpp, et RIEN D'AUTRE de
     web/engine » -- or c'est exactement la règle qui empêche page.hpp, et
-    donc web/wire/wire.hpp qu'il inclut (page.hpp:11), de descendre dans
+    donc web/wire/wire.hpp qu'il inclut (page.hpp), de descendre dans
     l'arbre. Sans l'include, l'outil ne voit qu'une arête autorisée.
 
     Rend AUSSI le nombre de fichiers réellement lus : sans lui, main() ne
@@ -204,6 +215,22 @@ def scan(racine):
     return aretes, fichiers
 
 
+def _browser_interdit(a, b):
+    """VRAI ssi `a -> b` est une arête de l'application vers un module de
+    `web/` qui n'est PAS sur la liste blanche.
+
+    ⚠️ C'EST UNE RÈGLE, ET C'EST CE QUI FAIT LA DIFFÉRENCE. Un ensemble de
+    paires ne peut nommer que les modules qui EXISTENT le jour où on l'écrit ;
+    `web/js` (J3) et `web/css` (J4) sont exactement ce que la liste blanche
+    dit couvrir et qu'une énumération ne couvrait pas. Ici, tout module sous
+    `web/` absent de `_BROWSER_AUTORISE` est refusé, y compris ceux qui
+    n'existent pas encore -- « interdit par défaut », pour de vrai.
+
+    Témoin positif de l'épreuve : `apps/browser -> web/js`, un module qui
+    n'existe PAS sur cet arbre."""
+    return a == "apps/browser" and b.startswith("web/") and b not in _BROWSER_AUTORISE
+
+
 def refus(aretes):
     """Parmi des arêtes (fichier, de, vers, include), celles qu'aucune
     EXEMPTE nommée ne couvre et qui violent SOIT le jeu de paires INTERDIT,
@@ -218,7 +245,18 @@ def refus(aretes):
     for f, a, b, inc in aretes:
         if (a, b) in EXEMPTE:
             continue
-        if (a, b) in INTERDIT:
+        if ".." in inc.split("/"):
+            # ⚠️ UN INCLUDE RELATIF EST REFUSÉ SANS EXAMEN, ET C'EST LA SEULE
+            # RÉPONSE HONNÊTE : `couche()` déduit la couche du CHEMIN, et
+            # "../engine/page.hpp" n'en a pas -- elle rendait `".."`, une
+            # couche que ni INTERDIT ni EN_TETES ne nomment, donc une arête
+            # LIBRE. Tous les includes de ce dépôt sont écrits relativement à
+            # `src/` ; celui qui ne l'est pas est soit une erreur, soit la
+            # façon exacte de contourner R-C1 sans que rien ne le dise.
+            out.append((f, a, b, inc, "include relatif : couche indeterminable"))
+        elif (a, b) in INTERDIT:
+            out.append((f, a, b, inc, "arete interdite"))
+        elif _browser_interdit(a, b):
             out.append((f, a, b, inc, "arete interdite"))
         elif (a, b) in EN_TETES and inc not in EN_TETES[(a, b)]:
             out.append((f, a, b, inc, "en-tete hors table (R-C1)"))
@@ -265,7 +303,7 @@ def essai():
         ("src/web/js/faux.cpp", "web/js", "web/dom", "web/dom/document.hpp",
          "arete interdite"),
         # LE NEUF, ET C'EST EXACTEMENT R-C1 : page.hpp inclut web/wire/wire.hpp
-        # (page.hpp:11) ; l'inclure depuis web/dom traînerait le protocole du
+        # (page.hpp) ; l'inclure depuis web/dom traînerait le protocole du
         # fil dans l'arbre, et web/engine reviendrait en sens inverse.
         ("src/web/dom/faux.cpp", "web/dom", "web/engine", "web/engine/page.hpp",
          "en-tete hors table (R-C1)"),
@@ -273,6 +311,21 @@ def essai():
         # AUTRE processus, l'application n'en inclut aucune moitié.
         ("src/apps/browser/faux.cpp", "apps/browser", "web/paint",
          "web/paint/reading_mode.hpp", "arete interdite"),
+        # ⚠️ ET LE TÉMOIN QUI MANQUAIT : `web/js` N'EXISTE PAS SUR CET ARBRE.
+        # C'est LUI qui éprouve la moitié « par défaut » de la liste blanche --
+        # celle qu'une énumération fixe de modules existants ne pouvait pas
+        # tenir, et que le §12 du dossier déclarait pourtant acquise. Sans ce
+        # témoin, l'épreuve restait verte pendant que `refus(apps/browser ->
+        # web/js)` rendait `[]`.
+        ("src/apps/browser/faux.cpp", "apps/browser", "web/js",
+         "web/js/interp.hpp", "arete interdite"),
+        # LE QUATRIÈME ANGLE MORT DU DOCSTRING, ET IL LAISSAIT PASSER R-C1
+        # ELLE-MÊME : un include RELATIF. `couche("../engine/page.hpp")`
+        # rendait `".."`, une couche que ni INTERDIT ni EN_TETES ne nomment --
+        # donc une arête LIBRE. Mesuré : `#include "../engine/page.hpp"` dans
+        # src/web/dom/document.cpp COMPILE et `--strict` reste vert.
+        ("src/web/dom/faux.cpp", "web/dom", "..", "../engine/page.hpp",
+         "include relatif : couche indeterminable"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.

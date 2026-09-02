@@ -206,7 +206,6 @@ class ReadingModeBuilder {
   [[nodiscard]] static RowLine make_rule_row(const BlockContext& ctx, bool premiere,
                                              uint16_t cols);
   static void push_deco(RowLine& row, char32_t cp);
-  static void push_deco_str(RowLine& row, const std::string& s);
   static void push_glyph(RowLine& row, const Glyph& g);
 };
 

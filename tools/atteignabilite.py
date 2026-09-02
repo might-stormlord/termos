@@ -66,8 +66,8 @@ ANGLES MORTS, a connaitre AVANT de croire une sortie vide :
     emises du tout. Le filtre les ecarte volontairement : ce ne sont pas des
     modules morts, et les compter noierait le signal. Ce que cet outil voit,
     ce sont les fonctions DEFINIES DANS UN .cpp. Corollaire a ne pas
-    oublier : `PlainTextPage::layout_count_for_tests()` (page.hpp:135) et
-    `Interrupt::polls_for_tests()` (interrupt.hpp:76) sont en ligne et
+    oublier : `PlainTextPage::layout_count_for_tests()` (page.hpp) et
+    `Interrupt::polls_for_tests()` (interrupt.hpp) sont en ligne et
     n'ont aucun appelant de production -- cet outil ne les verra jamais.
   - LES DONNEES. Seules les sections `.text` sont lues ; une table constante
     que plus personne n'indexe ne ressort pas ici.
@@ -92,16 +92,36 @@ LIGNE = re.compile(r"removing unused section '([^']+)' in file '([^']+)'")
 # ce depot, pas suppose.
 PREFIXES = ("unlikely.", "hot.", "startup.", "exit.")
 
-# L'ANCRE DU RETRAIT CONNU. Interrupt::reset() est defini hors-ligne
-# (interrupt.cpp:24), n'est pas virtuel, personne n'en prend l'adresse, et il
-# a EXACTEMENT DEUX sites d'appel de production -- renderer.cpp:297 (branche
-# Navigate) et renderer.cpp:435 (avant chaque layout). Verifie au commit
-# 92988fa. Si le compte change, l'epreuve s'arrete et le DIT : une ancre qui
-# a bouge sans qu'on le remarque est la facon exacte dont balayage.py a menti
-# deux fois.
+# L'ANCRE DU RETRAIT CONNU. Interrupt::reset() est defini hors-ligne, n'est
+# pas virtuel, personne n'en prend l'adresse, et tous ses sites d'appel de
+# PRODUCTION vivent dans src/web/renderer/renderer.cpp.
+#
+# ATTENTION -- CE GARDE A DEJA MENTI, ET C'EST SA PROPRE FORME QUI L'A MIS EN
+# ECHEC. Il s'ecrivait `ANCRE_LIGNE = "interrupt_->reset();"` avec
+# `ANCRE_COMPTE = 2`, et annoncait « si le compte change, l'epreuve s'arrete
+# et le DIT ». La tache 11 a ajoute un TROISIEME site, ecrit `in.reset();`
+# dans start_load() : le compte de la CHAINE n'a pas bouge (toujours 2), le
+# garde n'a rien dit, la mutation n'a retire que DEUX appelants sur trois, et
+# `--essai` est devenu ROUGE a HEAD avec un message qui accusait l'OUTIL
+# (« son seul appelant a ete retire -- faux negatif ») d'un defaut qu'il
+# n'avait pas. Un garde qui surveille un TEXTE pendant qu'il annonce
+# surveiller une PROPRIETE est la facon exacte dont balayage.py a menti deux
+# fois -- et il a menti une troisieme fois ici.
+#
+# Le motif reconnait desormais LES DEUX formes d'appel, par le RECEVEUR, et
+# la substitution garde le receveur vivant : retirer `in.reset();` tout court
+# rendrait le parametre `Interrupt& in` inutilise, et -Werror=unused-parameter
+# ferait echouer la COMPILATION du mutant -- l'epreuve rougirait alors pour
+# une raison qui n'a rien a voir avec ce qu'elle mesure.
+#
+# ⚠️ CE MOTIF NE PEUT PAS PROUVER QU'IL LES ATTRAPE TOUS : un quatrieme
+# appelant nomme autrement passerait au travers. Ce qui le RATTRAPE, c'est
+# l'epreuve elle-meme -- un appelant survivant garde le symbole vivant et
+# `vu_apres` devient faux. Le message de cet echec-la nomme donc l'ancre EN
+# PREMIER, plus jamais l'outil.
 ANCRE_FICHIER = "src/web/renderer/renderer.cpp"
-ANCRE_LIGNE = "interrupt_->reset();"
-ANCRE_COMPTE = 2
+ANCRE_MOTIF = re.compile(r"\b(interrupt_|in)(?:->|\.)reset\(\);")
+ANCRE_COMPTE = 4
 ANCRE_SYMBOLE = "sshos::web::Interrupt::reset()"
 
 
@@ -148,8 +168,15 @@ def _definies(obj):
     nm). Sert au seul verdict que balayage.py ne peut pas rendre : jetees ==
     definies, c'est-a-dire MODULE ENTIER NON ATTEINT."""
     nm = shutil.which("nm") or "nm"
-    txt = subprocess.run([nm, "--defined-only", obj], stdout=subprocess.PIPE,
-                         text=True).stdout
+    r = subprocess.run([nm, "--defined-only", obj], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True)
+    # ⚠️ LE CODE DE RETOUR, SOEUR DE LA GARDE DU SILENCE : si `nm` echoue,
+    # `definies` est vide et le verdict « MODULE ENTIER NON ATTEINT » ne peut
+    # plus se declencher -- SILENCIEUSEMENT. Un outil qui ne peut pas mesurer
+    # ne rend pas un resultat.
+    if r.returncode != 0:
+        raise RuntimeError("nm a echoue sur %s : %s" % (obj, r.stderr.strip()))
+    txt = r.stdout
     bruts = [l.split()[2] for l in txt.splitlines()
              if len(l.split()) == 3 and l.split()[1] == "T"]
     d = _demangle(bruts)
@@ -210,6 +237,8 @@ def analyse(racine, travail, cible):
         for p in PREFIXES:
             if sym.startswith(p):
                 sym = sym[len(p):]
+                break   # un prefixe et un seul : `unlikely.hot.NOM` n'existe
+                        # pas, et le depouiller deux fois inventerait un symbole
         par_obj.setdefault(os.path.abspath(os.path.join(build, obj)), set()).add(sym)
 
     resultat = {}
@@ -258,14 +287,19 @@ def essai(racine, travail, cible):
 
     p = os.path.join(mutant, ANCRE_FICHIER)
     s = io.open(p, encoding="utf-8").read()
-    n = s.count(ANCRE_LIGNE)
+    n = len(ANCRE_MOTIF.findall(s))
     if n != ANCRE_COMPTE:
-        print("ECHEC DE L'EPREUVE : l'ancre a bouge -- %d occurrence(s) de "
-              "« %s » dans %s, %d attendue(s)"
-              % (n, ANCRE_LIGNE, ANCRE_FICHIER, ANCRE_COMPTE))
+        print("ECHEC DE L'EPREUVE : l'ancre a bouge -- %d site(s) d'appel de "
+              "Interrupt::reset() dans %s, %d attendu(s). L'ANCRE EST PERIMEE, "
+              "PAS L'OUTIL : recompter les appelants, corriger ANCRE_COMPTE, "
+              "et verifier que ANCRE_MOTIF les reconnait TOUS."
+              % (n, ANCRE_FICHIER, ANCRE_COMPTE))
         return 1
+    # `(void)<receveur>;` et non un commentaire : voir le paragraphe de
+    # l'ancre -- retirer l'appel tout court rendrait `Interrupt& in` inutilise.
     io.open(p, "w", encoding="utf-8").write(
-        s.replace(ANCRE_LIGNE, "/* RETRAIT CONNU (--essai) */"))
+        ANCRE_MOTIF.sub(lambda m: "(void)%s;  /* RETRAIT CONNU (--essai) */"
+                                  % m.group(1), s))
 
     avant = analyse(temoin, os.path.join(base, "t"), cible)
     apres = analyse(mutant, os.path.join(base, "m"), cible)
@@ -276,8 +310,14 @@ def essai(racine, travail, cible):
               "pourtant appelee -- faux positif" % ANCRE_SYMBOLE)
         return 1
     if not vu_apres:
-        print("ECHEC DE L'EPREUVE : %s ne ressort PAS de l'arbre MUTANT, ou "
-              "son seul appelant a ete retire -- faux negatif" % ANCRE_SYMBOLE)
+        print("ECHEC DE L'EPREUVE : %s ne ressort PAS de l'arbre MUTANT.\n"
+              "  CAUSE LA PLUS PROBABLE, ET IL FAUT LA VERIFIER D'ABORD : un "
+              "site d'appel que ANCRE_MOTIF n'a pas reconnu a SURVECU a la "
+              "mutation, donc le symbole reste vivant et l'outil a raison de "
+              "ne pas le signaler. Relire les appelants de Interrupt::reset() "
+              "dans %s.\n"
+              "  L'outil n'est en cause QUE si la mutation a bien retire TOUS "
+              "les appelants." % (ANCRE_SYMBOLE, ANCRE_FICHIER))
         return 1
     print("ESSAI temoin  : %s absente, comme il se doit" % ANCRE_SYMBOLE)
     print("ESSAI mutant  : %s ressort, comme il se doit" % ANCRE_SYMBOLE)
