@@ -126,7 +126,16 @@ inline constexpr Excluded kExcluded[] = {
     {"<b><i>x</b>y",
      "algorithme d'adoption et liste des elements de mise en forme actifs -- J5a"},
     {"<table>x</table>", "foster parenting -- J5a"},
-    {"<svg><circle></svg>", "contenu etranger, espaces de noms -- J5a"},
+    // ⚠️ L'ÉTIQUETTE ÉTAIT PLUS LARGE QUE L'ÉCART. La FORME de l'arbre obtenue
+    // est DÉJÀ EXACTE -- `<svg>` contient `<circle>`, et `</svg>` dépile bien
+    // à travers `<circle>` grâce à la règle 5 (élément inconnu = conteneur
+    // générique) et à la règle 4. Le SEUL écart est le préfixe `svg ` que le
+    // format amont exige dans la SÉRIALISATION : un `serialize_h5()`
+    // conscient des espaces de noms ferait passer ce cas aujourd'hui, sans
+    // une ligne de constructeur d'arbre. « contenu etranger » laissait croire
+    // que la récupération manque, alors qu'elle est là.
+    {"<svg><circle></svg>", "serialisation des espaces de noms (l'arbre, lui, "
+                            "est deja correct) -- J5a"},
 };
 
 struct DatCase {

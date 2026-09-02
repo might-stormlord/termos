@@ -371,6 +371,10 @@ TreeBuilder::Action TreeBuilder::on(const EndTagToken& t) {
     text_run_ = dom::kNullNode;
     // LA FIN DÉCLARÉE DU DOCUMENT. Ce qui suit </html> est PERDU, et c'est
     // l'écart assumé du J2 : la norme le reprend dans le mode « after body ».
+    // ⚠️ ET CE N'EST PAS SEULEMENT DU CONTENU : voir `parser.cpp`, branche
+    // `if (!tb_stopped_)`, pour les TROIS conséquences que cette phrase-ci ne
+    // dit pas -- dont un `<script>` qui, au J3, ne s'exécutera JAMAIS, en
+    // silence, alors que la norme l'exécute.
     open_.clear();
     return Action::Stop;
   }

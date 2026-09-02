@@ -203,7 +203,7 @@ class Tokenizer {
   [[nodiscard]] Step consume_char();
   void emit(Token t);
   void emit_literal(std::string_view s, size_t depuis);
-  void emit_resolved(char32_t a, char32_t b, size_t debut, size_t fin);
+  void emit_resolved(char32_t a, char32_t b, size_t fin);
   void finish_tag();
   void nouvel_attribut(std::string nom);
   [[nodiscard]] bool in_attribute_return_state() const;

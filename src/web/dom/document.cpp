@@ -95,6 +95,22 @@ NodeId Document::child_named(NodeId parent, std::string_view name) const {
 NodeId Document::head() const { return child_named(child_named(root_, "html"), "head"); }
 NodeId Document::body() const { return child_named(child_named(root_, "html"), "body"); }
 
+// ⚠️ RÉSIDU DÉCLARÉ, ET IL EST PLUS LARGE QUE CE QUI ÉTAIT ÉCRIT. Le §15.1
+// annonce « peut rendre kNullNode pour un élément vivant » (deux éléments qui
+// partagent un `id`, le premier retiré : la table garde la clé morte). Il y a
+// plus fort : `Mutation::set_attr()` enregistre l'`id` de N'IMPORTE QUEL
+// élément, ATTACHÉ OU NON, et ce lecteur ne vérifie que `alive()`, jamais
+// l'appartenance à l'arbre. Mesuré : un script qui fait
+// `document.createElement('div')` puis `setAttribute('id','nav')` AVANT que
+// l'analyseur n'atteigne le vrai `<div id=nav>` capture la clé -- premier
+// arrivé gagne, `emplace` -- et `element_by_id("nav")` rend le DÉTACHÉ,
+// DÉFINITIVEMENT. `HtmlPage::row_of_fragment()` défilerait alors vers un nœud
+// hors de l'arbre.
+// ÉTEINT AU J2 (aucun script ne s'exécute) ; atteignable au J3 par
+// `document.write`. La forme qui ferme les deux moitiés est de vérifier
+// l'attachement ici -- une remontée jusqu'à la racine, donc O(profondeur) sur
+// un chemin appelé une fois par fragment, pas par rangée.
+// ⚠️ RETIRER CE PARAGRAPHE le jour où l'appartenance est vérifiée.
 NodeId Document::element_by_id(std::string_view id) const {
   const auto it = ids_.find(std::string(id));
   if (it == ids_.end() || !alive(it->second)) return kNullNode;

@@ -197,6 +197,17 @@ RowLine ReadingModeBuilder::make_row(const BlockContext& ctx, bool premiere, uin
   return row;
 }
 
+// ⚠️ AUCUN REPLI ASCII, ET C'EST UNE DÉCISION -- DÉCLARÉE ICI PARCE QU'ELLE
+// NE L'ÉTAIT NULLE PART DANS `src/`. Les quatre décorations du mode lecture
+// sont en Unicode dur : le filet `U+2500` (ici et sous h1/h2), la gouttière
+// `U+2502` de `<blockquote>` et la puce `U+2022` de `<li>` (appliquer_self).
+// `grep -rn ASCII src/web/paint/ src/web/engine/` ne rendait RIEN : la
+// décision vivait dans le plan et dans progress.md, donc invisible à qui lit
+// le code. Elle reste JUSTE -- il n'y a aucun `profile` dans `src/web/`, et
+// `Viewport` ne porte ni `utf8` ni `Border` -- mais un terminal qui ne sait
+// pas les dessiner rendra des tofus, et c'est ASSUMÉ au J2. Les trois sites
+// à changer le jour où un repli existera sont ceux nommés ci-dessus, et
+// AUCUN AUTRE.
 RowLine ReadingModeBuilder::make_rule_row(const BlockContext& ctx, bool premiere, uint16_t cols) {
   RowLine row = make_row(ctx, premiere, cols, std::vector<Glyph>{}, 0, 0);
   const uint16_t sc = (cols == 0) ? 1 : cols;

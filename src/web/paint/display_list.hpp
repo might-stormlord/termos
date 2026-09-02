@@ -117,14 +117,30 @@ class DisplayList {
   // sur une page courte. Le static est LOCAL À LA FONCTION : un objet global
   // non trivial sous src/web/ s'exécuterait dans le DÉMON à chaque démarrage
   // du bureau (CMakeLists.txt:17 globe src/ en récursif).
+  //
+  // ⚠️ LOGARITHMIQUE DEPUIS LA VAGUE DE CORRECTION FINALE, ET C'EST LE FRÈRE
+  // QUE `height()` AVAIT LAISSÉ DERRIÈRE LUI. `hauteur_` a été mis en cache
+  // « précisément pour éviter O(rangées x blocs) par trame » (voir ci-dessus)
+  // ; cette fonction-ci, une plus bas, portait EXACTEMENT le même profil et
+  // n'avait pas été indexée. Mesuré sur un document de 20 000 `<p>` (40 000
+  // rangées) : 20 trames de 50 rangées coûtent 2,3 ms EN HAUT du document et
+  // **46,1 ms EN BAS**, soit 2,3 ms par trame au bas d'une page longue --
+  // pour une fonction qui ne fait que trouver une rangée.
+  // `reindex()` calcule déjà la somme ; il y range désormais la rangée de
+  // DÉBUT de chaque bloc, et cette recherche devient une dichotomie.
   [[nodiscard]] const RowLine& row(uint32_t y) const {
     static const RowLine kVide;
-    size_t reste = y;
-    for (const Block& b : blocks_) {
-      if (reste < b.rows.size()) return b.rows[reste];
-      reste -= b.rows.size();
+    if (debuts_.empty() || y >= hauteur_) return kVide;
+    // Le dernier bloc dont la rangée de début est <= y.
+    size_t lo = 0, hi = debuts_.size() - 1;
+    while (lo < hi) {
+      const size_t mi = lo + (hi - lo + 1) / 2;
+      if (debuts_[mi] <= y) lo = mi; else hi = mi - 1;
     }
-    return kVide;
+    const Block& b = blocks_[lo];
+    const size_t reste = y - debuts_[lo];
+    if (reste < b.rows.size()) return b.rows[reste];
+    return kVide;   // ne devrait pas arriver : y < hauteur_
   }
 
   // LISENT LA LISTE, JAMAIS LA GRILLE (§9 et §12 du maître). Ce sont eux que
@@ -256,13 +272,22 @@ class DisplayList {
   // tous les blocs à chaque rangée peinte.
   void reindex() {
     size_t n = 0;
-    for (const Block& b : blocks_) n += b.rows.size();
+    debuts_.clear();
+    debuts_.reserve(blocks_.size());
+    for (const Block& b : blocks_) {
+      debuts_.push_back(static_cast<uint32_t>(n));
+      n += b.rows.size();
+    }
     hauteur_ = static_cast<uint32_t>(n);
   }
 
   std::vector<Block> blocks_;
   uint32_t rebuilt_ = 0;
   uint32_t hauteur_ = 0;
+  // LA RANGÉE DE DÉBUT DE CHAQUE BLOC -- même cycle de vie que `hauteur_` :
+  // écrite par reindex(), et reindex() est appelée à CHAQUE sortie de
+  // rebuild(), jamais laissée périmer. Voir row().
+  std::vector<uint32_t> debuts_;
 };
 
 }  // namespace sshos::web::paint

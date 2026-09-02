@@ -41,6 +41,20 @@ void Tokenizer::set_content_mode(ContentMode m, std::string_view appropriate_end
   // POSÉS PAR LE CONSTRUCTEUR D'ARBRE, jamais devinés ici -- c'est le WHATWG qui
   // l'exige, et c'est ce qui rend les deux modules séparables : le tokeniseur ne
   // connaît PAS la liste des éléments concernés.
+  //
+  // ⚠️ RÉSIDU DÉCLARÉ : `mode_` N'EST JAMAIS REMIS À `Data`. Cette fonction en
+  // est le seul écrivain ; après `</title>` ou `</script>`, le tokeniseur
+  // revient de lui-même à `state_ = TokState::Data` mais `mode_` GARDE son
+  // ancienne valeur, et trois retours de repli la lisent encore. Vérifié
+  // inoffensif aujourd'hui -- chacun de ces trois sites n'est atteignable que
+  // depuis un état qui implique DÉJÀ le mode correspondant -- mais c'est
+  // exactement la SECONDE AUTORITÉ sur un même fait que
+  // `tree_builder.cpp` refuse par écrit à quelques lignes de son
+  // `switch_to()` (« un `switch_to(Data)` ajouté ici serait une SECONDE
+  // autorité sur le même état, et les deux divergeraient sur
+  // `<title>a<title>b` »). La forme qui ferme la dette est de dériver ces
+  // trois retours de `state_` plutôt que de `mode_` ; ce paragraphe DOIT être
+  // retiré ce jour-là.
   mode_ = m;
   appropriate_end_tag_.assign(appropriate_end_tag);
   switch (m) {
@@ -121,9 +135,13 @@ void Tokenizer::emit_literal(std::string_view s, size_t depuis) {
 // `tok[i].end == tok[i+1].offset`), et une sélection qui attrape le premier
 // attrape la référence entière -- ce qui est le comportement voulu : on ne
 // sélectionne pas la moitié d'un `&NotEqualTilde;`.
-// ⚠️ MÊME RECALAGE QUE emit_literal() : `debut` (= char_ref_start_, la
-// position du `&`) ignore lui aussi un engloutissement antérieur sans jeton.
-void Tokenizer::emit_resolved(char32_t a, char32_t b, size_t /*debut*/, size_t fin) {
+// ⚠️ IL N'Y A PLUS DE PARAMÈTRE `debut`, ET C'EST LA DOCTRINE DU DÉPÔT : il
+// n'était JAMAIS LU, et ses deux sites d'appel passaient tous deux
+// `char_ref_start_`. « Un paramètre à valeur unique est une branche née sans
+// producteur, le défaut signature de ce projet. Coupé plutôt que déclaré »
+// (tests/html_oracles.hpp). Celui-ci était à la fois à valeur unique ET non
+// lu. Le recalage se fait sur `token_offset_`, comme dans emit_literal().
+void Tokenizer::emit_resolved(char32_t a, char32_t b, size_t fin) {
   CharacterToken c1; c1.ch = a; c1.offset = token_offset_; c1.end = fin;
   out_.push_back(c1);
   if (b != 0) {
@@ -939,7 +957,7 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
           attr_value() += u + queue;
         }
       } else {
-        emit_resolved(trouve->a, trouve->b, char_ref_start_, char_ref_start_ + consomme);
+        emit_resolved(trouve->a, trouve->b, char_ref_start_ + consomme);
         if (!queue.empty()) emit_literal(queue, char_ref_start_ + consomme);
       }
       temp_.clear();
@@ -1045,7 +1063,7 @@ Tokenizer::Step Tokenizer::step(Interrupt& in) {
       if (in_attribute_return_state()) {
         attr_value() += encode_utf8(cp);
       } else {
-        emit_resolved(cp, 0, char_ref_start_, fin);
+        emit_resolved(cp, 0, fin);
       }
       temp_.clear();
       char_ref_code_ = 0;
