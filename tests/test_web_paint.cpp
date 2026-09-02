@@ -878,7 +878,12 @@ TEST(web_paint_reading_mode_an_ordinary_paragraph_survives_a_continuous_burst) {
 
 // h1..h6 -- GRAS, et un filet PLEINE LARGEUR sous h1 et h2 SEULEMENT.
 TEST(web_paint_reading_mode_headings_are_bold_and_h1_h2_get_a_rule) {
-  Lu l("<h1>Titre</h1><p>corps</p><h3>Petit</h3><p>fin</p>", 10);
+  // ⚠️ LA FIXTURE N'AVAIT AUCUN `<h2>`, ET LA MOITIÉ « h2 » DU NOM EST LA SEULE
+  // QUI DISTINGUE LA RÈGLE DU §10.3 D'UN SIMPLE « LE PREMIER TITRE ». Établi
+  // par mutation : `rule_under = (nom == "h1")` -- seul le golden `titres`
+  // mordait, et ce cas-ci, celui qu'un lecteur ouvre pour comprendre la
+  // règle, restait vert.
+  Lu l("<h1>Titre</h1><p>corps</p><h2>Moyen</h2><p>milieu</p><h3>Petit</h3><p>fin</p>", 10);
   CHECK_EQ(row_text(l.list(), 0), std::string("Titre"));
   CHECK_EQ(row_text(l.list(), 1), std::string("\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                                               "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
@@ -887,12 +892,23 @@ TEST(web_paint_reading_mode_headings_are_bold_and_h1_h2_get_a_rule) {
   CHECK_EQ(row_text(l.list(), 2), std::string(""));               // l'interligne
   CHECK_EQ(row_text(l.list(), 3), std::string("corps"));
   CHECK_EQ(row_text(l.list(), 4), std::string(""));
-  CHECK_EQ(row_text(l.list(), 5), std::string("Petit"));          // h3 : PAS de filet
-  CHECK_EQ(row_text(l.list(), 6), std::string(""));
-  CHECK_EQ(row_text(l.list(), 7), std::string("fin"));
+  CHECK_EQ(row_text(l.list(), 5), std::string("Moyen"));
+  // h2 : UN FILET, comme h1 -- c'est la moitié de la règle que la fixture
+  // n'exerçait pas.
+  CHECK_EQ(row_text(l.list(), 6), std::string("\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
+                                              "\xe2\x94\x80"));
+  CHECK_EQ(row_text(l.list(), 7), std::string(""));
+  CHECK_EQ(row_text(l.list(), 8), std::string("milieu"));
+  CHECK_EQ(row_text(l.list(), 9), std::string(""));
+  CHECK_EQ(row_text(l.list(), 10), std::string("Petit"));         // h3 : PAS de filet
+  CHECK_EQ(row_text(l.list(), 11), std::string(""));
+  CHECK_EQ(row_text(l.list(), 12), std::string("fin"));
 
   CHECK((attrs_at(l.list(), 0, 0) & sshos::attr::Bold) != 0);
   CHECK((attrs_at(l.list(), 5, 0) & sshos::attr::Bold) != 0);
+  CHECK((attrs_at(l.list(), 10, 0) & sshos::attr::Bold) != 0);
   CHECK((attrs_at(l.list(), 3, 0) & sshos::attr::Bold) == 0);
 }
 

@@ -1795,6 +1795,57 @@ TEST(web_renderer_going_back_between_two_anchors_does_not_reload) {
   CHECK(tout.find("APRES") == std::string::npos);
 }
 
+// `title` EST DISCRIMINANT DANS same_status(), ET LE COMMENTAIRE DISAIT LE
+// CONTRAIRE (« elle vaut toujours "Navigateur" aujourd'hui »). Depuis que
+// Status::title vient de Page::title(), deux Status peuvent ne différer QUE
+// par lui : un mainteneur qui croyait la prose et retirait la comparaison
+// supprimait le second, et la barre de titre du bureau restait « Navigateur »
+// pour toujours sur toute page mise en page après son premier Status.
+TEST(web_renderer_a_status_that_differs_only_by_its_title_is_sent) {
+  const std::string url =
+      depose("titre.html", "<html><head><title>VRAI TITRE</title></head>"
+                           "<body><p>corps</p></body></html>");
+  RendererCore core;
+  // Open + Navigate SANS Viewport : la page n'est pas encore mise en page,
+  // donc le premier Status porte encore le titre par défaut.
+  const std::string a = core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Navigate{0, url}},
+  }));
+  const auto msgs_a = decode_back(a);
+  const Status* s1 = first_status(msgs_a);
+  REQUIRE(s1 != nullptr);
+
+  const std::string b = core.feed(request_bytes({ToEngine{Viewport{0, 60, 10}}}));
+  const auto msgs_b = decode_back(b);
+  const Status* s2 = first_status(msgs_b);
+  REQUIRE(s2 != nullptr);
+
+  // LE POINT : ils ne diffèrent QUE par le titre.
+  CHECK_EQ(s1->tab, s2->tab);
+  CHECK_EQ(s1->url, s2->url);
+  CHECK(s1->title != s2->title);
+  CHECK_EQ(s2->title, std::string("VRAI TITRE"));
+}
+
+// UN FRAGMENT VIDE DÉSIGNE LE HAUT DU DOCUMENT. `element_by_id("")` cherchait
+// la clé vide dans la table, que Mutation::set_attr() enregistre SANS GARDE
+// pour un `id=""` : mesuré, sur une page portant un `<p id="">`, `...#`
+// défilait à 80 au lieu de 0.
+TEST(web_renderer_an_empty_fragment_scrolls_to_the_top) {
+  std::string html = "<body><p>haut</p>";
+  for (int i = 0; i < 40; ++i) html += "<p>remplissage</p>";
+  html += "<p id=\"\">vide</p></body>";
+  const std::string url = depose("fragvide.html", html);
+
+  RendererCore core;
+  (void)core.feed(request_bytes({
+      ToEngine{Open{0}}, ToEngine{Viewport{0, 60, 10}}, ToEngine{Navigate{0, url + "#"}},
+  }));
+  const TabState* st = onglet(core, 0);
+  REQUIRE(st != nullptr);
+  CHECK_EQ(st->scroll, uint32_t(0));
+}
+
 TEST(web_renderer_a_click_that_hits_no_link_does_nothing_at_all) {
   const std::string url = depose("simple.html", "<body><p>rien du tout</p></body>");
   RendererCore core;

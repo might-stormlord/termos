@@ -111,7 +111,28 @@ void InputStream::compact() {
     // incompréhensible. Avec lui, la violation est nommée là où elle naît.
     assert(ip >= pos_ && "theoreme de stabilite : un point d'insertion vivant "
                          "ne passe jamais derriere pos_");
-    ip -= drop;
+    // ⚠️ ET LA SOUSTRACTION SATURE, PARCE QUE L'`assert` N'EXISTE PAS DANS LE
+    // BINAIRE LIVRÉ. `CMAKE_CXX_FLAGS_RELEASE` porte `-DNDEBUG` : en Release,
+    // le théorème n'était gardé par RIEN, `ip -= drop` débordait EN SILENCE,
+    // et l'abandon arrivait trois appels plus loin sous la forme d'un
+    // `basic_string::replace: __pos (which is 18446744073709551480)` que rien
+    // n'attrape dans web/engine -- le moteur `terminate()`. Reproduit par la
+    // revue finale avec les SEULES méthodes publiques (`set_compact_at_for_
+    // tests` + `push_insertion_point` + 200 `next()` + `write_at_insertion_
+    // point`), compilé exactement comme build-release.
+    //
+    // ⚠️ C'EST LA MÊME DOCTRINE QUE `peek()` (« comparer par SOUSTRACTION du
+    // côté sûr, jamais par addition ») ET QUE `unconsume()` : les deux
+    // saturent déjà, ce troisième calcul était le seul qui ne le faisait pas.
+    // Et l'asymétrie était nommable : `pop_insertion_point()` a délibérément
+    // choisi de TOLÉRER le mauvais usage d'une méthode publique sans
+    // précondition ; `next()` faisait le choix inverse, sans le dire, et
+    // seulement dans le binaire livré.
+    //
+    // L'`assert` reste AU-DESSUS : en Debug la violation est toujours nommée
+    // LÀ OÙ ELLE NAÎT. La saturation ne masque donc rien, elle borne le dégât
+    // du binaire qui n'a pas d'assert.
+    ip -= (ip >= drop ? drop : ip);
   }
   ++compactions_;
 }

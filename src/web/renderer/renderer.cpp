@@ -204,9 +204,26 @@ bool write_all(int fd, std::string_view s) {
 // COMPARAISON LOCALE À CE FICHIER, PAS UN `operator==` SUR `web::Status` :
 // ce type traverse le fil, et lui ajouter une égalité serait un changement
 // de surface publique pour un besoin qui n'existe qu'ici (ronde de
-// correction 1, T4-R2). `title` n'est comparé que par prudence -- elle vaut
-// toujours "Navigateur" aujourd'hui (§6.5) -- pour ne pas dépendre de le
-// savoir à cet endroit précis du fichier.
+// correction 1, T4-R2).
+//
+// ⚠️ `title` EST DISCRIMINANT, ET CE PARAGRAPHE DISAIT LE CONTRAIRE. Il
+// écrivait « `title` n'est comparé que par prudence -- elle vaut toujours
+// "Navigateur" aujourd'hui (§6.5) ». Deux choses fausses :
+//   1. C'est faux DEPUIS LA MÊME TÂCHE que ce commentaire : `Status::title`
+//      vient de `Page::title()`, plus bas dans ce fichier. Mesuré, deux
+//      `Status` que SEUL `title` distingue : `{in_seq=0, "Navigateur", …}`
+//      puis `{in_seq=0, "VRAI TITRE", …}`. Un mainteneur qui croyait la
+//      prose et retirait `a.title == b.title` supprimait le second : la barre
+//      de titre du bureau resterait « Navigateur » POUR TOUJOURS sur toute
+//      page mise en page après son premier `Status` -- le défaut même que la
+//      tâche 11 corrige.
+//   2. Le §6.5 de la spec maîtresse NE PORTE PAS cette proposition : il
+//      s'intitule « Le chrome appartient à l'`App`, dans le démon » et parle
+//      de barres cliquables quand le moteur est mort. Il ne mentionne aucun
+//      titre. Même famille que la citation inventée retirée à la tâche 12
+//      (« chrome qui ne ment jamais », attribuée au §7) : une proposition
+//      habillée d'un numéro de section qui ne la contient pas.
+// Cas : web_renderer_a_status_that_differs_only_by_its_title_is_sent.
 bool same_status(const Status& a, const Status& b) {
   return a.tab == b.tab && a.in_seq == b.in_seq && a.title == b.title && a.url == b.url;
 }
@@ -298,6 +315,18 @@ void start_load(TabState& st, Loader& loader, Interrupt& in, const Url& dest,
 // APPLIQUE UN FRAGMENT SUR UNE PAGE DÉJÀ MISE EN PAGE.
 // §13 : introuvable -> scroll = 0, JAMAIS une page vide.
 void apply_fragment(TabState& st, std::string_view id) {
+  // ⚠️ UN FRAGMENT VIDE DÉSIGNE LE HAUT DU DOCUMENT, JAMAIS UN ÉLÉMENT.
+  // `...#` (fragment présent mais vide) et le clic sur un lien vers soi-même
+  // appellent tous deux ce chemin avec la chaîne vide ; `element_by_id("")`
+  // cherchait alors la clé vide dans la table, que `Mutation::set_attr()`
+  // enregistre SANS GARDE pour un `id=""`. Mesuré : sur une page portant un
+  // `<p id="">`, `...#` défilait à 80 au lieu de 0. Le §13 (« Fragment
+  // introuvable : scroll = 0 ») et la convention HTML veulent zéro.
+  if (id.empty()) {
+    st.scroll = 0;
+    clamp_scroll(st);
+    return;
+  }
   const std::optional<uint32_t> y = st.page ? st.page->row_of_fragment(id) : std::nullopt;
   st.scroll = y.value_or(0);
   clamp_scroll(st);
@@ -782,10 +811,14 @@ std::string RendererCore::run() {
         // tentative RECOMMENCE, elle ne CONTINUE pas. Un démon félon qui
         // enverrait des `Stop` en rafale ferait donc piétiner le document
         // -- sans jamais figer le moteur, qui lit son socket à chaque tour.
-        // C'est la reprise INCRÉMENTALE du §10.2 (tâche 7, `built_at_cols`
-        // et la marque monotone) qui fera qu'un `Stop` ne coûte qu'un tour
-        // ET que le document avance. À ne pas confondre avec le rond que
-        // arret_definitif() ferme, qui est d'une autre nature.
+        // ⚠️ AU FUTUR DANS UNE PROSE LIVRÉE : la reprise INCRÉMENTALE du
+        // §10.2 EST LÀ depuis la tâche 7 -- `DisplayList::Block` porte
+        // `built_at_revision`, `built_at_cols`, `built_at_first`,
+        // `built_at_last`, et `HtmlPage::layout()` ne rebâtit que les blocs
+        // périmés. Ce qui recommence, c'est `PlainTextPage` SEULE. La phrase
+        // exacte est donc : `PlainTextPage` recommence ; `HtmlPage`, lui,
+        // reprend. À ne pas confondre avec le rond que arret_definitif()
+        // ferme, qui est d'une autre nature.
         st.needs_layout = (h != Halt::Done) && !arret_definitif();
         st.dirty = true;
         une_mise_en_page = true;

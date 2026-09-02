@@ -417,12 +417,26 @@ TEST(web_wire_carries_the_two_history_messages_both_ways) {
 TEST(web_wire_refuses_a_history_frame_with_a_trailing_byte) {
   // MÊME DISCIPLINE QUE LES HUIT AUTRES : un corps qui ne s'épuise pas
   // exactement est un pair qui n'est pas celui qu'on a lancé.
-  std::string trame = encode(ToEngine{HistoryBack{1}});
-  trame += '\0';   // le corps est intact, mais un octet de trop suit DANS le flux
+  //
+  // ⚠️ L'OCTET DE TROP EST SOUS L'ENVELOPPE, ET IL ÉTAIT AILLEURS. Ce cas
+  // écrivait `trame = encode(...); trame += '\0';` -- l'octet tombait donc
+  // APRÈS une trame complète et valide, le corps `HistoryBack` s'épuisait
+  // EXACTEMENT, et `if (!r.exhausted())` n'était jamais atteint en position
+  // fausse. Sa seule assertion était vraie PAR CONSTRUCTION (un octet isolé
+  // est plus court qu'un en-tête de trame, donc aucun décodeur, correct ou
+  // non, ne peut rendre un second message), et `d.failed()` n'était jamais
+  // consulté. Établi par mutation : le contrôle d'exhaustion retiré de
+  // `ToEngineDecoder::next()`, cinq cas rougissent et celui-ci reste VERT.
+  //
+  // Les deux cas frères font l'inverse et portent la propriété
+  // (`..._inside_a_known_message`, `..._in_a_status_message`) ; la famille
+  // était couverte à huit exemplaires, pas à neuf.
+  std::string corps;
+  ByteSink w(corps);
+  w.u32(1);   // tab
+  w.u8(0);    // UN OCTET DE TROP, SOUS L'ENVELOPPE
   ToEngineDecoder d;
-  d.feed(trame);
-  (void)d.next();
-  // L'octet surnuméraire ouvre une seconde trame tronquée : le décodeur
-  // n'invente rien et ne rend rien de plus.
+  d.feed(enveloppe(9 /* HistoryBack */, corps));
   CHECK(!d.next().has_value());
+  CHECK(d.failed());
 }

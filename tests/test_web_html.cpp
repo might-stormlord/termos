@@ -1834,6 +1834,36 @@ TEST(web_html_tokenizer_a_duplicate_attribute_keeps_the_first) {
 // ⚠️ IL ASSERTE LA PROFONDEUR DE LA FILE, PAS LE RSS. Un `CHECK` sur la
 // mémoire du processus serait une horloge déguisée ; `max_queued_tokens_
 // for_tests()` compte le dégât lui-même.
+// LE THÉORÈME DE STABILITÉ N'ÉTAIT GARDÉ QUE PAR UN `assert`, DONC PAR RIEN
+// DANS LE BINAIRE LIVRÉ (`-DNDEBUG`). La séquence ci-dessous n'utilise QUE des
+// méthodes publiques, sans précondition énoncée, et faisait déborder
+// `ip -= drop` en silence : l'abandon arrivait trois appels plus loin, sous la
+// forme d'un `basic_string::replace: __pos (which is 18446744073709551480)`
+// que rien n'attrape dans web/engine -- le moteur `terminate()`.
+//
+// ⚠️ CE CAS NE PEUT PAS TOURNER SOUS Debug : l'`assert` y mord, et c'est ce
+// qu'on veut -- en Debug la violation est nommée là où elle naît. Il assert
+// donc la propriété qui vaut EN RELEASE : la compaction ne rend jamais un
+// `pos()` incohérent, et l'écriture qui suit ne jette pas.
+// ⚠️ L'atteignabilité est NULLE au J2 (HtmlParser ne consomme jamais entre un
+// push et son pop) ; c'est le modèle WHATWG du J5a -- `document.write`
+// tokenise JUSQU'AU point d'insertion -- qui produira cette séquence.
+#ifdef NDEBUG
+TEST(web_html_input_stream_a_consumed_insertion_point_never_underflows) {
+  InputStream is;
+  is.set_compact_at_for_tests(64);
+  is.append(std::string(300, 'x'));
+  is.push_insertion_point();
+  for (int i = 0; i < 200; ++i) (void)is.next();   // ON CONSOMME PAR-DESSUS
+  CHECK_EQ(is.pos(), size_t(200));
+  // Sans la saturation : std::out_of_range, non attrapé, terminate().
+  const dom::WriteOutcome w = is.write_at_insertion_point("Z");
+  CHECK(w == dom::WriteOutcome::Written);
+  // ON EST ARRIVÉ ICI : rien n'a jeté, et le tampon reste cohérent.
+  CHECK(is.pos() <= size_t(301));
+}
+#endif
+
 TEST(web_html_tokenizer_never_queues_the_whole_document) {
   // (a) LA FAMILLE *EndTagName : une fermante qui ne peut plus correspondre.
   {

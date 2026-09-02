@@ -519,8 +519,15 @@ void WebApp::on_mouse(const MouseEvent& m) {
   }
 
   ++in_seq_;
+  // ATTENTION -- LES DEUX COORDONNEES SONT TRANSLATEES, ET `m.x` NE L'ETAIT
+  // PAS. Elle partait BRUTE pendant que `m.y` recevait `- c.y`, et c'etait
+  // correct SEULEMENT parce que content_rect() rend `Rect{0, haut, ...}` :
+  // rien ne le disait, rien ne le gardait, et depuis la tache 11 c'est cette
+  // coordonnee qui decide QUEL LIEN est active. Une gouttiere ou une barre de
+  // defilement a gauche decalerait tous les clics sans qu'aucun cas ne le
+  // voie -- ils cliquent tous en `x` petit.
   send(web::ToEngine{web::MouseIn{kTab, in_seq_, static_cast<uint8_t>(m.action),
-                                  m.button, static_cast<uint16_t>(m.x),
+                                  m.button, static_cast<uint16_t>(m.x - c.x),
                                   static_cast<uint16_t>(m.y - c.y), m.mods}});
 }
 

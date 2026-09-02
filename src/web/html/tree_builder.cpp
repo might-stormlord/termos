@@ -135,10 +135,28 @@ void TreeBuilder::close_open(std::string_view name) {
 // ⚠️ ELLE LIT `Mutation::alive()`, ET C'EST LA SEULE RAISON POUR LAQUELLE CE
 // LECTEUR EXISTE : le constructeur d'arbre ne tient pas de `Document`.
 //
-// ⚠️ DÉPILER, JAMAIS TROUER. Un nœud mort AU MILIEU de la pile ne peut pas
-// arriver -- retirer un élément détache tout son sous-arbre, donc tout ce qui
-// est au-dessus de lui dans la pile est mort aussi. Balayer depuis le SOMMET
-// et s'arrêter au premier vivant est donc exact ET borné.
+// ⚠️ DÉPILER, JAMAIS TROUER -- ET LE MOTIF QUI ÉTAIT ÉCRIT ICI ÉTAIT FAUX.
+// Il disait : « un nœud mort AU MILIEU de la pile ne peut pas arriver --
+// retirer un élément détache tout son sous-arbre, donc tout ce qui est
+// au-dessus de lui dans la pile est mort aussi. » AUCUN DES DEUX VERBES NE
+// TUE UN SOUS-ARBRE : `remove()` détache et garde tout VIVANT (son propre
+// contrat, mutation.hpp), et `destroy()` tue exactement un nœud en laissant
+// ses enfants vivants et détachés (mutation.cpp). Détruire `<div>` pendant
+// que `<span>` est au-dessus de lui dans `open_` laisse `span` VIVANT AU
+// SOMMET : ce balayage s'arrête au premier tour et la pile conserve une
+// poignée morte EN SON MILIEU. C'est d'ailleurs pour cela que le cas de la
+// tâche 6 tue `span` et non `div`.
+//
+// CE QUE FAIT RÉELLEMENT CETTE FONCTION, et c'est tout ce qu'elle promet :
+// elle dépile les poignées mortes DEPUIS LE SOMMET et s'arrête au premier
+// vivant. Borné, exact pour le cas qu'elle traite, et INCOMPLET pour l'autre
+// -- écart ASSUMÉ et déclaré ici plutôt que nié.
+//
+// ⚠️ CONSÉQUENCE AU J3 SI RIEN NE CHANGE : une fois `span` dépilé, les
+// insertions visent un parent MORT, `insert_before()` les refuse, et le
+// contenu DISPARAÎT EN SILENCE au lieu d'être mal placé. Transformer ce
+// dépilement en filtre complet est une décision du J3 ; corriger cette prose
+// ne l'était pas.
 void TreeBuilder::revalidate_open_elements() {
   while (!open_.empty() && !mut_.alive(open_.back().id)) open_.pop_back();
 }
