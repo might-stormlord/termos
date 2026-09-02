@@ -146,6 +146,17 @@ void HtmlPage::restart_with(text::Encoding e) {
   closed_ = false;                      // dec_.finish()/parser_->close() n'ont pas eu lieu
   parser_.emplace(mut_, doc_.root());   // analyseur NEUF : voir l'en-tête
   list_ = paint::DisplayList{};         // aucun bloc ne survit à un arbre vidé
+  // ⚠️ ET LE BÂTISSEUR AVEC EUX. Il ne l'était pas : `list_` repartait à neuf
+  // mais `builder_` gardait son `en_cours_` -- l'état de reprise d'un bloc
+  // interrompu, qui désigne un PROPRIÉTAIRE de l'arbre qu'on vient de vider.
+  // Inatteignable au J2 (`rebuild()` ne tourne qu'après `parse_done_`, et la
+  // boucle d'analyse ne repasse jamais ensuite, donc `en_cours_` est toujours
+  // vide quand un redémarrage d'encodage a lieu) ; vivant au J3, où
+  // `document.write` fera repasser l'analyse après une mise en page. Un état
+  // de reprise qui survit à la disparition de son sujet est le motif exact
+  // que `NodeId::gen` existe pour rendre visible -- ici il suffisait de ne
+  // pas le garder.
+  builder_ = paint::ReadingModeBuilder{};
 }
 
 void HtmlPage::paint(Grid& out, uint32_t scroll, uint16_t rows) const {

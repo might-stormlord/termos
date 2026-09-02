@@ -130,7 +130,18 @@ TEST(web_html_fuzz_the_oracles_hold_on_every_drawn_input) {
   CHECK(mid_total > 0);
 }
 
-TEST(web_html_fuzz_the_tree_stays_under_the_node_ceiling) {
+// ⚠️ RENOMMÉ, ET LE NOM D'AVANT ÉTAIT LE DÉFAUT. Il s'appelait
+// `..._the_tree_stays_under_the_node_ceiling`, et son assertion de plafond
+// NE PEUT PAS ÉCHOUER : `forger()` assemble au plus 24 fragments, soit
+// quelques dizaines de nœuds, contre `Document::kMaxNodes` = 1 048 576 --
+// quatre ordres de grandeur. Le plafond EST couvert, mais ailleurs, par
+// `web_dom_the_node_ceiling_turns_creation_into_a_refusal`, qui alloue
+// jusqu'à la limite exacte. Ce qui est réellement éprouvé ICI, et qui vaut la
+// peine, c'est que la boucle `Done`/`AwaitingScript` TERMINE sur n'importe
+// quel tirage -- y compris ceux qui referment un `<script>`. L'assertion de
+// plafond reste, comme témoin bon marché, mais elle ne donne plus son nom au
+// cas.
+TEST(web_html_fuzz_every_drawn_document_finishes_its_parse) {
   oracles::Rng rng{0xD1B54A32D192ED03ULL};
   for (size_t it = 0; it < iterations(); ++it) {
     const std::string doc = forger(rng);
