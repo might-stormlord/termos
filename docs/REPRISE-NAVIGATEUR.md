@@ -740,18 +740,27 @@ delta **contre lui**, à rejouer :
 | | |
 |---|---|
 | Référence (`.superpowers/…/atteignabilite-reference.txt`, état de la revue finale) | **29** entrées |
-| Arbre après la vague de correction finale | **31** entrées |
-| **Disparues** | **0** |
+| Arbre après la vague de correction finale | **30** entrées |
+| **Disparues** | **1** : `dom::(anonymous)::collect_text()` |
 | **Neuves** | **2** : `TreeBuilder::point_d_insertion()` et `ReadingModeBuilder::contient_un_bloc()` |
 
-Les deux neuves sont des **artefacts d'inlining**, l'angle mort n° 1 de l'outil (voir sa
-docstring) : chacune a des appelants de production **dans sa propre unité de traduction** —
-`point_d_insertion()` en a quatre dans `tree_builder.cpp`, `contient_un_bloc()` trois dans
-`reading_mode.cpp` — donc GCC les incorpore et l'éditeur de liens jette la version hors-ligne.
-**Aucune régression : rien n'est mort qui vivait.** Une troisième neuve est apparue puis a été
-**retirée du code** plutôt que justifiée : `ReadingModeBuilder::push_deco_str()` n'avait plus
-aucun appelant après la réécriture de `make_row()` — c'est l'outil qui l'a vue, pas le
-compilateur.
+**Les trois sont des artefacts d'inlining**, l'angle mort n° 1 de l'outil (voir sa docstring),
+et **aucune n'est une régression** :
+
+- les deux **neuves** ont des appelants de production **dans leur propre unité de traduction**
+  — `point_d_insertion()` en a quatre dans `tree_builder.cpp`, `contient_un_bloc()` trois dans
+  `reading_mode.cpp` — donc GCC les incorpore et l'éditeur de liens jette la version hors-ligne ;
+- la **disparue** est le sens INVERSE du même mécanisme, et c'est le piège de lecture : elle
+  n'a PAS gagné d'appelant. `collect_text()` était **récursive**, ce qui empêchait GCC de
+  l'incorporer et forçait une copie hors-ligne — donc une section à jeter, donc une ligne. La
+  version itérative s'incorpore dans son appelant (lui-même mort), **plus aucune section n'est
+  émise, et il n'y a plus rien à jeter**. `DomHost` n'a toujours aucun constructeur de
+  production. **Une ligne qui disparaît de cette sortie ne veut pas dire « c'est vivant ».**
+
+Une troisième neuve est apparue puis a été **retirée du code** plutôt que justifiée :
+`ReadingModeBuilder::push_deco_str()` n'avait plus aucun appelant après la réécriture de
+`make_row()` — c'est l'outil qui l'a vue, **pas le compilateur** (un membre de classe échappe à
+`-Werror=unused-function`).
 
 ```
 python3 -u tools/atteignabilite.py --travail /var/tmp/att | grep '^JETEE' | sed 's/^JETEE : //' \
