@@ -224,7 +224,7 @@ Ils sont donc écrits ici comme des règles nommées :
 
 > **R-C1 — `web/dom`, `web/html` et `web/paint` n'incluent de `web/engine` QUE
 > `interrupt.hpp` et `halt.hpp`, jamais `page.hpp`.** `page.hpp` inclut `web/wire/wire.hpp`
-> (vérifié, `page.hpp:11`) : l'inclure depuis `web/dom` traînerait **le protocole du fil dans
+> (vérifié : `grep -n wire.hpp src/web/engine/page.hpp`) : l'inclure depuis `web/dom` traînerait **le protocole du fil dans
 > l'arbre**, et `web/engine` (`HtmlPage`) revient en sens inverse. `interrupt.hpp` et
 > `halt.hpp`, eux, n'incluent **rien** de `web/` — ce sont des feuilles, et `web/loader` s'en
 > sert déjà ainsi (`loader.hpp:9`), précédent accepté au J1.
@@ -1075,7 +1075,7 @@ struct Attr { std::string name, value; };
 
 // UNE ÉTENDUE DANS LA SOURCE, EN OCTETS DU FLUX DÉCODÉ.
 // ⚠️ DEUX size_t NUS ET NON DEUX SourcePos : SourcePos vit dans
-// web/engine/page.hpp, qui inclut web/wire/wire.hpp (page.hpp:11). Le nommer ici
+// web/engine/page.hpp, qui inclut web/wire/wire.hpp (page.hpp). Le nommer ici
 // traînerait le protocole du fil dans l'arbre, et web/engine reviendrait en sens
 // inverse -- un cycle d'en-têtes que couches.py ne cherche pas (règle R-C2).
 // C'est web/engine qui convertit.

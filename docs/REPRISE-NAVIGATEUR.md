@@ -354,10 +354,16 @@ commandes ci-dessous sont celles à **rejouer**, jamais des chiffres à recopier
 | Mesure | Valeur (1er septembre 2026) | Commande |
 |---|---|---|
 | Tâches | **13** (0 à 12) | `ls .superpowers/sdd/2026-08-27-navigateur-j2-larbre/task-*-brief.md \| wc -l` |
-| Cas de test, total dépôt | **1 830** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
-| Cas ajoutés par ce jalon | **251** (1 830 − 1 579) | la même commande sur un `git archive ded33ea` déplié dans `/var/tmp/essai_bal` |
-| Suite, Release | **1 830 cas, 0 en échec**, **38,3 s** | `./build-release/termos_tests` |
-| Suite, ASan/UBSan | **1 830 cas, 0 en échec**, **3 min 20 s**, 0 rapport sanitizer | `./build-debug/termos_tests` |
+| Cas de test, total dépôt | **1 855** | `grep -ch '^TEST(' tests/*.cpp \| awk '{s+=$1} END {print s}'` |
+| Cas ajoutés par ce jalon | **276** (1 855 − 1 579) | la même commande sur un `git archive ded33ea` déplié dans `/var/tmp/essai_bal` |
+| Suite, Release | **1 855 cas, 0 en échec**, **38,6 s** | `./build-release/termos_tests` |
+| Suite, ASan/UBSan | **1 854 cas, 0 en échec**, **3 min 35 s**, 0 rapport sanitizer | `./build-debug/termos_tests` |
+
+⚠️ **1 855 EN RELEASE, 1 854 SOUS ASan, ET L'ÉCART EST VOULU** :
+`web_html_input_stream_a_consumed_insertion_point_never_underflows` est sous `#ifdef NDEBUG`.
+Il éprouve ce que fait la compaction **quand l'`assert` du théorème de stabilité n'existe pas**
+— c'est-à-dire dans le binaire livré, et seulement là. En Debug l'`assert` mord, et c'est
+exactement ce qu'on veut : la violation y est nommée **là où elle naît**.
 | Fuzz du tokeniseur, Release | **1 000 000 itérations, 0 plantage**, 99 s | `TERMOS_FUZZ_ITERS=1000000 TERMOS_TEST_TIMEOUT_MS=900000 ./build-release/termos_tests web_html_fuzz_` |
 | Fuzz du tokeniseur, ASan/UBSan | **100 000 itérations, 0 plantage, 0 fuite**, 12 min 31 s | même commande sur `build-debug`, `TERMOS_FUZZ_ITERS=100000` |
 
@@ -375,7 +381,25 @@ en 30000 ms`. Un lecteur pressé lirait ça comme un défaut du tokeniseur.
 | … survivantes devenues des cas | **1** (M11bis) | **0** | **1** |
 | … équivalences déclarées sur place | **0** | **0** | **0** |
 | … formes invalides (`-Werror`), reformulées puis mortes | **1** (M19) | **1** (M22) | **2** |
-| Rejeu après correctifs | **23 jouées, 23 mortes** | **2 jouées, 2 mortes** | **25 mortes, 0 survivante** |
+| Rejeu après correctifs | **2 réellement rejouées** (M11bis, M19) ; les 21 autres étaient déjà mortes au premier tour | **2 jouées, 2 mortes** | **25 mortes, 0 survivante** |
+
+⚠️ **CETTE TABLE EST LA SEULE DU DOSSIER SANS COMMANDE**, alors que le §9 se clôt sur « chaque
+case porte la commande qui l'a produite ». La campagne vit dans `/var/tmp/campagne_j2.py`
+(non suivi par git, comme `tools/mutation.py` l'ordonne : on COPIE l'outil et on remplit `M`).
+La forme rejouable est :
+
+```
+cd <racine du depot> && DRY=1 python3 /var/tmp/campagne_j2.py     # 0 a corriger sur 25
+cd <racine du depot> && python3 -u /var/tmp/campagne_j2.py > /var/tmp/campagne.log
+```
+
+⚠️ **ET « 25/25 » SE LIT « LES 25 CHOISIES SONT MORTES », JAMAIS « RIEN NE SURVIT ».** Le
+rapport de la tâche 12 l'admet déjà pour `tokenizer.cpp` et `tree_builder.cpp` ; la revue finale
+a ajouté qu'aucune mutation ne visait `html_page.cpp` sur le chemin de redémarrage d'encodage,
+ni `wire.cpp`, ni la table des titres de `reading_mode.cpp`. **Cinq mutations fraîches dans ces
+zones : 4 mortes, 1 survivante** (`html_page.cpp`, `if (restarted_) return;`) — et **2 des 4
+mortes l'ont été par un cas AUTRE que celui qui les nomme**. Les trois défauts de test qui en
+sont sortis sont corrigés à la vague de correction finale.
 
 - **M11bis — `resume_after_script()` ne revalide plus la pile d'éléments ouverts.** Seule
   survivante réelle, et un **vrai trou de test** : la méthode
@@ -486,10 +510,22 @@ le motif, pas l'accident.**
 python3 tools/couches.py --strict ; python3 tools/couches.py --essai
 python3 tools/atteignabilite.py
 python3 tools/atteignabilite.py --racine /var/tmp/essai_atteignabilite
+python3 -u tools/atteignabilite.py --essai            # L'AUTO-EPREUVE, la seule
+                                                      # qui porte un TEMOIN NEGATIF
 python3 tools/balayage.py | tail -1
 nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep web
 python3 -u tools/verif_navigateur.py
 ```
+
+⚠️ **`--essai` MANQUAIT DE CETTE LISTE, ET IL ÉTAIT ROUGE.** Cette section s'intitule « les
+outils, éprouvés contre une réponse connue » et n'éprouvait `atteignabilite.py` que par un
+retrait **ad hoc** ; sa propre auto-épreuve — la seule qui porte un **témoin négatif** — n'avait
+jamais été lancée au moment où le dossier affirmait avoir éprouvé les outils. Elle échouait,
+avec un message qui **accusait l'outil** d'un défaut qu'il n'avait pas : l'ancre gardait la
+chaîne `interrupt_->reset();` (compte 2) pendant que la tâche 11 ajoutait un troisième site
+écrit `in.reset();`. **Un garde qui surveille un TEXTE en annonçant surveiller une PROPRIÉTÉ**
+— la façon exacte dont `balayage.py` a menti deux fois, une troisième fois ici. Corrigé à la
+vague de correction finale.
 
 ---
 
@@ -657,8 +693,16 @@ deux verbes sur onze sans appelant vivant. **C'est planifié** (entrée n° 4 du
 l'oracle **O5**) **et c'est la plus grosse orpheline du jalon.** À surveiller si le J3 tarde :
 plus la classe reste morte, plus sa surface publique risque d'avoir été conçue contre rien.
 
+⚠️ **LA COMMANDE QUI ÉTAIT IMPRIMÉE ICI ANNONÇAIT « rien » ET RENDAIT UNE LIGNE** — un
+**commentaire** (`src/web/dom/mutation.hpp`, le paragraphe d'orpheline déclarée de `destroy()`).
+C'est le motif que le §10 documente lui-même (« sache ce que ton grep compte… une qui comptait
+des **commentaires** en croyant compter du code »). L'affirmation de fond reste vraie ; c'est la
+**sortie annoncée** qui était fausse, et le jour où `web/bind` écrira un vrai `DomHost h(doc)`
+la commande rendrait **deux** lignes sans que le lecteur sache laquelle est la construction.
+La commande ci-dessous compte des **constructions**, pas des mentions :
+
 ```
-grep -rn "DomHost " src/ --include=*.cpp --include=*.hpp | grep -v "host.hpp\|host.cpp"
+grep -rn "DomHost [a-z_]*(" src/ --include=*.cpp --include=*.hpp | grep -v "host.hpp\|host.cpp"
 -> rien
 ```
 
@@ -679,23 +723,61 @@ un `DomHost`, l'angle mort redeviendra réel.
 ⚠️ **À la tâche 9, l'arbre et la référence faisaient tous deux 23 entrées avec 5 neuves et 5
 disparues.** Comparer des tailles n'apprend rien.
 
+⚠️ **ET CE TABLEAU A ÉTÉ FAUX, DE LA FAÇON EXACTE QUE LE PARAGRAPHE CI-DESSUS INTERDIT.** Il
+annonçait « Référence : **31** entrées / Arbre : **29** / 0 neuve / **2 disparues**
+(`element_by_id()`, `title()`) ». Le fichier de référence porte **29** lignes et ne contient
+**ni** `element_by_id` **ni** `Document::title` : il a été **réécrit à la clôture** et vaut
+exactement la sortie de l'arbre d'alors — le delta réel y était **0 / 0**. Le calcul d'origine
+était juste **au moment où il a été fait** (`task-11-report.md` porte le `comm` avec ses 31
+entrées et ses deux disparitions) ; c'est **l'artefact cité qui a été écrasé**, et
+`.superpowers/` n'est pas suivi par git, donc il est **irrécupérable**. Le lecteur qui obéissait
+au « recompter, jamais citer » obtenait `0 / 0 / 29` et n'avait aucun moyen de trancher.
+
+**Le fichier de référence n'a PAS été réécrit une seconde fois** — l'écraser est ce qui a produit
+le défaut. Il reste l'état de la revue finale, à **29** entrées, et le tableau ci-dessous est le
+delta **contre lui**, à rejouer :
+
 | | |
 |---|---|
-| Référence (`.superpowers/…/atteignabilite-reference.txt`, état tâche 10) | **31** entrées |
-| Arbre à la clôture | **29** entrées |
-| **Neuves** | **0** |
-| **Disparues** | **2** : `Document::element_by_id()` et `Document::title()` |
+| Référence (`.superpowers/…/atteignabilite-reference.txt`, état de la revue finale) | **29** entrées |
+| Arbre après la vague de correction finale | **31** entrées |
+| **Disparues** | **0** |
+| **Neuves** | **2** : `TreeBuilder::point_d_insertion()` et `ReadingModeBuilder::contient_un_bloc()` |
 
-Les deux disparitions sont **expliquées** : la tâche 11 a donné à `element_by_id()` son appelant
-de production (`HtmlPage::row_of_fragment()`) et à `title()` le sien (le `<title>` réel dans la
-barre de titre). **Aucune régression : rien n'est mort qui vivait.**
+Les deux neuves sont des **artefacts d'inlining**, l'angle mort n° 1 de l'outil (voir sa
+docstring) : chacune a des appelants de production **dans sa propre unité de traduction** —
+`point_d_insertion()` en a quatre dans `tree_builder.cpp`, `contient_un_bloc()` trois dans
+`reading_mode.cpp` — donc GCC les incorpore et l'éditeur de liens jette la version hors-ligne.
+**Aucune régression : rien n'est mort qui vivait.** Une troisième neuve est apparue puis a été
+**retirée du code** plutôt que justifiée : `ReadingModeBuilder::push_deco_str()` n'avait plus
+aucun appelant après la réécriture de `make_row()` — c'est l'outil qui l'a vue, pas le
+compilateur.
+
+```
+python3 -u tools/atteignabilite.py --travail /var/tmp/att | grep '^JETEE' | sed 's/^JETEE : //' \
+  | LC_ALL=C sort > /var/tmp/att_now.txt
+LC_ALL=C sort .superpowers/sdd/2026-08-27-navigateur-j2-larbre/atteignabilite-reference.txt \
+  > /var/tmp/att_ref.txt
+LC_ALL=C comm -23 /var/tmp/att_ref.txt /var/tmp/att_now.txt   # disparues
+LC_ALL=C comm -13 /var/tmp/att_ref.txt /var/tmp/att_now.txt   # neuves
+```
 
 ---
 
 ## 12. Ce qui reste ouvert à la fin du J2
 
-⚠️ **Toute citation « fichier:ligne » de ces sections est datée du commit qui les a écrites.**
-Vérifier au `grep`, jamais au `sed -n Np`.
+⚠️ **Toute citation « fichier:ligne » est datée du commit qui l'a écrite.** Vérifier au `grep`,
+jamais au `sed -n Np`.
+
+⚠️ **ET CET AVERTISSEMENT NE COUVRAIT QUE LES §9 À §12 — PAS LES OUTILS, PAS LE PLAN, PAS LA
+SPEC**, qui en portaient dix. `page.hpp:11` (l'include de `web/wire/wire.hpp`, la justification
+même de R-C1) était devenu `page.hpp:13` : la citation était juste à `ded33ea`, `page.hpp` a
+gagné deux lignes pendant le jalon, et elle vivait dans `tools/couches.py` (3 fois), dans le
+plan (5 fois) et dans la spec — dont une fois sous la forme « (**vérifié**, `page.hpp:11`) ».
+Le **fond** de R-C1 est intact ; c'est la citation qui a pourri. Toutes remplacées par une
+citation **par contenu** (le nom du fichier, plus le `grep` qui le prouve) à la vague de
+correction finale. **Une citation de ligne dans un document qui survit à son commit est une
+dette, pas une précision.**
 
 | Point | Pourquoi il n'est pas fait |
 |---|---|

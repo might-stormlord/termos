@@ -42,7 +42,7 @@ Ces règles lient **toutes** les tâches. Les exigences de chaque tâche les inc
   apps/browser ->  web/wire + web/url SEULS        <- jamais le moteur (T12)
   ```
 
-  - **R-C1** — `web/dom`, `web/html` et `web/paint` n'incluent de `web/engine` que **`interrupt.hpp` et `halt.hpp`**, jamais `page.hpp`. `page.hpp` inclut `web/wire/wire.hpp` (`page.hpp:11`) : l'inclure depuis `web/dom` traînerait le protocole du fil dans l'arbre.
+  - **R-C1** — `web/dom`, `web/html` et `web/paint` n'incluent de `web/engine` que **`interrupt.hpp` et `halt.hpp`**, jamais `page.hpp`. `page.hpp` inclut `web/wire/wire.hpp` (`page.hpp`) : l'inclure depuis `web/dom` traînerait le protocole du fil dans l'arbre.
   - **R-C2** — aucun type de `web/engine` n'apparaît dans une signature de `web/dom` ni de `web/paint`.
 - 🔴 **Jamais de commande détachée** (`&`, `nohup`, `disown`). Trois implémenteurs l'ont fait au jalon 1 ; l'un a laissé `src/` muté en pleine campagne et produit un échec indiscernable d'un vrai défaut. Travail long : **premier plan**, redirigé vers un fichier.
 - **`/var/tmp`, jamais `/tmp`** — `/tmp` est un tmpfs de 2,7 Go déjà rempli une fois par une compilation d'essai.
@@ -330,7 +330,7 @@ def scan(racine):
     Comparer des RÉPERTOIRES ne peut pas dire « web/dom a le droit d'inclure
     web/engine/interrupt.hpp et web/engine/halt.hpp, et RIEN D'AUTRE de
     web/engine » -- or c'est exactement la règle qui empêche page.hpp, et
-    donc web/wire/wire.hpp qu'il inclut (page.hpp:11), de descendre dans
+    donc web/wire/wire.hpp qu'il inclut (page.hpp), de descendre dans
     l'arbre. Sans l'include, l'outil ne voit qu'une arête autorisée.
 
     Rend AUSSI le nombre de fichiers réellement lus : sans lui, main() ne
@@ -426,7 +426,7 @@ def essai():
         # L'ancien, conservé : une paire d'INTERDIT.
         ("src/web/js/faux.cpp", "web/js", "web/dom", "web/dom/document.hpp"),
         # LE NEUF, ET C'EST EXACTEMENT R-C1 : page.hpp inclut web/wire/wire.hpp
-        # (page.hpp:11) ; l'inclure depuis web/dom traînerait le protocole du
+        # (page.hpp) ; l'inclure depuis web/dom traînerait le protocole du
         # fil dans l'arbre, et web/engine reviendrait en sens inverse.
         ("src/web/dom/faux.cpp", "web/dom", "web/engine", "web/engine/page.hpp"),
     ]
@@ -781,7 +781,7 @@ Et la table, qui remplace le `EN_TETES = {}` de l'étape 1 :
 #
 # web/dom, web/html et web/paint ont le droit de NOMMER web/engine, mais
 # seulement par ses deux FEUILLES. interrupt.hpp et halt.hpp n'incluent
-# RIEN de web/ ; page.hpp, lui, inclut web/wire/wire.hpp (page.hpp:11) --
+# RIEN de web/ ; page.hpp, lui, inclut web/wire/wire.hpp (page.hpp) --
 # l'inclure depuis web/dom traînerait LE PROTOCOLE DU FIL DANS L'ARBRE, et
 # web/engine (HtmlPage) reviendrait en sens inverse. Le cycle passerait par
 # deux aretes parfaitement AUTORISEES, et aucun outil qui compare des
@@ -1969,7 +1969,7 @@ struct Attr {
 
 // UNE ÉTENDUE DANS LA SOURCE, EN OCTETS DU FLUX DÉCODÉ.
 // ⚠️ DEUX size_t NUS ET NON DEUX SourcePos (règle R-C2) : SourcePos vit dans
-// web/engine/page.hpp, qui inclut web/wire/wire.hpp (page.hpp:11). Le nommer
+// web/engine/page.hpp, qui inclut web/wire/wire.hpp (page.hpp). Le nommer
 // ici traînerait le protocole du fil dans l'arbre, et web/engine reviendrait en
 // sens inverse -- un cycle d'en-têtes que couches.py ne cherche pas. C'est
 // web/engine qui convertit, dans HtmlPage, en un seul endroit.
