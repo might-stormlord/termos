@@ -2402,18 +2402,49 @@ TEST(browser_the_urlbar_back_and_forward_buttons_are_no_longer_dead) {
   CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
 }
 
-TEST(browser_the_context_menu_back_entry_is_no_longer_dead) {
+// ATTENTION -- CE CAS APPELAIT LE GESTIONNAIRE LUI-MEME, ET LE §9 bis DE
+// docs/REPRISE.md CONDAMNE CE MOTIF NOMMEMENT (« Un test qui appelle la
+// methode elle-meme ne teste jamais son appelant »). Il faisait
+// `app.run_context_menu_for_tests(Cmd::Back)`, un accesseur ajoute pour lui
+// seul, avec pour justification « sans cet accesseur, l'entree Back/Forward
+// du menu resterait morte ET sans cas ». C'etait faux : le meme fichier,
+// 800 lignes plus haut, couvre « Recharger » par son APPELANT REEL -- clic
+// droit, render(), recherche de l'etiquette DANS LA SURFACE PEINTE, clic sur
+// la ligne. Le meme motif couvre « Reculer » et « Avancer ». Et c'est le
+// jalon qui cite cette phrase AILLEURS pour refuser un pont d'objet hote.
+TEST(browser_choosing_back_and_forward_from_the_context_menu_reaches_the_engine) {
   FauxMoteur m;
   WebApp app(m.launcher());
   FakeHost host;
   app.attach(host);
-  app.on_resize(Size{80, 24});
-  (void)m.received();
-  app.run_context_menu_for_tests(WebApp::ContextMenuItem::Cmd::Back);
-  app.run_context_menu_for_tests(WebApp::ContextMenuItem::Cmd::Forward);
-  const auto vus = m.received();
-  CHECK_EQ(count_of<web::HistoryBack>(vus), 1);
-  CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
+  app.on_resize(Size{40, 10});
+  m.send(web::FromEngine{grid_saying(40, 8, 0, "page")});
+  REQUIRE_EQ(app.on_io(1, EPOLLIN) == IoStatus::Ok, true);
+  const Rect c = app.content_rect_for_tests();
+
+  for (const char* etiquette : {"Reculer", "Avancer"}) {
+    (void)m.received();
+    app.on_mouse(MouseEvent{MouseAction::Press, 2, c.x + 2, c.y + 1, 0});
+    REQUIRE(app.menu_open_for_tests());
+    Surface s(40, 10);
+    app.render(s.root());
+    int y = -1;
+    for (int i = 0; i < 10; ++i) {
+      if (s.text_row(i).find(etiquette) != std::string::npos) y = i;
+    }
+    REQUIRE(y >= 0);
+    const int x = static_cast<int>(s.text_row(y).find(etiquette));
+    app.on_mouse(MouseEvent{MouseAction::Press, 0, x, y, 0});
+    CHECK(!app.menu_open_for_tests());
+    const auto vus = m.received();
+    if (std::string(etiquette) == "Reculer") {
+      CHECK_EQ(count_of<web::HistoryBack>(vus), 1);
+      CHECK_EQ(count_of<web::HistoryForward>(vus), 0);
+    } else {
+      CHECK_EQ(count_of<web::HistoryForward>(vus), 1);
+      CHECK_EQ(count_of<web::HistoryBack>(vus), 0);
+    }
+  }
 }
 
 TEST(browser_shows_the_page_title_instead_of_the_constant) {

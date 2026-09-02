@@ -93,11 +93,22 @@ class WebApp : public App {
   // commentaire : une seule fonction doit connaitre cette geometrie).
   Rect content_rect_for_tests() const { return content_rect(size_); }
 
+ private:
   // LE MENU CONTEXTUEL (bouton droit dans le viewport) -- meme motif que
   // Files::open_menu()/draw_menu()/run_menu() (src/apps/files/files.cpp),
-  // simplifie : pas de recherche, une poignee d'entrees fixes. PUBLIQUE
-  // (tache 11) : run_context_menu_for_tests() ci-dessous a besoin de nommer
-  // ContextMenuItem::Cmd depuis l'exterieur de la classe.
+  // simplifie : pas de recherche, une poignee d'entrees fixes.
+  //
+  // ATTENTION -- IL EST REDEVENU PRIVE, ET AVEC LUI L'ACCESSEUR
+  // run_context_menu_for_tests(). La tache 11 les avait rendus publics avec
+  // pour justification « sans cet accesseur, l'entree Back/Forward du menu
+  // resterait morte ET sans cas ». C'ETAIT FAUX, et la preuve etait dans le
+  // meme fichier de tests, 800 lignes plus haut :
+  // browser_choosing_reload_from_the_context_menu_reloads_the_page fait le
+  // chemin COMPLET -- clic droit, render(), recherche de l'etiquette DANS LA
+  // SURFACE PEINTE, clic sur la ligne. Le meme motif couvre « Reculer » et
+  // « Avancer ». Un test qui appelle la methode elle-meme ne teste jamais son
+  // appelant (§9 bis de docs/REPRISE.md, defaut n° 10) -- et ce jalon cite
+  // cette phrase AILLEURS pour refuser un pont d'objet hote.
   struct ContextMenuItem {
     enum class Cmd { Back, Forward, Reload, Stop, EditAddress };
     Cmd cmd;
@@ -105,14 +116,7 @@ class WebApp : public App {
     std::string keys;
   };
 
-  // POUR EXERCER UNE ENTREE DU MENU CONTEXTUEL SANS SIMULER L'OUVERTURE PAR
-  // CLIC DROIT PUIS LE CLIC SUR LA LIGNE (tache 11). Suffixe `_for_tests`
-  // par la convention massive du depot : run_context_menu() reste privee et
-  // non testable autrement -- sans cet accesseur, l'entree Back/Forward du
-  // menu resterait morte ET sans cas, l'etat exact d'avant cette tache.
-  void run_context_menu_for_tests(ContextMenuItem::Cmd cmd) { run_context_menu(cmd); }
 
- private:
   void start_engine();
   void send(const web::ToEngine& m);
   void pump_out();
