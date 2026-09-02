@@ -179,6 +179,23 @@ TEST(web_text_decide_reads_a_meta_charset_inside_the_prescan) {
         Encoding::Utf8);
 }
 
+// L'ÉTAPE 1 DU « prescan a byte stream to determine its encoding » CONSOMME
+// LES COMMENTAIRES. Sans elle, un `<meta charset>` laissé EN COMMENTAIRE
+// au-dessus du vrai est lu comme s'il était vivant, et une page française
+// sort en mojibake sur CHAQUE accent -- un motif que les pages écrites à la
+// main produisent réellement.
+TEST(web_text_decide_does_not_read_a_meta_charset_inside_a_comment) {
+  CHECK(decide("<!-- <meta charset=windows-1252> -->", "") == Encoding::Utf8);
+  // LE CAS RÉEL : l'ancien <meta> commenté au-dessus du vrai.
+  CHECK(decide("<!-- <meta charset=\"windows-1252\"> -->\n<meta charset=\"utf-8\">", "") ==
+        Encoding::Utf8);
+  // ET LE SYMÉTRIQUE : le vrai <meta> APRÈS un commentaire est toujours lu.
+  CHECK(decide("<!-- rien ici -->\n<meta charset=\"windows-1252\">", "") ==
+        Encoding::Windows1252);
+  // UN COMMENTAIRE NON CLOS N'AVALE PAS LE DOCUMENT EN BOUCLE.
+  CHECK(decide("<!-- <meta charset=windows-1252>", "") == Encoding::Utf8);
+}
+
 TEST(web_text_decide_stops_at_the_prescan_boundary) {
   // LA BORNE DU PRÉ-BALAYAGE EST CE QUI REND LE REDÉMARRAGE ATTEIGNABLE : un
   // <meta> au-delà de kSniffBytes n'est PAS vu ici, et c'est HtmlPage qui le

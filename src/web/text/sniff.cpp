@@ -100,6 +100,22 @@ Encoding decide(std::string_view head, std::string_view transport_label) {
   if (const auto t = encoding_from_label(transport_label)) return *t;  // 2
   const std::string_view zone = head.substr(0, std::min(head.size(), kSniffBytes));
   for (size_t i = 0; i + 5 < zone.size(); ++i) {
+    // ⚠️ LES COMMENTAIRES SONT CONSOMMÉS D'ABORD, ET C'EST L'ÉTAPE 1 DU
+    // « prescan a byte stream to determine its encoding » du WHATWG. Sans ce
+    // saut, un `<meta charset>` mis EN COMMENTAIRE est lu comme s'il était
+    // vivant : mesuré, `decide("<!-- <meta charset=windows-1252> -->", "")`
+    // rendait windows-1252. Le motif est réel -- une page qui laisse son
+    // ancien <meta> commenté au-dessus du vrai :
+    //     <!-- <meta charset="iso-8859-1"> -->
+    //     <meta charset="utf-8">
+    // est alors décodée en windows-1252, et CHAQUE accent d'une page
+    // française devient du mojibake. Chemin de production : html_page.cpp.
+    if (zone.compare(i, 4, "<!--") == 0) {
+      const size_t fin = zone.find("-->", i + 4);
+      if (fin == std::string_view::npos) break;   // commentaire non clos : rien après
+      i = fin + 2;                                // +1 par la boucle -> après le '>'
+      continue;
+    }
     if (zone[i] != '<' || !ci_prefix(zone.substr(i + 1), "meta") || !ws_or_slash(zone[i + 5])) {
       continue;
     }

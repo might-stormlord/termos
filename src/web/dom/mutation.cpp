@@ -124,6 +124,32 @@ bool Mutation::insert_before(NodeId parent, NodeId child, NodeId before) {
   if (!doc_.alive(parent) || !doc_.alive(child)) return false;
   const NodeKind pk = doc_.slots_[parent.index].kind;
   if (pk != NodeKind::Document && pk != NodeKind::Element) return false;
+  // ⚠️ ET LA BORNE SYMÉTRIQUE, SUR L'ENFANT -- LA QUATRIÈME DE LA FAMILLE DES
+  // PRÉCONDITIONS, ET ELLE MANQUAIT. Ce verbe validait le genre du PARENT et
+  // JAMAIS celui de l'ENFANT. Vérifié en exécutant, par la surface même que
+  // JavaScript atteindra au J3 : `document.createElement('div')` puis
+  // `div.appendChild(document)` rendait `HostStatus::Ok`, et le nœud
+  // `Document` acquérait un parent -- `doc.parent(doc.root())` cessait de
+  // rendre `nullopt`. `DomHost::appendChild` ne rattrape pas (il contrôle le
+  // genre de `self`, l'arité, le type du variant et `alive(c)`, jamais le
+  // GENRE de `c`), et le garde de cycle non plus : `is_ancestor_or_self(root,
+  // div)` remonte depuis `div`, détaché, donc ne trouve rien.
+  //
+  // ⚠️ CE QUE ÇA NE CASSAIT PAS, et il faut le dire : aucun cycle ne se
+  // formait (20 graines x 4 000 opérations de fuzz, `root` délibérément
+  // offert comme enfant, l'invariant parent<->liste tenait partout). Ce que
+  // ça cassait, c'est que l'arène quittait les règles de forme du DOM SANS LE
+  // DIRE, avec une cascade déjà visible : `set_property(div, "textContent")`
+  // tombait sur `destroy()` qui refuse la racine, la boucle s'arrêtait sur son
+  // `break` défensif -- et le `Document` restait enfant du `div`, avec le
+  // texte ajouté APRÈS lui.
+  //
+  // C'est `HierarchyRequestError` dans les deux cas de la norme DOM : un
+  // `Document` n'est enfant de personne, un `DocumentType` n'est enfant que du
+  // `Document`.
+  const NodeKind ck = doc_.slots_[child.index].kind;
+  if (ck == NodeKind::Document) return false;
+  if (ck == NodeKind::DocumentType && pk != NodeKind::Document) return false;
   // LE CYCLE : `child` ancêtre de `parent`, ou `parent` lui-même.
   // ⚠️ DÉVIATION DU CORPS DE LA TÂCHE 2 (constat C3 de la revue), ET ELLE EST
   // MESURÉE : le corps écrivait `if (is_ancestor_or_self(child, parent))` tout

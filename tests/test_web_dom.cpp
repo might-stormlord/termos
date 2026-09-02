@@ -680,6 +680,40 @@ TEST(web_dom_a_move_stops_early_at_the_common_ancestor) {
 // Elles sont discriminées ici, et ce n'étaient pas des équivalences.
 // ---------------------------------------------------------------------
 
+// LA QUATRIÈME DE LA FAMILLE DES PRÉCONDITIONS : `insert_before()` validait le
+// genre du PARENT et jamais celui de l'ENFANT.
+//
+// ⚠️ IL ASSERTE L'ÉTAT, PAS LE CODE DE RETOUR. Un cas qui vérifierait
+// seulement `!m.insert_before(...)` laisserait passer le vrai dommage -- le
+// `Document` qui ACQUIERT un parent et cesse d'être une racine. C'est
+// exactement ce qui se produisait : `doc.parent(doc.root())` cessait de rendre
+// `nullopt` et le genre du parent devenait `Element`.
+TEST(web_dom_the_document_node_is_never_anyones_child) {
+  Document d;
+  Mutation m(d);
+  // ⚠️ LE `div` RESTE DÉTACHÉ, ET C'EST LA MOITIÉ QUI COMPTE. Attaché, il est
+  // refusé par le garde de CYCLE (la remontée depuis `div` atteint la racine)
+  // et ce cas ne prouverait rien de la précondition de GENRE. Détaché, la
+  // remontée ne trouve rien -- c'est exactement la forme que
+  // `document.createElement('div')` puis `div.appendChild(document)` produit
+  // au J3, et c'est celle que la revue finale a mesurée à `HostStatus::Ok`.
+  const NodeId div = m.create_element("div", SourceSpan{});
+
+  CHECK(!m.insert_before(div, d.root(), kNullNode));
+  // L'ÉTAT : la racine n'a toujours PAS de parent.
+  CHECK(!d.parent(d.root()).has_value());
+  // ET LE div n'a pas gagné d'enfant en douce.
+  CHECK(!d.first_child(div).has_value());
+
+  // LE SECOND CAS DE LA NORME : un DocumentType n'est enfant QUE du Document.
+  const NodeId dt = m.create_doctype("html", "", "", false, SourceSpan{});
+  CHECK(!m.insert_before(div, dt, kNullNode));
+  CHECK(!d.parent(dt).has_value());
+  // ET LE TÉMOIN : sous le Document, il est accepté.
+  CHECK(m.insert_before(d.root(), dt, kNullNode));
+  CHECK(d.parent(dt).has_value());
+}
+
 TEST(web_dom_inserting_a_leaf_under_itself_is_refused) {
   // ⚠️ `if (child == parent) return false;` (mutation.cpp) EST PORTEUSE, et
   // la précondition qui la suit explique pourquoi personne ne s'en

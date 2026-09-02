@@ -324,6 +324,59 @@ TEST(web_host_write_reports_the_quota_instead_of_swallowing_it) {
         == HostStatus::Throws);
 }
 
+// LE TROU D'O5, NOMMÉ PAR LA REVUE FINALE : `args_valides()` donne TOUJOURS un
+// `<span>` fraîchement créé à `appendChild`, et le fuzz tire les NOMS au
+// hasard, jamais les ARGUMENTS `NodeId`. Une seule ligne de fuzz de plus
+// aurait trouvé la précondition manquante du premier coup.
+//
+// ⚠️ IL ASSERTE L'ÉTAT : le code de retour d'une opération refusée ne dit rien
+// du dégât. Ce qui compte, c'est que le `Document` n'ait pas acquis de parent.
+TEST(web_host_append_child_refuses_the_document_itself) {
+  Document doc;
+  Mutation mut(doc);
+  DomHost h(doc);
+  const NodeId div = mut.create_element("div", SourceSpan{});
+  CHECK(mut.insert_before(doc.root(), div, kNullNode));
+
+  HostValue out;
+  CHECK(h.call_method(div, "appendChild", {HostValue{doc.root()}}, out) !=
+        HostStatus::Ok);
+  CHECK(!doc.parent(doc.root()).has_value());
+  CHECK(!doc.first_child(div).has_value());
+}
+
+// `textContent` NE FAIT PLUS SAUTER LA PILE. La collecte était RÉCURSIVE, sans
+// borne en amont : mesuré, 100 000 niveaux tuaient le processus par SIGSEGV à
+// -O2 (60 000 survivait), et sous ASan le seuil descend d'autant. C'est le
+// même défaut, dans le même jalon, que celui pour lequel le cas de web/paint
+// existe -- et celui-ci n'en avait aucun.
+TEST(web_host_text_content_of_a_deep_chain_does_not_blow_the_stack) {
+  Document doc;
+  Mutation mut(doc);
+  DomHost h(doc);
+
+  // ⚠️ BÂTI DE BAS EN HAUT ET DÉTACHÉ, ET IL FAUT DIRE POURQUOI -- c'est le
+  // motif que la revue finale reproche à un AUTRE cas (« réécrit pour éviter
+  // le chemin lent »). Ici il n'évite rien de ce que ce cas mesure : la
+  // propriété visée est la PROFONDEUR DE RÉCURSION de `collect_text()`, pas le
+  // coût d'insertion. Bâtir de haut en bas ferait payer la remontée
+  // d'ancêtres de `touch()` -- 100 000²/2 pas -- et le cas dépasserait les
+  // 30 s du superviseur SANS AUCUNE régression, c'est-à-dire mentirait.
+  // L'arbre obtenu est identique.
+  NodeId courant = mut.create_text("fond", SourceSpan{});
+  for (int i = 0; i < 100000; ++i) {
+    const NodeId e = mut.create_element("b", SourceSpan{});
+    CHECK(mut.insert_before(e, courant, kNullNode));
+    courant = e;
+  }
+  CHECK(mut.insert_before(doc.root(), courant, kNullNode));
+
+  HostValue out;
+  CHECK(h.get_property(courant, "textContent", out) == HostStatus::Ok);
+  CHECK(std::holds_alternative<std::string>(out));
+  CHECK_EQ(std::get<std::string>(out), std::string("fond"));
+}
+
 TEST(web_host_append_child_with_a_dead_handle_is_rejected) {
   // GARDE RÉELLE, PAS UN VŒU (tour de correction 1) : sans elle,
   // insert_before() la refuse déjà, mais avec un statut DIFFÉRENT (Throws

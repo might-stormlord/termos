@@ -44,9 +44,33 @@ std::string upper_ascii(std::string_view s) {
 // DISCRIMINE. L'écrire quand même serait de la surface non exercée ;
 // l'appelant de production qui l'exigerait (et le cas qui devrait
 // l'accompagner) arrivent avec web/bind, J3.
+// ⚠️ PILE EXPLICITE, JAMAIS LA PILE D'APPEL, et c'est une borne, pas un goût.
+// Cette fonction était RÉCURSIVE : une trame par niveau d'imbrication, sans
+// aucune borne en amont (Loader::kMaxFileBytes vaut 8 Mio, Document::kMaxNodes
+// 2^20). Mesuré : `textContent` sur une chaîne de 100 000 éléments TUE le
+// processus par SIGSEGV à -O2 ; 60 000 survit, et sous -O0+ASan les trames
+// sont bien plus grosses -- le cas frère de web/paint documente 45 000 niveaux
+// comme point de rupture pour gather(). C'est LE MÊME défaut, dans LE MÊME
+// jalon, que celui pour lequel ce cas de web/paint existe ; celui-ci n'en
+// avait aucun.
+// ⚠️ ÉTEINT AU J2 (DomHost n'a pas de constructeur de production), vivant le
+// jour où web/bind en construit un -- `document.body.textContent` est la
+// première ligne que quiconque écrit.
 void collect_text(const Document& d, NodeId n, std::string& out) {
-  if (d.kind(n) == NodeKind::Text) { out += d.data(n).value_or(""); return; }
-  for (auto c = d.first_child(n); c; c = d.next_sibling(*c)) collect_text(d, *c, out);
+  std::vector<NodeId> pile{n};
+  while (!pile.empty()) {
+    const NodeId cour = pile.back();
+    pile.pop_back();
+    if (d.kind(cour) == NodeKind::Text) {
+      out += d.data(cour).value_or("");
+      continue;
+    }
+    // ORDRE DU DOCUMENT : les enfants sont empilés À L'ENVERS pour être
+    // dépilés dans l'ordre -- même motif que ReadingModeBuilder::block_owners().
+    std::vector<NodeId> enfants;
+    for (auto c = d.first_child(cour); c; c = d.next_sibling(*c)) enfants.push_back(*c);
+    for (size_t i = enfants.size(); i > 0; --i) pile.push_back(enfants[i - 1]);
+  }
 }
 
 const std::string* as_string(const HostValue& v) { return std::get_if<std::string>(&v); }
