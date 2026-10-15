@@ -268,7 +268,9 @@ def _js_interdit(a, b):
     nécessaire."""
     if a == "web/js" and b.startswith("web/") and b != "web/engine":
         return True
-    return b == "web/js" and a != "web/bind"
+    # ⚠️ I1 : la couche de tests "tests/web_js" N'EST PAS visée -- elle inclut
+    # web/js LÉGITIMEMENT (c'est sa raison d'être) et a sa règle propre.
+    return b == "web/js" and a != "web/bind" and not a.startswith("tests/")
 
 
 def _bind_interdit(a, b):
@@ -305,12 +307,18 @@ def _daemon_interdit(a, b):
 def _test_js_interdit(a, b):
     """§18.3 n° 2 : la thèse « eval("1+2") se teste sans arbre » est un énoncé
     SUR LES TESTS. Un tests/test_web_js*.cpp qui inclurait web/dom pour « juste
-    vérifier » ne faisait rien sonner."""
-    return a == "tests/web_js" and b in ("web/dom", "web/html", "web/paint", "web/bind")
+    vérifier » ne faisait rien sonner.
+
+    ⚠️ I2 : C'EST UNE RÈGLE, PAS UNE ÉNUMÉRATION. Un test js n'inclut RIEN de
+    web/ sauf web/js et web/engine (restreint à interrupt.hpp par EN_TETES) :
+    web/css (J4) ou web/http (J5a) sont refusés PAR DÉFAUT, existants ou non."""
+    return (a == "tests/web_js" and b.startswith("web/")
+            and b not in ("web/js", "web/engine"))
 
 
 EN_TETES[("web/js", "web/engine")] = {"web/engine/interrupt.hpp"}
 EN_TETES[("web/bind", "web/engine")] = {"web/engine/interrupt.hpp"}
+EN_TETES[("tests/web_js", "web/engine")] = {"web/engine/interrupt.hpp"}
 
 
 def refus(aretes):
@@ -433,6 +441,12 @@ def essai():
          "arete interdite"),
         ("src/render/faux.cpp", "render", "web/dom", "web/dom/document.hpp",
          "arete interdite"),
+        # I2 : un test js n'inclut RIEN de web/ sauf web/js et les feuilles de
+        # web/engine -- web/css n'existe pas, c'est le « par défaut ».
+        ("tests/test_web_js_x.cpp", "tests/web_js", "web/css", "web/css/css.hpp",
+         "arete interdite"),
+        ("tests/test_web_js_x.cpp", "tests/web_js", "web/engine", "web/engine/page.hpp",
+         "en-tete hors table (R-C1)"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
@@ -453,6 +467,10 @@ def essai():
         ("src/web/engine/vrai.cpp", "web/engine", "web/bind", "web/bind/bind.hpp"),
         ("src/web/js/vrai.cpp", "web/js", "common", "common/overloaded.hpp"),
         ("src/main.cpp", "main.cpp", "web/renderer", "web/renderer/renderer.hpp"),
+        # I1 et I2 : la couche de tests a le droit de voir web/js et la feuille.
+        ("tests/test_web_js_x.cpp", "tests/web_js", "web/js", "web/js/js.hpp"),
+        ("tests/test_web_js_x.cpp", "tests/web_js", "web/engine",
+         "web/engine/interrupt.hpp"),
     ]
     v = refus([(f, a, b, inc) for f, a, b, inc, _ in positifs])
     if len(v) != len(positifs):

@@ -52,11 +52,18 @@ def deps(racine, cpp):
 
 
 def verifier(racine, module):
+    # ⚠️ I3 : g++ rend des chemins relatifs au CWD ; joints une seconde fois à une
+    # racine relative, ils doublaient le préfixe, ne commençaient plus par
+    # src/web/ et étaient écartés EN SILENCE (rc=0 sans rien mesurer).
+    racine = os.path.abspath(racine)
     cpps = sorted(glob.glob(os.path.join(racine, "src", module, "*.cpp")))
     if not cpps:
         print("RIEN A MESURER : aucun .cpp sous src/%s" % module)
         return 2
     total, fautes = 0, []
+    # « mesuré » = dépendances effectivement résolues SOUS src/ (le .cpp lui-même
+    # en fait partie : un compte brut n'était jamais nul, la garde était morte).
+    mesure = 0
     for cpp in cpps:
         d, err = deps(racine, cpp)
         if d is None:
@@ -64,12 +71,14 @@ def verifier(racine, module):
             return 2
         total += len(d)
         for chemin in d:
+            if chemin.startswith("src/"):
+                mesure += 1
             if not chemin.startswith("src/web/"):
                 continue
             if not any(re.search(p, chemin) for p in AUTORISE[module]):
                 fautes.append((os.path.relpath(cpp, racine), chemin))
-    if total == 0:
-        print("RIEN A MESURER : aucune dependance rendue pour %s" % module)
+    if mesure == 0:
+        print("RIEN A MESURER : aucune dependance resolue sous src/ pour %s" % module)
         return 2
     for cpp, chemin in fautes:
         print("INTERDIT : %s atteint %s (cloture transitive)" % (cpp, chemin))
@@ -108,6 +117,24 @@ def essai():
             ok = False
         if "b.cpp atteint" in texte:
             print("ECHEC DE L'EPREUVE : b.cpp (interrupt.hpp seul) refuse A TORT")
+            ok = False
+        # I3 : la MÊME racine, passée en chemin RELATIF au cwd. g++ rend des
+        # chemins relatifs au cwd ; joints une seconde fois à racine, ils ne
+        # commençaient plus par src/web/ et l'outil sortait 0 sans rien mesurer.
+        # On se place dans le PARENT : la racine devient un simple nom ("x"), le
+        # cas du « --racine sub ». (Un relpath "../../var/tmp/x" masquait le
+        # défaut : les ".." se compensaient par hasard.)
+        relative = os.path.basename(racine)
+        cwd = os.getcwd()
+        os.chdir(os.path.dirname(racine))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_rel = verifier(relative, "web/js")
+        finally:
+            os.chdir(cwd)
+        if rc_rel != 1:
+            print("ECHEC DE L'EPREUVE : racine RELATIVE (%s) rend %d, attendu 1 -- "
+                  "l'outil sort vert sans rien mesurer" % (relative, rc_rel))
             ok = False
         if rc_bind != 2:
             print("ECHEC DE L'EPREUVE : web/bind sans .cpp rend %d, attendu 2" % rc_bind)
