@@ -923,11 +923,15 @@ TEST(web_page_html_a_page_with_two_scripts_finishes_its_layout) {
   g.cols = 60;
   g.rows = 20;
   page.paint(g, 0, 20);
-  bool vue = false;
+  // LE CONTENU, DANS L'ORDRE, ET RIEN D'AUTRE : aucune rangée de script.
+  std::string tout;
   for (uint16_t y = 0; y < 20; ++y) {
-    if (row_text(g, y).find("script ignor") != std::string::npos) vue = true;
+    const std::string r = row_text(g, y);
+    if (r.find_first_not_of(' ') == std::string::npos) continue;
+    tout += r.substr(0, r.find_last_not_of(' ') + 1);
+    tout += '|';
   }
-  CHECK(vue);
+  CHECK_EQ(tout, std::string("un|deux|trois|"));
 }
 
 TEST(web_page_html_a_stop_during_a_script_page_leaves_it_resumable) {

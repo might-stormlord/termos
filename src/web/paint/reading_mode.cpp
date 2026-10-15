@@ -30,11 +30,10 @@ bool is_heading(std::string_view n) {
 
 // CE QUI NE PEINT RIEN : <head> et TOUT ce qu'il contient, plus <style>,
 // <title> et <textarea> où qu'ils soient.
-// ⚠️ <script> N'EST PLUS ICI DEPUIS LA TÂCHE 9 : il est devenu un
-// propriétaire de bloc ORDINAIRE qui gagne sa propre rangée
-// « ⟨script ignoré⟩ » dans build_block(). Un <script> du <head> reste
-// invisible malgré tout : block_owners() part de doc.body() et head, lui, est
-// toujours écarté.
+// ⚠️ <script> N'EST PLUS ICI : c'est un propriétaire de bloc ORDINAIRE depuis
+// la tâche 9 du J2, et il ne produit AUCUNE rangée depuis la tâche 0 du J3. Un
+// <script> du <head> n'est pas visité (block_owners() part de doc.body()) ; la
+// tâche 22 du J3 lui ajoute une passe réservée aux scripts en échec.
 bool is_skipped_name(std::string_view n) {
   return n == "head" || n == "style" || n == "title" || n == "textarea" ||
          n == "noscript";
@@ -938,41 +937,13 @@ Halt ReadingModeBuilder::build_block(const dom::Document& doc, uint16_t cols, bo
     const std::optional<std::string_view> nom_owner =
         genre_owner == dom::NodeKind::Element ? doc.local_name(b.owner) : std::nullopt;
 
-    // (d) <script> (TÂCHE 9) : NI (a)/(b)/(c) -- rien à marcher dans l'arbre,
-    // son contenu textuel est parti dans PendingScript (TreeBuilder) et
-    // l'élément reste vide. `r.glyphes` est semé DIRECTEMENT, ici, avec la
-    // déclaration à l'utilisateur (§10.3), plutôt que via `r.pile` :
-    // Phase 2 (continuer_repli) ne lit que `r.glyphes`, quelle que soit leur
-    // origine, donc le REPLI et la REPRISE restent les MÊMES qu'une course
-    // ordinaire -- la rangée se replie au mot à 20 colonnes comme n'importe
-    // quel paragraphe (cas
-    // web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it).
     if (nom_owner && *nom_owner == "script") {
-      static constexpr std::string_view kIgnore =
-          "⟨script ignoré : aucun moteur JavaScript avant le jalon 3⟩";
-      sshos::Style st;
-      st.attrs = sshos::attr::Dim;
-      for (size_t p = 0; p < kIgnore.size();) {
-        char32_t cp = 0;
-        p += utf8_decode(kIgnore, p, cp);
-        Glyph g;
-        g.ch = cp;
-        g.width = char_width(cp);
-        // ⚠️ `kNoSource`, ET C'EST LA RÈGLE DE LA TÂCHE 8, PAS UNE EXCEPTION :
-        // ce texte N'EST PAS DANS LE DOCUMENT, exactement comme une puce ou
-        // un préfixe de citation. Lui donner un décalage réel ferait rendre
-        // par text_in_range()/source_at() une déclaration que l'utilisateur
-        // n'a jamais tapée, à la place des octets qu'il a sélectionnés.
-        g.offset = kNoSource;
-        g.style = st;
-        // ⚠️ LE NŒUD, LUI, EST BIEN CELUI DU <script> : le hit-test répond
-        // l'élément réel, et la rangée se comporte comme n'importe quelle
-        // autre -- SEUL `offset` est décoratif, pas `node`.
-        g.node = b.owner;
-        r.glyphes.push_back(g);
-      }
-      // RIEN À MARCHER DANS L'ARBRE (l'élément est vide) : Phase 1 « DOM »
-      // n'a rien à faire ici, et se déclare terminée directement.
+      // (d) <script> : AUCUNE RANGÉE depuis le J3 (tâche 0). La déclaration
+      // « ⟨script ignoré⟩ » du J2 était VRAIE au J2 et FAUSSE dès qu'un
+      // moteur existe. La tâche 22 branche ICI la rangée de diagnostic
+      // (⟨JavaScript : message⟩), lue dans un ScriptReport -- jamais dans le
+      // DOM, dont la sérialisation canonique est comparée aux fixtures
+      // html5lib (§19.2 de la spec du J3).
       r.rassemblement_fini = true;
     } else {
       sshos::Style base;

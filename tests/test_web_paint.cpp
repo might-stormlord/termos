@@ -1377,37 +1377,26 @@ TEST(web_paint_reading_mode_a_fully_empty_list_opens_only_one_blank_row) {
 }
 
 // ----------------------------------------------------------------------------
-// TÂCHE 9 : <script> -- LA RANGÉE « ⟨script ignoré⟩ ».
+// <script> -- AUCUNE RANGÉE DEPUIS LE J3 (tâche 0) ; LE DIAGNOSTIC ARRIVE À LA TÂCHE 22.
 // ----------------------------------------------------------------------------
 //
 // ⚠️ NI `row_text()` NI UN SECOND PILOTE D'ANALYSE NE SONT REDÉFINIS ICI : la
 // tâche 8 a déjà posé `row_text(const paint::DisplayList&, uint32_t)` et la
 // classe `Lu` dans l'espace anonyme de CE fichier.
 
-TEST(web_paint_reading_mode_says_a_script_was_ignored_instead_of_hiding_it) {
-  Lu l("<body><p>avant</p><script>var x = 1;</script><p>apres</p></body>", 60);
-
-  bool vue = false;
-  for (uint32_t y = 0; y < l.list().height(); ++y) {
-    if (row_text(l.list(), y).find("script ignor") == std::string::npos) continue;
-    vue = true;
-    CHECK_EQ(row_text(l.list(), y),
-             std::string("⟨script ignoré : aucun moteur JavaScript avant le jalon 3⟩"));
-    REQUIRE(!l.list().row(y).segments.empty());
-    // attr::Dim, ET LE NŒUD DU <script> : la rangée est cliquable comme
-    // n'importe quelle autre, et le hit-test y répond l'élément réel.
-    CHECK_EQ(l.list().row(y).segments.front().style.attrs, uint16_t(sshos::attr::Dim));
-    CHECK(l.list().row(y).segments.front().node.valid());
-    CHECK_EQ(std::string(l.doc().local_name(l.list().row(y).segments.front().node)
-                             .value_or("?")),
-             std::string("script"));
-    // ⚠️ ET LA RANGÉE N'EST PAS SÉLECTIONNABLE : ce texte n'est pas dans le
-    // document. Sans kNoSource, source_at() rendrait le décalage du `<` de la
-    // balise et la sélection du J4 copierait « ⟨script ignoré… » à la place
-    // des octets que l'utilisateur a désignés.
-    CHECK(l.list().source_at(0, y) == std::nullopt);
+// JALON 3, TÂCHE 0 : LA RANGÉE « ⟨script ignoré⟩ » DISPARAÎT (§19.3 de la spec
+// du J3). Un <script> ne laisse AUCUNE trace dans le mode lecture tant que la
+// tâche 22 n'y a pas branché la rangée de diagnostic. Le cas compare la page
+// AVEC script à la MÊME page SANS : même hauteur, mêmes rangées. Asserter
+// seulement l'absence de « script ignor » passerait aussi si le <script>
+// laissait une rangée VIDE -- un trou dans la page, plausible et faux.
+TEST(web_paint_reading_mode_leaves_no_trace_of_a_script) {
+  Lu avec("<body><p>avant</p><script>var x = 1;</script><p>apres</p></body>", 60);
+  Lu sans("<body><p>avant</p><p>apres</p></body>", 60);
+  REQUIRE_EQ(avec.list().height(), sans.list().height());
+  for (uint32_t y = 0; y < avec.list().height(); ++y) {
+    CHECK_EQ(row_text(avec.list(), y), row_text(sans.list(), y));
   }
-  CHECK(vue);
 }
 
 TEST(web_paint_reading_mode_never_paints_the_body_of_a_script) {
@@ -1416,22 +1405,6 @@ TEST(web_paint_reading_mode_never_paints_the_body_of_a_script) {
     CHECK(row_text(l.list(), y).find("ATTAQUE") == std::string::npos);
     CHECK(row_text(l.list(), y).find("alert") == std::string::npos);
   }
-}
-
-TEST(web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it) {
-  // LE MODE LECTURE NE PERD JAMAIS DE CONTENU (§10.3) : à 20 colonnes la
-  // déclaration tient sur plusieurs rangées, et leur concaténation la rend
-  // EN ENTIER. Une troncature à `cols` passerait le cas précédent (60
-  // colonnes suffisent) et échouerait ici.
-  Lu l("<body><script>x</script></body>", 20);
-  std::string tout;
-  for (uint32_t y = 0; y < l.list().height(); ++y) {
-    const std::string r = row_text(l.list(), y);
-    if (r.empty()) continue;
-    if (!tout.empty()) tout += " ";
-    tout += r;
-  }
-  CHECK(tout.find("aucun moteur JavaScript avant le jalon 3⟩") != std::string::npos);
 }
 
 TEST(web_paint_reading_mode_ignores_a_script_that_lives_in_the_head) {
