@@ -2309,6 +2309,32 @@ légitime précisément parce que rien ne consomme entre le `push` et le `pop`.*
 
 Sur la mesure n° 2 : le J4 tranchera **sur un chiffre**, pas sur une intuition (§21).
 
+### 16.4 ✅ Les deux mesures d'avant le plan — FAITES le 6 septembre 2026
+
+Banc hors dépôt lié à `build-release/libsshos_core.a` (`-O2`), dix passes, minimum et maximum
+séparés ; `/proc/loadavg` 0,87 avant, 1,97 après.
+
+**Mesure n° 1 — 10 000 `write_at_insertion_point("x")` derrière une queue non consommée de T octets :**
+
+| T | min | max |
+|---|---|---|
+| 512 o (`kFeedSlice`, le cas réel du J3) | 0,31 ms | 0,40 ms |
+| 64 Kio | 36,4 ms | 50,3 ms |
+| 1 Mio | 866 ms | 1 311 ms |
+| 4 Mio | 3 074 ms | 4 522 ms |
+| 8 Mio | 7 402 ms | 9 655 ms |
+
+**Le quadratique est réel, et l'accident qui sauve le J3 aussi** : à 512 octets de queue, il est
+invisible. **Décision : aucune mitigation au J3** — le tampon d'insertion différé est du J5a, avec
+le producteur qui supprime l'accident. **Mais l'accident est GARDÉ** : un cas,
+`web_page_html_the_unconsumed_tail_at_a_script_is_at_most_a_feed_slice`, asserte qu'au moment
+d'une suspension sur `<script>` la queue non consommée ne dépasse pas `kFeedSlice`. Le jour où le
+J5a changera l'alimentation, ce cas rougira **avant** que la page ne mette neuf secondes.
+
+**Mesure n° 2 — un tour de `for (k in element)`** (`property_names()` + `method_names()`) : **199 à
+331 ns, 2 allocations**. Négligeable à l'échelle d'un élément du J3 ; le chiffre est consigné
+pour que le J4 rejuge avec ~300 propriétés de style plutôt que sur une intuition.
+
 ---
 
 ## 17. Les défauts du J2 que le J3 rend ATTEIGNABLES — à corriger DANS le jalon
@@ -3264,17 +3290,26 @@ doit être écrite au rapport**, sinon le J4 relira ce delta et conclura de trav
 
 ---
 
-## 26. Les questions laissées ouvertes — nommées, avec qui les tranche et quand
+## 26. Les questions laissées ouvertes — et celles que l'utilisateur m'a laissé trancher
+
+Le 6 septembre 2026, l'utilisateur a délégué le pilotage du jalon (« je te laisse piloter ça »).
+Les quatre questions qui lui étaient posées ici sont donc **tranchées**, chacune avec sa raison,
+pour qu'il puisse en retourner une sans rien relire d'autre.
+
+| # | Question | Tranchée | Raison |
+|---|---|---|---|
+| 1 | `Date` en heure locale (§12.6) | **OUI, heure locale** | UTC seul rendrait `getHours()` **faux** sur toute page qui affiche une heure, sans erreur — la classe de défaut que ce projet refuse. La couture `Clock` + `TzGuard` partagé garde les tests déterministes |
+| 2 | Le corpus test262 (§24.5) | **OUI** | c'est la seule parade au risque n° 12 (une intégrée écrite en JavaScript, que ni `-Werror` ni la revue ne couvrent), et la consigne est « le meilleur code possible ». Sous-ensemble vendu de quelques centaines de fichiers ; suite entière en option |
+| 3 | `innerHTML` repoussé au J4 (§2.4) | **OUI, au J4** | il exige l'analyse de **fragment** et la **sérialisation** : un morceau d'algorithme HTML, pas de langage. Le faire au J3 grossirait un jalon déjà à trente-sept tâches, pour un verbe que le critère du jalon n'exige pas |
+| 4 | Le tas JS partagé entre onglets (§4.4) | **OUI, partagé** | les coûts que la revue a trouvés (§10.4 bis, ordre de destruction §4.3) sont maintenant **écrits et gardés** ; revenir à un tas par document rouvrirait six sections déjà révisées, et l'alternative reste possible sans changer une signature publique |
+
+Restent ouvertes, à qui elles appartiennent :
 
 | # | Question | Qui | Quand |
 |---|---|---|---|
-| 1 | **`Date` en heure locale** (§12.6) — hypothèse prise faute de question posée. La retourner veut dire « UTC seul », donc `getHours()` faux sur toute page qui affiche une heure, mais aucune dépendance à l'environnement | **utilisateur** | à la relecture de cette spec |
-| 2 | **Le corpus test262** (§24.5) — c'est une tâche entière, et c'est aussi la seule chose qui transforme « je crois que mon moteur est juste » en « mesuré contre la suite de la norme ». Le couper économise une tâche et retire la meilleure parade au risque n° 12 | **utilisateur** | à la relecture |
-| 3 | **`innerHTML` repoussé au J4** (§2.4) alors que la spec du J2 le reportait « au J3 » — c'est un rétrécissement de périmètre, pas un oubli, et il est visible ici pour être retourné | **utilisateur** | à la relecture |
-| 4 | **Le tas JS partagé entre onglets** (§4.4) — le §6.6 du maître ne le dit pas. C'est une décision de ce document, et l'alternative (un tas par document) est plus simple | **utilisateur** | à la relecture |
-| 5 | **`insertBefore`** — le plus faible des six verbes (§13.7). Si une ligne du jalon doit sauter, c'est celle-là | implémenteur | pendant l'exécution, avec un mot au rapport |
-| 6 | **Les quatorze constantes du §16.1** | la **mesure**, pas une opinion | pendant le jalon, protocole du §16.2 |
-| 7 | **La forme exacte du correctif (a) d'`element_by_id`** (§17.2) — `forget_id()` qui cherche un successeur, ou table multi-valuée | implémenteur | à la tâche 24, avec les deux coûts au rapport |
+| 5 | **`insertBefore`** — le plus faible des six verbes (§13.7) | implémenteur | pendant l'exécution, avec un mot au rapport |
+| 6 | **Les quatorze constantes du §16.1** | la **mesure** | pendant le jalon, protocole du §16.2 |
+| 7 | **La forme exacte du correctif (a) d'`element_by_id`** (§17.2) | implémenteur | à la tâche 24, avec les deux coûts au rapport |
 
 ---
 
