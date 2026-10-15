@@ -2328,7 +2328,10 @@ séparés ; `/proc/loadavg` 0,87 avant, 1,97 après.
 invisible. **Décision : aucune mitigation au J3** — le tampon d'insertion différé est du J5a, avec
 le producteur qui supprime l'accident. **Mais l'accident est GARDÉ** : un cas,
 `web_page_html_the_unconsumed_tail_at_a_script_is_at_most_a_feed_slice`, asserte qu'au moment
-d'une suspension sur `<script>` la queue non consommée ne dépasse pas `kFeedSlice`. Le jour où le
+d'une suspension sur `<script>` la queue non consommée ne dépasse pas **3 × `kFeedSlice`** —
+l'analyseur ne reçoit une tranche que sur `NeedInput`, donc après avoir tout consommé
+(`html_page.cpp:49, 66-78`), mais la tranche est **décodée** avant d'entrer, et un octet
+windows-1252 devient jusqu'à trois octets UTF-8 (`€`, U+20AC). Le jour où le
 J5a changera l'alimentation, ce cas rougira **avant** que la page ne mette neuf secondes.
 
 **Mesure n° 2 — un tour de `for (k in element)`** (`property_names()` + `method_names()`) : **199 à
