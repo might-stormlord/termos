@@ -38,6 +38,9 @@ class Heap {
   // grossit charge ici, et décharge en rétrécissant ou à la destruction.
   [[nodiscard]] bool charge(size_t octets);
   void decharge(size_t octets);
+  // Compte d'office ce qui est DÉJÀ tenu (excédent de capacité d'un vecteur) :
+  // peut dépasser le plafond, jamais le laisser sous-compté.
+  void charge_forced(size_t octets) { live_ += octets; }
 
   // VRAI dès que kSoftBytes est franchi. Lu par la boucle de la machine
   // (tâche 7), JAMAIS par une fabrique : une fabrique ne collecte jamais.

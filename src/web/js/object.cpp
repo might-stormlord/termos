@@ -18,7 +18,11 @@ bool reserve_charged(Heap& h, std::vector<T>& v, size_t voulu) {
   if (voulu <= v.capacity()) return true;
   if (!h.charge((voulu - v.capacity()) * sizeof(T))) return false;
   v.reserve(voulu);
-  if (v.capacity() > voulu) (void)h.charge((v.capacity() - voulu) * sizeof(T));
+  // Capacité obtenue > demandée : l'excédent est COMPTÉ d'office (il est
+  // réellement tenu, et la décharge à la destruction vaut capacity()). On ne
+  // le refuse pas : un échec ici laisserait une asymmétrie silencieuse ;
+  // dépasser le plafond de quelques octets est borné et honnête.
+  if (v.capacity() > voulu) h.charge_forced((v.capacity() - voulu) * sizeof(T));
   return true;
 }
 
@@ -160,24 +164,27 @@ bool Arr::set_length(Heap& h, uint32_t n) {
     length_ = n;
     return true;
   }
-  if (dense_.size() > n) dense_.resize(n);   // rétrécir ne change pas la capacité
-  bool ok = true;
+  // ES5.1 §15.4.5.1 : on supprime de haut en bas et on s'ARRÊTE au premier
+  // refus. Le plancher est donc (plus haut indice non configurable >= n) + 1 :
+  // rien en dessous n'est touché, ni la partie dense ni les indices épars.
   uint32_t plancher = n;
+  for (const Property& p : props_) {
+    uint32_t k = 0;
+    if (parse_array_index(p.key, k) && k >= n && (p.flags & kConfigurable) == 0)
+      plancher = std::max(plancher, k + 1);
+  }
+  if (dense_.size() > plancher) dense_.resize(plancher);   // rétrécir ne change pas la capacité
   for (size_t j = 0; j < props_.size();) {
     uint32_t k = 0;
-    if (parse_array_index(props_[j].key, k) && k >= n) {
-      if (props_[j].flags & kConfigurable) {
-        props_.erase(props_.begin() + static_cast<std::ptrdiff_t>(j));
-        continue;
-      }
-      ok = false;                       // non configurable : la troncature s'arrête au-dessus
-      plancher = std::max(plancher, k + 1);
+    if (parse_array_index(props_[j].key, k) && k >= plancher) {
+      props_.erase(props_.begin() + static_cast<std::ptrdiff_t>(j));   // configurable : sous le plancher aucun ne l'est
+      continue;
     }
     ++j;
   }
   reindex();
   length_ = plancher;
-  return ok;
+  return plancher == n;
 }
 
 }  // namespace sshos::web::js

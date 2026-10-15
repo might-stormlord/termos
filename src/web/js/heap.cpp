@@ -2,6 +2,7 @@
 #include "web/js/heap.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -27,6 +28,9 @@ Heap::~Heap() {
     c = suivante;
   }
   toutes_ = nullptr;
+  // Toutes les cellules sont rendues : il ne reste que la table d'internement
+  // elle-même. Toute autre valeur est une asymétrie charge/décharge.
+  assert(live_ == interned_.capacity() * sizeof(Str*));
 }
 
 bool Heap::charge(size_t octets) {
@@ -35,7 +39,10 @@ bool Heap::charge(size_t octets) {
   return true;
 }
 
-void Heap::decharge(size_t octets) { live_ -= std::min(octets, live_); }
+void Heap::decharge(size_t octets) {
+  assert(octets <= live_);   // une asymétrie doit CRASHER en Debug, jamais s'absorber
+  live_ -= octets;
+}
 
 void* Heap::allouer(size_t octets) {
   if (octets > hard_ - live_) return nullptr;
@@ -80,7 +87,8 @@ void Heap::detruire(Cell* c) {
       break;
     }
   }
-  live_ -= std::min(octets, live_);
+  assert(octets <= live_);   // idem : la décharge d'une cellule égale ce qu'elle a chargé
+  live_ -= octets;
   --cells_;
 }
 

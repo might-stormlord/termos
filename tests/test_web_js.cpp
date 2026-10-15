@@ -208,3 +208,39 @@ TEST(web_js_destroying_a_heap_destroys_every_cell_kind_exactly) {
   }
   CHECK_EQ(h.cells_for_tests(), size_t(4000 + 1000 /* objets des Env */ + 1 /* "x" interné */));
 }
+
+TEST(web_js_set_length_stops_at_a_non_configurable_index_and_destroys_nothing_below) {
+  // ES5.1 §15.4.5.1 : on supprime de haut en bas et on s'arrête au premier refus.
+  Heap h;
+  Arr* a = h.new_array(nullptr);
+  for (uint32_t i = 0; i < 5; ++i) REQUIRE(a->put_index(h, i, Value::number(i)));
+  REQUIRE(a->put_index(h, 7, Value::number(7)));
+  REQUIRE(a->put_index(h, 8, Value::number(8)));
+  Property* p8 = a->find_own(S(h, u"8"));
+  REQUIRE(p8 != nullptr);
+  p8->flags = kWritable | kEnumerable;                 // NON configurable
+  REQUIRE_EQ(a->length(), 9u);
+  CHECK(!a->set_length(h, 2));                         // refusé : plancher = 9
+  CHECK_EQ(a->length(), 9u);
+  CHECK_EQ(a->dense().size(), size_t(5));              // rien détruit sous le plancher
+  CHECK(a->find_own(S(h, u"7")) != nullptr);
+  CHECK(a->find_own(S(h, u"8")) != nullptr);
+}
+
+TEST(web_js_accounting_stays_symmetric_through_growth_removal_and_truncation) {
+  // Le assert de ~Heap (live_ == table d'internement seule) est l'assertion :
+  // il ne mord qu'en Debug.
+  Heap h;
+  PlainObj* o = h.new_object(nullptr);
+  for (int i = 0; i < 300; ++i)
+    REQUIRE(o->add_own(h, S(h, u"p" + u16(std::to_string(i))), Value::number(i), kDefaultData));
+  for (int i = 0; i < 300; i += 3) REQUIRE(o->remove_own(S(h, u"p" + u16(std::to_string(i)))));
+  Arr* a = h.new_array(nullptr);
+  for (uint32_t i = 0; i < 50; ++i) REQUIRE(a->put_index(h, i, Value::number(i)));
+  REQUIRE(a->put_index(h, 5000, Value::number(1)));
+  REQUIRE(a->put_index(h, 4294967295u, Value::number(1)));
+  REQUIRE(a->set_length(h, 10));
+  (void)h.intern(u"x");
+  (void)h.new_env(EnvKind::Declarative, nullptr, nullptr);
+  CHECK(h.live_bytes_for_tests() > 0);
+}
