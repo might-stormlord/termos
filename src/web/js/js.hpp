@@ -2,6 +2,7 @@
 // (règle de couches des tests, tâche 1). Chaque tâche y ajoute ses en-têtes.
 #pragma once
 #include "web/js/heap.hpp"
+#include "web/js/lexer.hpp"
 #include "web/js/object.hpp"
 #include "web/js/string.hpp"
 #include "web/js/value.hpp"
