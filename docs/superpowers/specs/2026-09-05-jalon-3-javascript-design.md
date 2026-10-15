@@ -2316,7 +2316,7 @@ légitime précisément parce que rien ne consomme entre le `push` et le `pop`.*
 
 Sur la mesure n° 2 : le J4 tranchera **sur un chiffre**, pas sur une intuition (§21).
 
-### 16.4 ✅ Les deux mesures d'avant le plan — FAITES le 6 septembre 2026
+### 16.4 ✅ Les mesures d'avant le plan — FAITES le 6 septembre 2026
 
 Banc hors dépôt lié à `build-release/libsshos_core.a` (`-O2`), dix passes, minimum et maximum
 séparés ; `/proc/loadavg` 0,87 avant, 1,97 après.
@@ -2346,9 +2346,27 @@ J5a changera l'alimentation, ce cas rougira **avant** que la page ne mette neuf 
 pour que le J4 rejuge avec ~300 propriétés de style plutôt que sur une intuition.
 
 **Mesure n° 3 — la pause de `collect_garbage()` sur un tas plein de vivants** (tâche 3 de la phase A,
-Release `-O2`, dix passes, minimum et maximum séparés ; `/proc/loadavg` 1,33 avant, 1,33 après) :
-`BANC gc : 99865 cellules vivantes, pause min 8.8 ms max 9.7 ms (budget 100 ms)`. Le budget de
-100 ms du §14.3 du maître tient avec un facteur dix ; pas de question de GC incrémental à ce stade.
+Release `-O2`, dix passes, minimum et maximum séparés). Trois tas : de GROSSES cellules (objets
+d'environ 336 octets, jusqu'à `kSoftBytes`), de PETITES cellules (chaînes de 1 à 4 unités tenues par
+un tableau) jusqu'à `kSoftBytes`, puis les mêmes jusqu'au plafond dur de 64 Mio. Première série
+(`/proc/loadavg` 0,89 avant, 1,45 après) :
+
+```
+BANC gc : 99865 cellules vivantes, pause min 13.3 ms max 14.7 ms (budget 100 ms)
+BANC gc petites cellules, mou : 524290 cellules vivantes, pause min 14.0 ms max 43.5 ms (budget 100 ms)
+BANC gc petites cellules, plafond dur : 1048578 cellules vivantes, pause min 26.6 ms max 123.2 ms (budget 100 ms)
+```
+
+Deux séries de plus (charge 1,3 à 1,9) : plafond dur max 90,9 ms puis 48,2 ms ; petites cellules, mou
+max 29,2 ms puis 24,1 ms ; grosses cellules max 16,1 ms puis 18,1 ms.
+
+**Le pire cas mesuré est le tas de petites cellules rempli jusqu'au plafond dur : un maximum de
+123,2 ms sur la première série, DONC AU-DESSUS du budget de 100 ms du §14.3 du maître** (minimum
+26,6 à 33,6 ms ; les maxima varient de 48 à 123 ms d'une série à l'autre sur une machine chargée, le
+minimum est le chiffre stable). La pause croît avec le NOMBRE de cellules, pas avec les octets. Cela
+**rouvre la question du ramasse-miettes incrémental mono-fil du §21** pour un tas proche du
+plafond ; sous `kSoftBytes` (où la collecte se déclenche normalement), le maximum mesuré est de
+43,5 ms. Aucune conclusion plus forte n'est portée par ces chiffres.
 
 ---
 
