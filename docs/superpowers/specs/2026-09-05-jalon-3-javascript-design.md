@@ -532,6 +532,13 @@ recherche** :
 | **Objet de `with`** | celui de l'objet | `[[HasProperty]]` **avec la chaîne de prototypes** | supprime la propriété et rend `true` | ⚠️ **`this` = l'objet du `with`** — c'est `with (document) { write("…") }`, dans le domaine même du jalon |
 | **Global** | `Object.prototype` | `[[HasProperty]]` avec prototypes (`typeof hasOwnProperty === "function"` sans déclaration) | idem objet, et `var` au niveau global est `configurable = false` | `this` = l'objet global |
 
+**Précision posée à l'écriture du plan (6 septembre)** : le maillon est une cellule **`Env`** à
+trois champs — `nature`, `Obj* objet`, `Env* parent` — et non l'`Obj` lui-même. Pour un maillon
+déclaratif, `objet` est un `Obj` **à prototype nul** créé pour lui ; pour un maillon `with`,
+`objet` **est** l'objet de l'utilisateur, sur lequel on ne peut pas poser de drapeau de portée
+puisqu'il circule ailleurs dans le script. Les liaisons vivent toujours dans un `Obj` : le
+dessin ne change pas, il devient représentable. `CellKind` gagne `Env`.
+
 ⚠️ **Le piège classique de la réification par objets est la première ligne** : si un maillon
 déclaratif héritait d'`Object.prototype`, `toString`, `valueOf`, `hasOwnProperty` et `constructor`
 se résoudraient **au premier maillon** et masqueraient la variable externe du même nom — sans
@@ -584,7 +591,7 @@ premier fuzz du J3 tue le processus et on croira que c'est la machine.
 
 ```cpp
 // src/web/js/value.hpp -- FEUILLE : n'inclut que <cstdint>.
-enum class CellKind : uint8_t { Str, Chunk, Obj, Arr, Fun, Regex, Box };
+enum class CellKind : uint8_t { Str, Chunk, Env, Obj, Arr, Fun, Regex, Box };
 
 // AUCUNE VIRTUELLE SUR `Cell`, ET C'EST LA LEÇON MESURÉE DU J2 : une vtable
 // vivante échappe à -Wunused ET à atteignabilite.py. Un `kind` + un switch
