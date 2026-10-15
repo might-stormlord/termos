@@ -25,8 +25,8 @@ std::vector<Token> tous(std::u16string_view src, Goal goal = Goal::Division) {
 }  // namespace
 
 TEST(web_js_lexer_reads_numbers_in_every_es51_form) {
-  const auto t = tous(u"0x1F .5 5. 5e-3 1E+21 010 08 9007199254740993");
-  REQUIRE(t.size() >= 9);
+  const auto t = tous(u"0x1F .5 5. 5e-3 1E+21 010 08 9007199254740993 123456789012345678901234567890");
+  REQUIRE(t.size() >= 10);
   CHECK_EQ(t[0].number, 31.0);
   CHECK_EQ(t[1].number, 0.5);
   CHECK_EQ(t[2].number, 5.0);
@@ -35,6 +35,9 @@ TEST(web_js_lexer_reads_numbers_in_every_es51_form) {
   CHECK_EQ(t[5].number, 8.0);                    // octal hérité, Annexe B
   CHECK_EQ(t[6].number, 8.0);                    // 08 : décimal
   CHECK_EQ(t[7].number, 9007199254740992.0);     // arrondi CORRECT, pas une accumulation
+  // 9007199254740993 seul NE discrimine PAS (l'accumulation naive y tombe aussi juste, un
+  // seul arrondi final) ; trente chiffres, si : l'accumulation arrondit a chaque pas.
+  CHECK_EQ(t[8].number, 123456789012345678901234567890.0);
 }
 
 TEST(web_js_lexer_refuses_an_identifier_glued_to_a_number) {
