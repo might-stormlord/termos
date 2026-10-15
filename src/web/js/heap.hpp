@@ -39,7 +39,9 @@ class Heap {
   [[nodiscard]] bool charge(size_t octets);
   void decharge(size_t octets);
   // Compte d'office ce qui est DÉJÀ tenu (excédent de capacité d'un vecteur) :
-  // peut dépasser le plafond, jamais le laisser sous-compté.
+  // jamais sous-compté. live_ peut alors dépasser hard_, d'au plus le surplus
+  // d'UN reserve ; dans cet état charge() et allouer() CONTINUENT de refuser
+  // (ils testent live_ >= hard_ avant toute soustraction non signée).
   void charge_forced(size_t octets) { live_ += octets; }
 
   // VRAI dès que kSoftBytes est franchi. Lu par la boucle de la machine

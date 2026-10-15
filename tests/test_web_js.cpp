@@ -244,3 +244,14 @@ TEST(web_js_accounting_stays_symmetric_through_growth_removal_and_truncation) {
   (void)h.new_env(EnvKind::Declarative, nullptr, nullptr);
   CHECK(h.live_bytes_for_tests() > 0);
 }
+
+TEST(web_js_the_ceiling_still_refuses_once_live_bytes_exceed_it) {
+  // charge_forced peut pousser live_ AU-DESSUS du plafond ; la soustraction
+  // non signée `hard_ - live_` s'enroulerait et tout réussirait ensuite.
+  Heap h(1024);
+  h.charge_forced(2048);
+  CHECK(h.new_string(u"x") == nullptr);
+  CHECK(!h.charge(1));
+  CHECK(h.new_object(nullptr) == nullptr);
+  h.decharge(2048);   // l'assert de ~Heap exige la symétrie
+}

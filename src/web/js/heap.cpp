@@ -34,7 +34,7 @@ Heap::~Heap() {
 }
 
 bool Heap::charge(size_t octets) {
-  if (octets > hard_ - live_) return false;
+  if (live_ >= hard_ || octets > hard_ - live_) return false;   // refuse aussi au-dessus du plafond (pas d'enroulement)
   live_ += octets;
   return true;
 }
@@ -45,7 +45,7 @@ void Heap::decharge(size_t octets) {
 }
 
 void* Heap::allouer(size_t octets) {
-  if (octets > hard_ - live_) return nullptr;
+  if (live_ >= hard_ || octets > hard_ - live_) return nullptr;
   void* p = ::operator new(octets);
   live_ += octets;
   return p;
