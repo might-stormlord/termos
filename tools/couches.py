@@ -209,9 +209,32 @@ def scan(racine):
                 m = INCLUDE_RE.search(ligne)
                 if not m:
                     continue
-                c_vers = couche(m.group(1))
-                if c_de != c_vers:
-                    aretes.append((rel, c_de, c_vers, m.group(1)))
+                inc = m.group(1)
+                # ⚠️ TROU N° 1 DU §18.3 DE LA SPEC DU J3 : "web/js/../dom/host.hpp"
+                # rendait couche() == "web/js" == c_de, et l'arête était JETÉE par
+                # le filtre c_de != c_vers AVANT que refus() voie le "..". On
+                # garde l'include tel qu'écrit pour refus(), mais un ".." ne
+                # passe JAMAIS le filtre de couche identique.
+                c_vers = couche(inc)
+                if c_de != c_vers or ".." in inc.split("/"):
+                    aretes.append((rel, c_de, c_vers, inc))
+    # ⚠️ TROU N° 2 : tests/ ÉTAIT HORS DE PORTÉE. Seuls les tests/test_web_js*.cpp
+    # sont balayés (test_web_bind*.cpp a le droit de tout voir), sous la couche
+    # source "tests/web_js", et leur chemin est relatif à la RACINE du dépôt
+    # ("tests/..."), pas à src/ : c'est ce que _test_js_interdit() attend.
+    tests = os.path.join(racine, "tests")
+    if os.path.isdir(tests):
+        for f in sorted(os.listdir(tests)):
+            if not (f.startswith("test_web_js") and f.endswith(".cpp")):
+                continue
+            fichiers += 1
+            rel = "tests/" + f
+            for ligne in io.open(os.path.join(tests, f), encoding="utf-8"):
+                m = INCLUDE_RE.search(ligne)
+                if not m:
+                    continue
+                inc = m.group(1)
+                aretes.append((rel, "tests/web_js", couche(inc), inc))
     return aretes, fichiers
 
 
@@ -231,14 +254,75 @@ def _browser_interdit(a, b):
     return a == "apps/browser" and b.startswith("web/") and b not in _BROWSER_AUTORISE
 
 
+# LES RÈGLES DU JALON 3 (§4.1 et §18.2 de la spec du J3). DES RÈGLES, PAS DES
+# PAIRES : web/css (J4) et web/http (J5a) sont interdits PAR DÉFAUT, jamais
+# autorisés par oubli -- la leçon que _browser_interdit() a coûté deux
+# écritures.
+_BIND_AUTORISE = {"web/js", "web/dom", "web/engine"}   # web/engine restreint par EN_TETES
+
+
+def _js_interdit(a, b):
+    """web/js n'inclut RIEN de web/ sauf les feuilles de web/engine, et n'est
+    inclus QUE par web/bind. La seconde clause porte la MOITIÉ INVERSE
+    (web/dom, web/html, web/paint, web/text -> web/js) : aucune paire n'est
+    nécessaire."""
+    if a == "web/js" and b.startswith("web/") and b != "web/engine":
+        return True
+    return b == "web/js" and a != "web/bind"
+
+
+def _bind_interdit(a, b):
+    """web/bind n'inclut que web/js, web/dom et les feuilles de web/engine, et
+    n'est inclus QUE par web/engine. ⚠️ web/url N'Y EST PAS : il arrive par
+    TRANSITIVITÉ (host.hpp -> document.hpp -> url.hpp), ce que -MM mesure et
+    que cet outil, qui ne lit que les #include directs, n'a pas à autoriser."""
+    if a == "web/bind" and b.startswith("web/") and b not in _BIND_AUTORISE:
+        return True
+    return b == "web/bind" and a != "web/engine"
+
+
+# LA FERMETURE DU HORS-web/ VERS web/, EN RÈGLE (§18.2). Mesuré le 6 septembre
+# 2026 : ONZE couches de src/ n'avaient aucune règle dans aucun sens (app, apps,
+# client, common, input, main.cpp, pty, render, shell, vt, wm). Aucune
+# n'inclut web/ aujourd'hui sauf les deux de la liste blanche.
+_HORS_WEB_AUTORISE = {("apps/browser", "web/wire"), ("apps/browser", "web/url"),
+                      ("main.cpp", "web/renderer")}   # sans elle, --strict ROUGE
+
+
+def _hors_web_interdit(a, b):
+    # ⚠️ LES COUCHES DE TESTS ("tests/web_js") NE SONT PAS VISÉES : elles ont
+    # leur propre règle (_test_js_interdit) et incluent web/js LÉGITIMEMENT.
+    return ((not a.startswith("web/")) and not a.startswith("tests/") and a != ".."
+            and b.startswith("web/") and (a, b) not in _HORS_WEB_AUTORISE)
+
+
+# LA BOUCLE daemon DEVIENT UNE RÈGLE : tout web/* sauf web/renderer (l'EXEMPTE
+# nommée). L'ancienne énumération oubliait web/js et web/bind.
+def _daemon_interdit(a, b):
+    return a.startswith("web/") and b == "daemon" and a != "web/renderer"
+
+
+def _test_js_interdit(a, b):
+    """§18.3 n° 2 : la thèse « eval("1+2") se teste sans arbre » est un énoncé
+    SUR LES TESTS. Un tests/test_web_js*.cpp qui inclurait web/dom pour « juste
+    vérifier » ne faisait rien sonner."""
+    return a == "tests/web_js" and b in ("web/dom", "web/html", "web/paint", "web/bind")
+
+
+EN_TETES[("web/js", "web/engine")] = {"web/engine/interrupt.hpp"}
+EN_TETES[("web/bind", "web/engine")] = {"web/engine/interrupt.hpp"}
+
+
 def refus(aretes):
     """Parmi des arêtes (fichier, de, vers, include), celles qu'aucune
     EXEMPTE nommée ne couvre et qui violent SOIT le jeu de paires INTERDIT,
     SOIT la table d'en-têtes par arête EN_TETES (règle R-C1).
 
-    L'ORDRE DES TROIS TESTS EST PORTEUR : une EXEMPTE nommée l'emporte sur
+    L'ORDRE DES SIX TESTS EST PORTEUR : une EXEMPTE nommée l'emporte sur
     tout -- c'est ce qui garde ("web/renderer", "daemon") lisible plutôt
-    que silencieuse -- puis la paire, puis l'en-tête. Une arête absente des
+    que silencieuse -- puis l'include relatif, la paire, la règle du
+    navigateur, les règles du J3 (js, bind, hors-web, daemon, tests), enfin
+    l'en-tête. Une arête absente des
     trois est LIBRE : la table ne restreint que ce qu'elle nomme, sinon
     chaque include de render/ ou common/ demanderait une entrée."""
     out = []
@@ -257,6 +341,9 @@ def refus(aretes):
         elif (a, b) in INTERDIT:
             out.append((f, a, b, inc, "arete interdite"))
         elif _browser_interdit(a, b):
+            out.append((f, a, b, inc, "arete interdite"))
+        elif (_js_interdit(a, b) or _bind_interdit(a, b) or _hors_web_interdit(a, b)
+              or _daemon_interdit(a, b) or _test_js_interdit(a, b)):
             out.append((f, a, b, inc, "arete interdite"))
         elif (a, b) in EN_TETES and inc not in EN_TETES[(a, b)]:
             out.append((f, a, b, inc, "en-tete hors table (R-C1)"))
@@ -326,6 +413,26 @@ def essai():
         # src/web/dom/document.cpp COMPILE et `--strict` reste vert.
         ("src/web/dom/faux.cpp", "web/dom", "..", "../engine/page.hpp",
          "include relatif : couche indeterminable"),
+        # LES TÉMOINS DU JALON 3 (tâche 1 de la phase A).
+        ("src/web/js/faux.cpp", "web/js", "web/html", "web/html/parser.hpp",
+         "arete interdite"),
+        ("src/web/js/faux.cpp", "web/js", "web/engine", "web/engine/page.hpp",
+         "en-tete hors table (R-C1)"),
+        ("src/web/bind/faux.cpp", "web/bind", "web/html", "web/html/parser.hpp",
+         "arete interdite"),
+        ("src/web/bind/faux.cpp", "web/bind", "web/engine", "web/engine/html_page.hpp",
+         "en-tete hors table (R-C1)"),
+        ("src/web/paint/faux.cpp", "web/paint", "web/js", "web/js/js.hpp",
+         "arete interdite"),
+        # web/css N'EXISTE PAS : c'est lui qui éprouve la moitié « par défaut ».
+        ("src/web/css/faux.cpp", "web/css", "web/js", "web/js/js.hpp",
+         "arete interdite"),
+        ("src/web/js/faux.cpp", "web/js", "daemon", "daemon/journal.hpp",
+         "arete interdite"),
+        ("src/web/bind/faux.cpp", "web/bind", "daemon", "daemon/journal.hpp",
+         "arete interdite"),
+        ("src/render/faux.cpp", "render", "web/dom", "web/dom/document.hpp",
+         "arete interdite"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
@@ -339,6 +446,13 @@ def essai():
         # casser la branche sans qu'aucune épreuve ne le dise.
         ("src/apps/browser/vrai.hpp", "apps/browser", "web/wire", "web/wire/wire.hpp"),
         ("src/apps/browser/vrai.cpp", "apps/browser", "web/url", "web/url/url.hpp"),
+        # LES NÉGATIFS DU JALON 3 : la règle écrite JUSTE, pas seulement écrite.
+        ("src/web/js/vrai.cpp", "web/js", "web/engine", "web/engine/interrupt.hpp"),
+        ("src/web/bind/vrai.cpp", "web/bind", "web/js", "web/js/js.hpp"),
+        ("src/web/bind/vrai.cpp", "web/bind", "web/dom", "web/dom/host.hpp"),
+        ("src/web/engine/vrai.cpp", "web/engine", "web/bind", "web/bind/bind.hpp"),
+        ("src/web/js/vrai.cpp", "web/js", "common", "common/overloaded.hpp"),
+        ("src/main.cpp", "main.cpp", "web/renderer", "web/renderer/renderer.hpp"),
     ]
     v = refus([(f, a, b, inc) for f, a, b, inc, _ in positifs])
     if len(v) != len(positifs):
@@ -360,7 +474,40 @@ def essai():
               % (f, a, b, inc, pourquoi))
     print("ESSAI (temoins negatifs) : %d arete(s) legitime(s) laissee(s) passer" % len(negatifs))
     print("=== l'epreuve reussit : l'arete interdite ressort ===")
-    return 0
+    return essai_disque()
+
+
+def essai_disque():
+    """L'ÉPREUVE QUI TRAVERSE scan(). essai() fabrique des tuples et appelle
+    refus() directement : il est AVEUGLE aux deux trous qui vivent DANS scan()
+    (le ".." avalé par le filtre de couche, et tests/ hors de portée). C'est la
+    critique C1 de la revue du 6 septembre 2026 : le témoin ".." était vert
+    AVANT et APRÈS le correctif qu'il devait prouver."""
+    import tempfile
+    racine = tempfile.mkdtemp(dir="/var/tmp", prefix="couches-essai-")
+    try:
+        os.makedirs(os.path.join(racine, "src/web/js"))
+        os.makedirs(os.path.join(racine, "tests"))
+        with open(os.path.join(racine, "src/web/js/faux.cpp"), "w") as f:
+            f.write('#include "web/js/../dom/host.hpp"\n')
+        with open(os.path.join(racine, "tests/test_web_js_faux.cpp"), "w") as f:
+            f.write('#include "web/dom/document.hpp"\n')
+        aretes, _n = scan(racine)
+        v = refus(aretes)
+        # ⚠️ scan() rend les chemins de src/ RELATIFS À src/ ("web/js/faux.cpp",
+        # le format historique de la sortie --strict) et ceux de tests/
+        # relatifs à la RACINE. Le brief écrivait "src/web/js/faux.cpp" : faux.
+        attendus = {"web/js/faux.cpp", "tests/test_web_js_faux.cpp"}
+        trouves = {f for f, *_r in v}
+        if trouves != attendus:
+            print("ECHEC DE L'EPREUVE SUR DISQUE : attendu %s, obtenu %s"
+                  % (sorted(attendus), sorted(trouves)))
+            return 1
+        print("ESSAI (sur disque, via scan) : les %d aretes ressortent" % len(attendus))
+        return 0
+    finally:
+        import shutil
+        shutil.rmtree(racine, ignore_errors=True)
 
 
 def main():
