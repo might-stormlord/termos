@@ -1835,7 +1835,7 @@ struct ScriptOutcome {
     Completed,    // allé au bout, aucune exception non rattrapée
     Threw,        // exception non rattrapée   -> rangée visible
     Interrupted,  // Interrupt::stopped()      -> REPRENABLE. NE PAS reprendre l'analyse.
-    Aborted,      // tas plein, pile pleine, budget épuisé, script trop gros -> NON reprenable
+    Aborted,      // tas plein, budget épuisé, script trop gros -> NON reprenable
     Refused,      // <script src> : aucun réseau avant le J5a -> rangée visible
   };
   Kind kind = Kind::Completed;
@@ -2762,8 +2762,14 @@ sur un script coupé au milieu de ses écritures.
 | `Completed` | fin normale | non | oui |
 | `Threw` | exception non rattrapée, ou erreur de syntaxe | **oui**, avec le message et la ligne | **oui** — un script cassé ne gèle pas la page |
 | `Interrupted` | `Interrupt::stopped()` | non | **NON** — c'est le seul cas |
-| `Aborted` | `kMaxSteps`, tas plein, pile pleine, script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
+| `Aborted` | `kMaxSteps`, tas plein, script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
 | `Refused` | `<script src>` | **oui**, « aucun réseau avant le jalon 5a » | oui |
+
+⚠️ **La pile pleine n'est PAS dans `Aborted`** — la première rédaction l'y mettait, contre le §9.1.
+Une récursion trop profonde est une faute **du script**, que le script doit pouvoir rattraper :
+c'est une `RangeError` (« pile d'exécution épuisée »), comme dans tout navigateur, et elle devient
+`Threw` si rien ne l'attrape. `Aborted` reste réservé au budget et au tas, où laisser le script
+rattraper ne ferait qu'aggraver la cause.
 
 ⚠️ **Un script qui échoue n'empêche jamais la page de se lire.** C'est la même doctrine que le
 tokeniseur, qui ne s'arrête sur aucune malformation.
