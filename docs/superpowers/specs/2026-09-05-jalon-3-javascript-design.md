@@ -2348,25 +2348,34 @@ pour que le J4 rejuge avec ~300 propriétés de style plutôt que sur une intuit
 **Mesure n° 3 — la pause de `collect_garbage()` sur un tas plein de vivants** (tâche 3 de la phase A,
 Release `-O2`, dix passes, minimum et maximum séparés). Trois tas : de GROSSES cellules (objets
 d'environ 336 octets, jusqu'à `kSoftBytes`), de PETITES cellules (chaînes de 1 à 4 unités tenues par
-un tableau) jusqu'à `kSoftBytes`, puis les mêmes jusqu'au plafond dur de 64 Mio. Première série
-(`/proc/loadavg` 0,89 avant, 1,45 après) :
+un tableau) jusqu'à `kSoftBytes`, puis les mêmes jusqu'à ce que le tas refuse (voir plus bas
+l'octet près). Quatre séries (minimum / maximum, en ms ; `/proc/loadavg` de 0,9 à 1,9) :
+
+| tas | série 1 | série 2 | série 3 | série 4 |
+|---|---|---|---|---|
+| grosses cellules, 99 865 cellules | 13,3 / 14,7 | 10,4 / 16,1 | 10,2 / 18,1 | 11,4 / 24,6 |
+| petites, mou, 524 290 cellules | 14,0 / 43,5 | 14,3 / 29,2 | 12,4 / 24,1 | 15,5 / 34,2 |
+| petites, plafond dur, 1 048 578 cellules | 26,6 / 123,2 | 33,6 / 90,9 | 29,5 / 48,2 | 26,3 / 87,5 |
+
+Série 5 (la seule qui imprime les octets comptés ; charge 0,94 avant, 1,03 après) :
 
 ```
-BANC gc : 99865 cellules vivantes, pause min 13.3 ms max 14.7 ms (budget 100 ms)
-BANC gc petites cellules, mou : 524290 cellules vivantes, pause min 14.0 ms max 43.5 ms (budget 100 ms)
-BANC gc petites cellules, plafond dur : 1048578 cellules vivantes, pause min 26.6 ms max 123.2 ms (budget 100 ms)
+BANC gc petites cellules, mou : 524290 cellules vivantes, 36176018 octets comptes (plafond dur 67108864), pause min 13.6 ms max 43.2 ms (budget 100 ms)
+BANC gc petites cellules, plafond dur : 1048578 cellules vivantes, 55574674 octets comptes (plafond dur 67108864), pause min 24.7 ms max 51.1 ms (budget 100 ms)
 ```
 
-Deux séries de plus (charge 1,3 à 1,9) : plafond dur max 90,9 ms puis 48,2 ms ; petites cellules, mou
-max 29,2 ms puis 24,1 ms ; grosses cellules max 16,1 ms puis 18,1 ms.
-
-**Le pire cas mesuré est le tas de petites cellules rempli jusqu'au plafond dur : un maximum de
-123,2 ms sur la première série, DONC AU-DESSUS du budget de 100 ms du §14.3 du maître** (minimum
-26,6 à 33,6 ms ; les maxima varient de 48 à 123 ms d'une série à l'autre sur une machine chargée, le
-minimum est le chiffre stable). La pause croît avec le NOMBRE de cellules, pas avec les octets. Cela
-**rouvre la question du ramasse-miettes incrémental mono-fil du §21** pour un tas proche du
-plafond ; sous `kSoftBytes` (où la collecte se déclenche normalement), le maximum mesuré est de
-43,5 ms. Aucune conclusion plus forte n'est portée par ces chiffres.
+**Ce que les chiffres portent.** Le remplissage « jusqu'au plafond » s'arrête à 55,6 Mio comptés
+sur 64 Mio (le doublement du vecteur dense du tableau est refusé avant) : ce n'est pas le plafond
+atteint à l'octet. Le maximum le plus long mesuré est **123,2 ms, au-dessus du budget de 100 ms**
+du §14.3 du maître, sur le tas le plus peuplé et le plus lourd ; il **rouvre la question du
+ramasse-miettes incrémental mono-fil du §21** pour un tas proche du plafond. Sous `kSoftBytes`
+(où la collecte se déclenche normalement), le maximum mesuré est de 43,5 ms. **Seul le minimum est
+stable d'une série à l'autre** (26,3 à 33,6 ms au plafond ; le maximum du tas de grosses cellules
+est passé de 9,7 à 14,7 ms sur le même code selon la charge de la machine). Ces mesures **ne
+séparent pas l'effet du nombre de cellules de celui des octets** : à octets égaux (32 Mio), cinq
+fois plus de cellules donne un minimum voisin (13,3 contre 14,0 ms). **L'exécution en Debug
+(ASan) est une seule passe, sans le tas poussé au plafond, et n'est pas une mesure** ; sa ligne
+porte « Debug, 1 passe, non comparable ».
 
 ---
 

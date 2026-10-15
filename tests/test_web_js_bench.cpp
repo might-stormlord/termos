@@ -43,8 +43,10 @@ namespace {
 // ne mesure que le Release, il ne fait pas echouer le Debug.
 #ifdef NDEBUG
 constexpr int kPasses = 10;
+constexpr const char* kEtiquette = "";
 #else
 constexpr int kPasses = 1;
+constexpr const char* kEtiquette = " (Debug, 1 passe, non comparable)";
 #endif
 // Un tas de PETITES cellules : des chaines de 1 a 4 unites, tenues par UN tableau.
 // `jusqu_au_plafond` : remplir tant que le tas accepte (new_string/put_index refusent
@@ -55,7 +57,7 @@ void banc_petites_cellules(const char* nom, bool jusqu_au_plafond) {
     void trace_roots(Tracer& t) override { t.trace(a); }
   } r;
   double mn = 1e18, mx = 0;
-  size_t cellules = 0;
+  size_t cellules = 0, octets = 0;
   for (int passe = 0; passe < kPasses; ++passe) {
     Heap h;
     h.add_root_source(&r);
@@ -67,6 +69,7 @@ void banc_petites_cellules(const char* nom, bool jusqu_au_plafond) {
       if (s == nullptr || !r.a->put_index(h, i, Value::string(s))) break;
     }
     cellules = h.cells_for_tests();
+    octets = h.live_bytes_for_tests();   // au moment ou le remplissage s'arrete
     const auto a = std::chrono::steady_clock::now();
     (void)h.collect_when_idle();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
@@ -74,8 +77,8 @@ void banc_petites_cellules(const char* nom, bool jusqu_au_plafond) {
     if (ms > mx) mx = ms;
     h.remove_root_source(&r);
   }
-  std::printf("  BANC gc %s : %zu cellules vivantes, pause min %.1f ms max %.1f ms (budget 100 ms)\n",
-              nom, cellules, mn, mx);
+  std::printf("  BANC%s gc %s : %zu cellules vivantes, %zu octets comptes (plafond dur %zu), pause min %.1f ms max %.1f ms (budget 100 ms)\n",
+              kEtiquette, nom, cellules, octets, Heap::kHardBytes, mn, mx);
 }
 }  // namespace
 
