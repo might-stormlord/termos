@@ -302,8 +302,10 @@ _HORS_WEB_AUTORISE = {("apps/browser", "web/wire"), ("apps/browser", "web/url"),
 
 
 def _hors_web_interdit(a, b):
-    return ((not a.startswith("web/")) and a != ".." and b.startswith("web/")
-            and (a, b) not in _HORS_WEB_AUTORISE)
+    # ⚠️ LES COUCHES DE TESTS ("tests/web_js") NE SONT PAS VISÉES : elles ont
+    # leur propre règle (_test_js_interdit) et incluent web/js LÉGITIMEMENT.
+    return ((not a.startswith("web/")) and not a.startswith("tests/") and a != ".."
+            and b.startswith("web/") and (a, b) not in _HORS_WEB_AUTORISE)
 
 
 # LA BOUCLE daemon DEVIENT UNE RÈGLE : tout web/* sauf web/renderer (l'EXEMPTE
@@ -934,6 +936,7 @@ mémoire est toujours tenue.
 // de couches.py (tâche 1) le refuse sinon.
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include "harness.hpp"
 #include "web/js/js.hpp"
@@ -941,7 +944,14 @@ mémoire est toujours tenue.
 using namespace sshos::web::js;
 
 namespace {
-Str* S(Heap& h, std::u16string_view s) { Str* r = h.new_string(s); REQUIRE(r != nullptr); return r; }
+// ⚠️ PAS de REQUIRE ici : sa forme est un `return;` nu, qui ne compile que dans
+// une fonction void (tests/harness.hpp). Une exception est rattrapée par
+// tests/main.cpp et devient un échec propre du cas.
+Str* S(Heap& h, std::u16string_view s) {
+  Str* r = h.new_string(s);
+  if (r == nullptr) throw std::runtime_error("new_string a rendu nullptr");
+  return r;
+}
 // ⚠️ UNE SEULE chaîne source : `std::u16string(std::to_string(i).begin(),
 // std::to_string(i).end())` prendrait begin() et end() de DEUX temporaires
 // différents -- comportement indéfini, que la première rédaction de ce plan
@@ -2011,6 +2021,7 @@ class AstParser {
 - [ ] **Step 1 : les cas.** `tests/test_web_js_parser.cpp` :
 
 ```cpp
+#include <stdexcept>
 #include <string>
 #include "harness.hpp"
 #include "web/engine/interrupt.hpp"
@@ -2028,12 +2039,12 @@ std::string sx(std::u16string_view src) {
   if (!p.parse_program(ast, in, err)) return "ERREUR";
   return ast_to_sexpr_for_tests(ast);
 }
-ParseError erreur(std::u16string_view src) {
+ParseError erreur(std::u16string_view src) {   // PAS de REQUIRE : fonction non void
   AstParser p(src);
   Ast ast;
   Interrupt in;
   ParseError err;
-  REQUIRE(!p.parse_program(ast, in, err));
+  if (p.parse_program(ast, in, err)) throw std::runtime_error("analyse reussie la ou une erreur etait attendue");
   return err;
 }
 std::u16string repete(std::u16string_view s, int n) {
@@ -2999,6 +3010,7 @@ TEST(web_js_eval_adds_two_numbers_without_a_document) {
   Et `tests/test_web_js_vm.cpp` :
 
 ```cpp
+#include <cstdio>
 #include <string>
 #include "harness.hpp"
 #include "web/engine/interrupt.hpp"
