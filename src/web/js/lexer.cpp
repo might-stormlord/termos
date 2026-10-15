@@ -145,7 +145,7 @@ bool Lexer::sauter_blancs(Token& t) {
         if (is_line_terminator(src_[pos_])) { t.newline_before = true; debut_de_ligne_ = true; }
         avancer();
       }
-      if (!ferme) { echouer(t, u"commentaire non termine"); return false; }
+      if (!ferme) { echouer(t, u"commentaire non terminé"); return false; }
     } else if (c == '<' && ch(1) == '!' && ch(2) == '-' && ch(3) == '-') {
       // Commentaire HTML d'ouverture : web réel, pas ES5.1 (Annexe B d'ES2015).
       while (pos_ < src_.size() && !is_line_terminator(src_[pos_])) avancer();
@@ -197,7 +197,7 @@ Token Lexer::jeton_suivant(Goal goal, Interrupt& in) {
       return t;
     }
     avancer();
-    echouer(t, u"caractere inattendu");
+    echouer(t, u"caractère inattendu");
   }
   return t;
 }
@@ -225,7 +225,7 @@ void Lexer::lire_nombre(Token& t) {
   if (c == '0' && (ch(1) == 'x' || ch(1) == 'X')) {
     avancer(); avancer();
     ascii = "0x";
-    if (val_hex(ch()) < 0) { echouer(t, u"nombre hexadecimal sans chiffre"); return; }
+    if (val_hex(ch()) < 0) { echouer(t, u"nombre hexadécimal sans chiffre"); return; }
     while (val_hex(ch()) >= 0) { ascii += static_cast<char>(ch()); avancer(); }
     fait = true;   // strtod lit l'hexadécimal avec un arrondi correct
   } else if (c == '0' && est_chiffre(ch(1))) {
@@ -262,7 +262,7 @@ void Lexer::lire_nombre(Token& t) {
     t.number = std::strtod(ascii.c_str(), nullptr);
   }
   if (partie_ident(ch()) || ch() == '\\') {
-    echouer(t, u"identifiant colle a un nombre");
+    echouer(t, u"identifiant collé à un nombre");
     return;
   }
   t.end = pos_;
@@ -270,7 +270,7 @@ void Lexer::lire_nombre(Token& t) {
 
 bool Lexer::lire_echappement(std::u16string& out, bool, const char16_t*& msg) {
   const int c = ch();
-  if (c < 0) { msg = u"chaine non terminee"; return false; }
+  if (c < 0) { msg = u"chaîne non terminée"; return false; }
   switch (c) {
     case 'n': out += u'\n'; avancer(); return true;
     case 't': out += u'\t'; avancer(); return true;
@@ -283,7 +283,7 @@ bool Lexer::lire_echappement(std::u16string& out, bool, const char16_t*& msg) {
       int v = 0;
       for (int i = 1; i <= n; ++i) {
         const int h = val_hex(ch(i));
-        if (h < 0) { msg = u"echappement hexadecimal invalide"; return false; }
+        if (h < 0) { msg = u"échappement hexadécimal invalide"; return false; }
         v = v * 16 + h;
       }
       for (int i = 0; i <= n; ++i) avancer();
@@ -315,7 +315,7 @@ void Lexer::lire_chaine(Token& t, char16_t quote) {
   for (;;) {
     const int c = ch();
     if (c < 0 || c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029) {
-      echouer(t, u"chaine non terminee");
+      echouer(t, u"chaîne non terminée");
       return;
     }
     if (c == quote) { avancer(); break; }
@@ -336,7 +336,7 @@ void Lexer::lire_gabarit(Token& t) {
   // CR LF sont normalisés en LF.
   for (;;) {
     const int c = ch();
-    if (c < 0) { echouer(t, u"gabarit non termine"); return; }
+    if (c < 0) { echouer(t, u"gabarit non terminé"); return; }
     if (c == '`') {
       avancer();
       t.tok = (src_[t.start] == u'`') ? Tok::NoSubstTemplate : Tok::TemplateTail;
@@ -366,11 +366,11 @@ void Lexer::lire_identifiant(Token& t) {
   for (;;) {
     const int c = ch();
     if (c == '\\') {
-      if (ch(1) != 'u') { avancer(); echouer(t, u"echappement d'identifiant invalide"); return; }
+      if (ch(1) != 'u') { avancer(); echouer(t, u"échappement d'identifiant invalide"); return; }
       int v = 0;
       for (int i = 2; i <= 5; ++i) {
         const int h = val_hex(ch(i));
-        if (h < 0) { avancer(); echouer(t, u"echappement d'identifiant invalide"); return; }
+        if (h < 0) { avancer(); echouer(t, u"échappement d'identifiant invalide"); return; }
         v = v * 16 + h;
       }
       for (int i = 0; i < 6; ++i) avancer();
@@ -402,14 +402,14 @@ void Lexer::lire_regex(Token& t) {
   for (;;) {
     const int c = ch();
     if (c < 0 || is_line_terminator(static_cast<char16_t>(c))) {
-      echouer(t, u"expression reguliere non terminee");
+      echouer(t, u"expression régulière non terminée");
       return;
     }
     if (c == '\\') {
       t.text += u'\\'; avancer();
       const int d = ch();
       if (d < 0 || is_line_terminator(static_cast<char16_t>(d))) {
-        echouer(t, u"expression reguliere non terminee");
+        echouer(t, u"expression régulière non terminée");
         return;
       }
       t.text += static_cast<char16_t>(d); avancer();

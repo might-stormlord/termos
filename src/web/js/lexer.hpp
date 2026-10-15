@@ -82,7 +82,6 @@ class Lexer {
   [[nodiscard]] int ch(size_t k = 0) const;   // -1 en fin de source
   void avancer();                              // une unité ; CR LF compte pour une fin de ligne
   [[nodiscard]] bool sauter_blancs(Token& t);  // faux si erreur (commentaire non terminé)
-  [[nodiscard]] Token jeton_depuis(Token t);   // pose start/end/line/col déjà connus
   void lire_nombre(Token& t);
   void lire_chaine(Token& t, char16_t quote);
   void lire_identifiant(Token& t);
