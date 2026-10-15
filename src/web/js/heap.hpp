@@ -1,6 +1,5 @@
-// src/web/js/heap.hpp -- tâche 2 : ALLOUER, COMPTER, DÉTRUIRE. La collecte
-// (Tracer, RootSource, WeakHolder, collect_garbage, collect_when_idle, le
-// mode torture) arrive à la tâche 3 et s'AJOUTE à cette classe.
+// src/web/js/heap.hpp -- ALLOUER, COMPTER, DÉTRUIRE (tâche 2) et COLLECTER
+// (tâche 3) : marquage à pile explicite, tables faibles, points de collecte.
 #pragma once
 #include <cstddef>
 #include <string_view>
@@ -10,7 +9,40 @@
 
 namespace sshos::web::js {
 
-// ⚠️ ORPHELINE DÉCLARÉE (new_*, intern, charge, decharge, pressure) : leurs
+class Tracer {
+ public:
+  void trace(Cell* c);            // no-op sur nullptr ; empile si non marquée
+  void trace(const Value& v) { trace(v.as_cell()); }
+ private:
+  friend class Heap;
+  // ⚠️ PILE EXPLICITE, JAMAIS LA RÉCURSION. Deux SIGSEGV par récursion au J2 ;
+  // un graphe JS profond de 100 000 se fabrique en une ligne.
+  // gris_ grossit SANS passer par charge() : vecteur TEMPORAIRE de la collecte,
+  // borné par le nombre de cellules vivantes (8 octets chacune), donc sous le
+  // plafond. Le charger ferait échouer une collecte faute de plafond : pire.
+  std::vector<Cell*> gris_;
+};
+
+// LES RACINES QUI VIENNENT D'AILLEURS QUE DU TAS. Phase 1.
+class RootSource {
+ public:
+  virtual ~RootSource() = default;
+  virtual void trace_roots(Tracer& t) = 0;
+};
+
+// LES TABLES FAIBLES. Phase 2 : APRÈS le marquage, AVANT le balayage -- l'ordre
+// n'est pas commutatif (avant : elle libérerait des vivants ; après : elle
+// lirait des cellules déjà libérées).
+class WeakHolder {
+ public:
+  virtual ~WeakHolder() = default;
+  virtual void drop_unmarked() = 0;
+};
+
+[[nodiscard]] bool is_marked(const Cell* c);
+
+// ⚠️ ORPHELINE DÉCLARÉE (new_*, intern, charge, decharge, pressure, add/remove_root_source,
+// add/remove_weak_holder, collect_when_idle, Execution, les *_for_tests) : leurs
 // appelants de production sont le compilateur (tâche 6) et la machine
 // (tâche 7) ; retirer cette mention à l'arrivée de chacun.
 class Heap {
@@ -46,7 +78,37 @@ class Heap {
 
   // VRAI dès que kSoftBytes est franchi. Lu par la boucle de la machine
   // (tâche 7), JAMAIS par une fabrique : une fabrique ne collecte jamais.
-  [[nodiscard]] bool pressure() const { return live_ >= soft_; }
+  [[nodiscard]] bool pressure() const { return stress_ || live_ >= soft_; }
+
+  void add_root_source(RootSource* s);
+  void remove_root_source(RootSource* s);   // ⚠️ un pont détruit qui oublie ceci
+  void add_weak_holder(WeakHolder* w);      //    est tracé à la collecte suivante
+  void remove_weak_holder(WeakHolder* w);
+
+  // LE SECOND POINT DE COLLECTE, HORS EXÉCUTION (§10.4 bis de la spec). Il
+  // REFUSE -- rend faux, ne collecte pas -- si une exécution est en cours sur
+  // ce tas : la propriété « jamais de collecte pendant qu'un natif tient un
+  // Cell* nu » est alors VÉRIFIÉE À L'EXÉCUTION, pas seulement par discipline.
+  [[nodiscard]] bool collect_when_idle();
+
+  // LE MARQUEUR D'EXÉCUTION. La Vm (tâche 7) en tient un pendant dispatch().
+  class Execution {
+   public:
+    explicit Execution(Heap& h) : h_(h) { ++h_.en_execution_; }
+    ~Execution() { --h_.en_execution_; }
+    Execution(const Execution&) = delete;
+    Execution& operator=(const Execution&) = delete;
+   private:
+    Heap& h_;
+  };
+
+  // ⚠️ FRÈRE EXACT DE InputStream::set_compact_at_for_tests() : sans elle,
+  // aucune fixture n'atteint le plafond (spec §10).
+  void set_limits_for_tests(size_t doux, size_t dur);
+  [[nodiscard]] size_t collections_for_tests() const { return collections_; }
+  // ⚠️ MODE TORTURE (§10.3) -- NON FACULTATIF : pressure() rend VRAI À CHAQUE
+  // appel, donc la machine collecte à CHAQUE frontière d'instruction.
+  void set_gc_stress_for_tests(bool on) { stress_ = on; }
 
   [[nodiscard]] size_t live_bytes_for_tests() const { return live_; }
   [[nodiscard]] size_t cells_for_tests() const { return cells_; }
@@ -55,6 +117,16 @@ class Heap {
   [[nodiscard]] size_t interned_for_tests() const { return interned_count_; }
 
  private:
+  friend class Vm;          // déclarée à la tâche 7 ; seule appelante de
+  void collect_garbage();   // collect_garbage() DANS l'exécution
+  void tracer_enfants(Tracer& t, Cell* c);   // switch EXHAUSTIF, jumeau de detruire()
+  void purger_interned();   // phase 2 : les noms non marqués quittent la table
+  std::vector<RootSource*> racines_;
+  std::vector<WeakHolder*> faibles_;
+  uint32_t en_execution_ = 0;
+  size_t collections_ = 0;
+  bool stress_ = false;
+
   void* allouer(size_t octets);          // nullptr au plafond
   void enfiler(Cell* c, size_t octets);  // pose bytes_/next_, compte
   void detruire(Cell* c);                // switch EXHAUSTIF sur cell_kind()

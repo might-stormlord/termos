@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <new>
 
 namespace sshos::web::js {
@@ -15,6 +16,14 @@ namespace {
 // sondage. Fonction et non variable globale : aucun constructeur global.
 Str* tombe() { return reinterpret_cast<Str*>(static_cast<uintptr_t>(1)); }
 }  // namespace
+
+bool is_marked(const Cell* c) { return c != nullptr && c->marked_; }
+
+void Tracer::trace(Cell* c) {
+  if (c == nullptr || c->marked_) return;
+  c->marked_ = true;            // MARQUER À L'EMPILAGE : une cellule n'entre qu'une fois
+  gris_.push_back(c);
+}
 
 Heap::Heap(size_t dur) : hard_(dur) {
   if (soft_ > hard_) soft_ = hard_;
@@ -90,6 +99,108 @@ void Heap::detruire(Cell* c) {
   assert(octets <= live_);   // idem : la décharge d'une cellule égale ce qu'elle a chargé
   live_ -= octets;
   --cells_;
+}
+
+void Heap::add_root_source(RootSource* s) { racines_.push_back(s); }
+void Heap::remove_root_source(RootSource* s) {
+  racines_.erase(std::remove(racines_.begin(), racines_.end(), s), racines_.end());
+}
+void Heap::add_weak_holder(WeakHolder* w) { faibles_.push_back(w); }
+void Heap::remove_weak_holder(WeakHolder* w) {
+  faibles_.erase(std::remove(faibles_.begin(), faibles_.end(), w), faibles_.end());
+}
+
+void Heap::set_limits_for_tests(size_t doux, size_t dur) {
+  hard_ = dur;
+  soft_ = doux > dur ? dur : doux;
+}
+
+// LES ENFANTS D'UNE CELLULE. Jumeau de detruire() : switch EXHAUSTIF, aucune
+// forme de cellule neuve ne compile sans sa branche. EMPILE (t.trace), ne récurse pas.
+void Heap::tracer_enfants(Tracer& t, Cell* c) {
+  switch (c->cell_kind()) {
+    case CellKind::Str: break;   // une chaîne n'a pas d'enfants
+    case CellKind::Env: {
+      Env* e = static_cast<Env*>(c);
+      t.trace(e->objet_);
+      t.trace(e->parent_);
+      break;
+    }
+    case CellKind::Obj: {
+      PlainObj* o = static_cast<PlainObj*>(c);
+      t.trace(o->proto_);
+      for (const Property& p : o->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      break;
+    }
+    case CellKind::Arr: {
+      Arr* a = static_cast<Arr*>(c);
+      t.trace(a->proto_);
+      for (const Property& p : a->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      for (const Value& v : a->dense_) t.trace(v);
+      break;
+    }
+  }
+}
+
+// LA TABLE D'INTERNEMENT EST UNE TABLE FAIBLE : un nom que plus rien ne tient
+// devient une TOMBE (jamais nullptr : ce serait casser les chaînes de sondage).
+// ⚠️ PUIS la table est RÉINDEXÉE SUR PLACE, sans tombe : la croissance de
+// intern() ne compte que les noms vivants ; des tombes accumulées de collecte en
+// collecte rempliraient la table et la sonde (qui s'arrête sur nullptr) ne
+// terminerait jamais. La capacité ne change pas : la comptabilité reste symétrique.
+void Heap::purger_interned() {
+  std::vector<Str*> vivants;   // TEMPORAIRE de la collecte, non chargé (comme gris_)
+  vivants.reserve(interned_count_);
+  for (Str*& e : interned_) {
+    if (e == nullptr || e == tombe()) continue;
+    if (e->marked_) vivants.push_back(e);
+    else { e = tombe(); --interned_count_; }
+  }
+  std::fill(interned_.begin(), interned_.end(), nullptr);
+  if (interned_.empty()) return;
+  const size_t mask = interned_.size() - 1;
+  for (Str* e : vivants) {
+    size_t i = e->hash() & mask;
+    while (interned_[i] != nullptr) i = (i + 1) & mask;
+    interned_[i] = e;
+  }
+}
+
+void Heap::collect_garbage() {
+  ++collections_;
+  Tracer t;
+  // PHASE 1 -- les sources, dans l'ordre d'enregistrement, puis la fermeture.
+  for (RootSource* s : racines_) s->trace_roots(t);
+  while (!t.gris_.empty()) {
+    Cell* c = t.gris_.back();
+    t.gris_.pop_back();
+    tracer_enfants(t, c);       // ⚠️ EMPILE, NE RÉCURSE PAS
+  }
+  // PHASE 2 -- les tables faibles : APRÈS le marquage, AVANT le balayage.
+  purger_interned();
+  for (WeakHolder* w : faibles_) w->drop_unmarked();
+  // PHASE 3 -- le balayage : détruire le non-marqué, démarquer le reste.
+  Cell** lien = &toutes_;
+  while (Cell* c = *lien) {
+    if (!c->marked_) { *lien = c->next_; detruire(c); }
+    else { c->marked_ = false; lien = &c->next_; }
+  }
+}
+
+bool Heap::collect_when_idle() {
+  if (en_execution_ != 0) return false;
+  collect_garbage();
+  return true;
 }
 
 Str* Heap::new_string(std::u16string_view s) {

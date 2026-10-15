@@ -10,6 +10,7 @@ namespace sshos::web::js {
 enum class CellKind : uint8_t { Str, Env, Obj, Arr };
 
 class Heap;
+class Tracer;
 
 // AUCUNE VIRTUELLE, et le destructeur est PROTÉGÉ ET NON VIRTUEL : `delete`
 // sur un Cell* NE COMPILE PAS. Seul Heap détruit, et il détruit le TYPE EXACT
@@ -26,6 +27,8 @@ class Cell {
 
  private:
   friend class Heap;
+  friend class Tracer;
+  friend bool is_marked(const Cell* c);   // lue par les tables faibles (heap.hpp)
   CellKind kind_;
   bool marked_ = false;
   uint32_t bytes_ = 0;       // ce que CETTE cellule impute au plafond

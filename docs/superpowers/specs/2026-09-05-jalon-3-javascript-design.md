@@ -2345,6 +2345,11 @@ J5a changera l'alimentation, ce cas rougira **avant** que la page ne mette neuf 
 331 ns, 2 allocations**. Négligeable à l'échelle d'un élément du J3 ; le chiffre est consigné
 pour que le J4 rejuge avec ~300 propriétés de style plutôt que sur une intuition.
 
+**Mesure n° 3 — la pause de `collect_garbage()` sur un tas plein de vivants** (tâche 3 de la phase A,
+Release `-O2`, dix passes, minimum et maximum séparés ; `/proc/loadavg` 1,33 avant, 1,33 après) :
+`BANC gc : 99865 cellules vivantes, pause min 8.8 ms max 9.7 ms (budget 100 ms)`. Le budget de
+100 ms du §14.3 du maître tient avec un facteur dix ; pas de question de GC incrémental à ce stade.
+
 ---
 
 ## 17. Les défauts du J2 que le J3 rend ATTEIGNABLES — à corriger DANS le jalon
