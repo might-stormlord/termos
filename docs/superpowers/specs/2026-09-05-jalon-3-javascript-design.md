@@ -1,7 +1,9 @@
 # termos — Jalon 3 du navigateur : le moteur JavaScript, et la page qui se modifie elle-même
 
 **Date :** 5 septembre 2026
-**Statut :** conception rédigée, **en attente de relecture utilisateur** — rien n'est implémenté
+**Statut :** conception rédigée le 5 septembre, **révisée le 6 septembre** après une revue adversariale
+à treize agents (`docs/superpowers/notes/2026-09-06-revue-spec-j3.md`) — **en attente de relecture
+utilisateur**, rien n'est implémenté
 **Spec de référence :** `docs/superpowers/specs/2026-08-21-navigateur-design.md` (document maître)
 **Spec du jalon précédent :** `docs/superpowers/specs/2026-08-23-jalon-2-navigateur-design.md`
 **Socle :** jalons 1 et 2 livrés, branche `main` au commit `7344409`, **1 855 cas de test** au vert
@@ -21,8 +23,9 @@ sont validées et **ne sont pas rouvertes ici**. Ce document fait cinq choses :
 
 1. fixer le **périmètre exact** du jalon 3 — y compris **la surface précise du langage**, ce
    qu'aucun document amont ne fait, et **son propre hors-périmètre** : le §16 du maître ne parle
-   que de réseau et de crypto, le §14 de la spec du J2 ne parle que de HTML et de DOM, et **ni
-   l'un ni l'autre ne dit un mot de JavaScript** ;
+   que de réseau et de crypto ; le §14 de la spec du J2 nomme `web/js` deux fois, mais seulement
+   pour lui **déléguer** des verbes DOM et pour refuser un moteur d'expressions bâclé — **aucun
+   des deux ne spécifie la surface du langage ni son hors-périmètre** ;
 2. spécifier les **interfaces nouvelles** : les valeurs, le tas, la machine à pile, l'interface
    étrangère, le pont, le rapport de script ;
 3. nommer le **point de branchement** — `HtmlPage::layout()` — et prouver, ligne à ligne, que la
@@ -96,7 +99,7 @@ défaut qui a produit deux citations inventées au J2.
 
 | Question | Tranchée | Ce que ça implique |
 |---|---|---|
-| **`RegExp` dedans ou dehors** — c'est un second moteur, environ un tiers du jalon | **DEDANS**, avec `JSON` et `Date` | Consigne de l'utilisateur : *« le but ici n'est pas l'économie mais le meilleur code possible »*. La recommandation inverse reposait **uniquement** sur le coût ; l'argument tombe. Le retour arrière catastrophique cesse d'être une raison d'exclure et devient une **contrainte de conception** : §11 |
+| **`RegExp` dedans ou dehors** — c'est un second moteur, environ un tiers du jalon | **DEDANS**, avec `JSON` et `Date` | Consigne de l'utilisateur : *« le but ici n'est pas l'économie mais le meilleur code possible »*. La recommandation inverse reposait **uniquement** sur le coût ; l'argument tombe. Le retour arrière catastrophique cesse d'être une raison d'exclure et devient une **contrainte de conception** : §11. ⚠️ **Construit en SATELLITE** (tranché le 6 septembre, §25.1) : `web/js/regex` est un module feuille, il a son propre plan et démarre en parallèle — mais **le J3 ne se clôt pas sans lui**, faute de quoi `replace`/`split`/`match` seraient livrées dans une demi-version que le §11.1 refuse |
 | **Le mode strict** | **Directive reconnue, sémantique NON appliquée** | `"use strict"` est parsé et ignoré. C'est un écart silencieux, donc il est **écrit** au §20 plutôt que découvert au J5a |
 | **Le `<script>` après `</html>`** (huitième chemin de sortie, `tb_stopped_`) | **Compter au J3, corriger au J5a** | Un compteur `HtmlParser::scripts_dropped_after_html_for_tests()` et un cas qui le mesure. L'issue « ne plus arrêter le constructeur d'arbre sur `</html>` » change la sortie de **milliers** de cas html5lib et ne peut pas se juger sans les rejouer |
 | **Le rebouclage de `gen`** | **Le correctif de trois lignes** | À `gen == UINT32_MAX`, le créneau n'est pas rendu à `free_`. Un créneau perdu sur quatre milliards, et l'affirmation « une enveloppe périmée n'est JAMAIS servie pour un nœud neuf » devient vraie pour toujours |
@@ -195,7 +198,8 @@ Vérifiées sur ce dépôt, pas citées de mémoire.
   ramasse-miettes concurrent, aucun compilateur d'arrière-plan, aucune tâche différée n'est
   possible. Le monde arrêté n'est pas un choix de facilité : c'est le **seul** choix.
 - ⚠️ **`RLIMIT_AS`** borne l'espace d'adressage du moteur, et `oom_score_adj = +500`
-  (`renderer.cpp`) fait qu'une allocation non bornée tue **le moteur**, pas le bureau. Tout ce
+  (posé par `sacrifice_to_oom()`, `src/apps/browser/spawn.cpp:124` ; valeur
+  `kOomSacrificial`, `common/oom.hpp:27`) fait qu'une allocation non bornée tue **le moteur**, pas le bureau. Tout ce
   qui grossit doit charger un plafond **explicite** — y compris les conteneurs C++ qui vivent
   hors du tas JS.
 - ⚠️ **Aucun constructeur global dans `src/web/`** : `CMakeLists.txt` fait
@@ -236,8 +240,8 @@ Le J3 ajoute **quatre arêtes** et **deux tables d'en-têtes**, toutes déclaré
 | `web/bind → web/html` | **INTERDITE** | c'est elle qui garantit que le pont ne pilote pas l'analyseur |
 | `web/engine → web/bind` | **autorisée, et seul `web/engine` l'a** | le pilote unique |
 | `→ web/js` | **autorisée pour `web/bind` seul** | y compris pour `web/engine` et `web/renderer` |
-| `web/{dom,html,paint,text} → web/{js,bind}` | **INTERDITES**, moitié inverse | elle n'existait pour aucun module ; sans elle la règle est à sens unique et ne prouve rien |
-| `common → web/*` | **INTERDITE** | `common/` est aujourd'hui la seule couche **sans aucune règle dans les deux sens**, donc le chemin à deux sauts entièrement autorisé : `web/js → common/X.hpp → web/dom/node.hpp` |
+| `web/{dom,html,paint,text} → web/{js,bind}` | **INTERDITES**, moitié inverse | portée par la **seconde clause** de chaque prédicat du §18.2, pas par des paires. Le seul précédent de moitié inverse dans l'outil est `web/html` ↔ `web/paint` (`couches.py:105` et `:107`), et c'est lui qui la rend défendable ici |
+| `<hors web/> → web/*` | **INTERDITE par RÈGLE**, sauf liste blanche | mesuré le 6 septembre : **onze** couches de `src/` ne sont nommées par aucune règle de `couches.py`, dans aucun sens — `app, apps, client, common, input, main.cpp, pty, render, shell, vt, wm`. `common/` et `render/` sont les deux que `web/` traverse **réellement** aujourd'hui (`render/` par sept fichiers, dont `wire.hpp:13-14`). Le chemin à deux sauts `web/js → render/cell.hpp → web/dom/node.hpp` est donc **autorisé**, pas **emprunté** : aucun fichier de `render/`, `input/` ni `common/` n'inclut `web/` aujourd'hui. Liste blanche : `apps/browser → {web/wire, web/url}` et **`main.cpp → web/renderer`** (sans elle `--strict` passe au rouge). Le filet transitif réel reste la preuve `-MM` du §4.7 |
 
 ### 4.2 ⚠️ La signature que le J2 annonce trois fois et qui NE PEUT PAS S'ÉCRIRE
 
@@ -269,7 +273,7 @@ RendererCore (web/renderer)  ── possède ──>  engine::JsRuntime      (UN
 HtmlPage (web/engine)  ── référence ──>  engine::JsRuntime&
      │
      └── possède, À LA PREMIÈRE SUSPENSION ──> bind::PageBindings   (UN par DOCUMENT)
-                                                    ├─ dom::DomHost   host_{doc_}
+                                                    ├─ dom::DomHost   host_
                                                     ├─ js::Vm         vm_
                                                     ├─ objet global
                                                     └─ bind::DomBridge pont_
@@ -277,18 +281,36 @@ HtmlPage (web/engine)  ── référence ──>  engine::JsRuntime&
 
 ⚠️ **`engine::JsRuntime` n'est pas une couche de blanchiment.** `web/renderer` ne peut nommer ni
 `web/bind` ni `web/js` (§4.1), et le tas de la fenêtre doit bien vivre quelque part au-dessus des
-onglets. `JsRuntime` est aussi l'endroit **où le `Chunk` d'amorce des natifs auto-hébergés est
-compilé une fois pour toute la fenêtre** (§12.3) — c'est ce qui lui donne un contenu propre plutôt
+onglets. `JsRuntime` porte **la durée de vie** du tas de la fenêtre et de l'amorce que `WindowHeap`
+compile une fois pour toute la fenêtre (§12.3) — c'est ce qui lui donne une raison d'être plutôt
 qu'un rôle de passe-plat. Sa forme est un pimpl : `js_runtime.hpp` déclare
 `namespace bind { class WindowHeap; }` et tient un `std::unique_ptr`, l'inclusion vit dans le
 `.cpp`. **`renderer.hpp` ne voit alors aucun symbole de `web/js` ni de `web/bind`.**
 
 `HtmlPage` demande à `JsRuntime` un `bind::WindowHeap&` — un type de `web/bind`, qu'il **a** le
 droit de nommer — et le passe à `PageBindings`. **À aucun moment `web/engine` n'écrit `js::`.**
+⚠️ **Cette phrase n'est vérifiée ni par `couches.py` ni par les deux `-MM`**, qui ne balaient que
+`web/js` et `web/bind` : `html_page.hpp` inclura `bindings.hpp`, dont les membres par valeur rendent
+les types de `web/js` complets **par transitivité** — ce que l'outil déclare hors de sa portée. Son
+filet est la commande n° 9 du §25.3 (`grep -rn '\bjs::' src/web/engine/` → RIEN).
 
-⚠️ **`make_page()` et le constructeur d'`HtmlPage` gagnent un paramètre** — `engine::JsRuntime&`.
-C'est la seule modification de signature publique que le jalon impose au J2, et elle touche
-`renderer.cpp` (`apply_response`) plus les cas qui construisent une `HtmlPage`.
+⚠️ **TROIS modifications de signature publique sur du code J2 livré**, pas une — c'est ce compte
+qui dit la taille du risque de régression :
+
+| Modification | Ce qu'elle touche | Tâche (§25.2) |
+|---|---|---|
+| `make_page()` et `HtmlPage::HtmlPage()` gagnent `engine::JsRuntime&` | `renderer.cpp` (`apply_response`), tous les cas qui construisent une `HtmlPage` | 20 |
+| `ReadingModeBuilder::rebuild()` gagne `const ScriptReport&` (§19.2) | `html_page.cpp`, les cas du mode lecture | 22 |
+| `Page` gagne une **virtuelle pure** de journal (§12.8) | **`PlainTextPage` aussi**, qui doit l'implémenter (vide) | 20 |
+
+⚠️ **L'ORDRE DE DÉCLARATION DANS `RendererCore` EST LA DURÉE DE VIE.** `~PageBindings()` se
+désinscrit du `Heap` de la fenêtre (§15.3 f) ; or `tabs_` est aujourd'hui le **deuxième** membre de
+`RendererCore` (`renderer.hpp:202`) et C++ détruit les membres dans l'ordre **inverse** de
+déclaration. Un `JsRuntime` déclaré **après** `tabs_` — la place naturelle, à côté de `loader_` —
+serait détruit **avant** les pages, et chaque `~PageBindings` écrirait dans un tas libéré : UAF à
+la fermeture de la fenêtre, invisible en Release. **`engine::JsRuntime` est déclaré AVANT `tabs_`**,
+avec un commentaire sur place qui dit pourquoi, et un cas sous ASan qui ferme une fenêtre portant
+deux documents scriptés.
 
 ### 4.4 ⚠️ « Un moteur par fenêtre » : ce que le maître dit, et ce qu'il ne dit pas
 
@@ -303,7 +325,7 @@ document**, pas une citation, et elle s'assume comme telle :
   registre de `RootSource` que la conception exige de toute façon pour le pont rend le partage
   presque gratuit.
 - **Coût, nommé** : une collecte déclenchée par l'onglet A doit tracer les racines de l'onglet B.
-  Si `Vm::dispatch()` appelait `collect()` avec **ses seules** racines, les objets de B seraient
+  Si `Vm::dispatch()` appelait `collect_garbage()` avec **ses seules** racines, les objets de B seraient
   balayés pendant que A tourne — un SIGSEGV dans un onglet **qui n'a pas de script en cours**,
   non reproductible. C'est le risque n° 7 du §22, et il a son cas dédié.
 - **L'alternative, si un jour le coût dépasse le gain** : un `Heap` par document. Elle simplifie
@@ -316,6 +338,27 @@ document**, pas une citation, et elle s'assume comme telle :
 disparu de sa liste au J2, un homonyme avec appelant existant ailleurs. Sont donc **interdits**
 dans `web/js` et `web/bind` : `Parser`, `run()`, `layout()`, `next()` comme méthode publique de
 classe exportée, et tout nom déjà porté par un autre module.
+
+⚠️ **La première rédaction de cette spec violait elle-même la règle neuf fois** (revue du
+6 septembre) : `kind()`, `type()`, `cell()`, `data()`, `at()`, `collect()`, `valid()`, `get()`,
+`set()` sont tous déjà déclarés **et appelés en production** ailleurs (`job.hpp`, `document.hpp`,
+`modes.hpp`, `parser.hpp`, `screen.hpp`, `menu.hpp`, `node.hpp`). Livrés sans appelant, ils
+seraient **invisibles** à `balayage.py` — le mécanisme exact de `Page::text_in_range`. **Renommés
+dans tout ce document**, et chaque nom de remplacement vérifié à zéro occurrence dans `src/` :
+
+| Interdit | Retenu |
+|---|---|
+| `Cell::kind()` | `Cell::cell_kind()` |
+| `Value::type()` | `Value::js_type()` |
+| `Value::cell()` | `Value::as_cell()` |
+| `Str::data()` / `Str::at()` | `Str::units()` / `Str::unit_at()` |
+| `Heap::collect()` | `Heap::collect_garbage()` |
+| `ForeignRef::valid()` | `ForeignRef::is_set()` |
+| `Foreign::get()` / `set()` / `call()` / `enumerate()` | `foreign_get()` / `foreign_set()` / `foreign_call()` / `foreign_enumerate()` |
+| `Lexer::next()` | `Lexer::jeton_suivant()` |
+
+La commande n° 7 du §25.3 est réécrite **dans le bon sens** : elle cherche les noms publics neufs
+dans le **reste** de `src/`, pas les noms interdits dans les modules neufs.
 
 Noms retenus : `js::Lexer`, `js::AstParser`, `js::Compiler::compile()`, `js::Vm::dispatch()`,
 `js::Vm::eval()`, `js::Heap`, `js::Regex`, `js::RegexProgram`, `bind::DomBridge`,
@@ -347,7 +390,7 @@ tests/          test_web_js.cpp        test_web_js_lexer.cpp    test_web_js_vm.c
 pas récursif**, contrairement au `GLOB_RECURSE` de `src/`. Un `tests/js/test_x.cpp` serait ignoré
 **en silence**. `CMakeLists.txt` reste intouchable : ces fichiers y entrent par le glob existant.
 
-### 4.7 La preuve d'herméticité, et pourquoi ce n'est pas un `grep`
+### 4.7 La preuve d'herméticité, et pourquoi ce n'est ni un `grep` ni une ligne de shell
 
 Trois propositions ont été éprouvées, deux échouent :
 
@@ -359,20 +402,46 @@ Trois propositions ont été éprouvées, deux échouent :
   `web/dom/host.hpp` échoue sur `src/web/dom/node.hpp:19:8: error: attempt to use poisoned
   'NodeId'` — c'est-à-dire sur la **définition** du type. Dès qu'un en-tête de `web/js` porte le
   cordon, **`web/bind` ne compile plus**, soit le seul module que le cordon existe pour servir.
-  Et il se contourne par une déclaration anticipée, ce qui compile proprement.
+  (La première rédaction ajoutait qu'il « se contourne par une déclaration anticipée » : **faux**,
+  le poison frappe aussi une déclaration — mesuré par la revue. La raison mesurée suffit.)
 
-**La preuve retenue est celle du compilateur** — clôture transitive exacte, immune à
-l'orthographe, aux gabarits et aux modules que le J4 ajoutera :
+**La preuve retenue est celle du compilateur** — `g++ -MM` rend la clôture transitive exacte,
+immune à l'orthographe, aux gabarits et aux modules que le J4 ajoutera.
 
-```
-g++ -std=c++20 -I src -MM src/web/js/*.cpp \
-  | tr ' ' '\n' | grep 'src/web/' \
-  | grep -v 'src/web/js/\|src/web/engine/interrupt.hpp'                                 # -> VIDE
+⚠️ **Mais la première rédaction l'écrivait en une ligne de shell, et cette ligne avait trois
+défauts, tous mesurés par la revue du 6 septembre :**
 
-g++ -std=c++20 -I src -MM src/web/bind/*.cpp \
-  | tr ' ' '\n' | grep 'src/web/' \
-  | grep -v 'src/web/js/\|src/web/bind/\|src/web/dom/\|src/web/engine/interrupt.hpp'    # -> VIDE
-```
+1. **Verte quand elle n'a rien mesuré.** Aucune garde de code de retour ni de non-vacuité : si
+   `g++` échoue (un en-tête absent en cours de tâche) ou si le glob ne correspond à rien, l'erreur
+   part sur stderr et la sortie est **VIDE** — le verdict de succès. C'est le mode « vert sans
+   mesure » contre lequel `couches.py:387` et `balayage.py:189` portent déjà une sortie 2.
+2. **Rouge sur du code juste.** `web/dom/document.hpp:13` inclut `web/url/url.hpp` ; `web/bind`
+   inclut `web/dom/host.hpp`, qui inclut `document.hpp` : la commande sortait
+   `src/web/url/url.hpp` dès la première compilation. Le réflexe est d'élargir l'exclusion jusqu'à
+   ce qu'elle passe — et une exclusion relâchée ne prouve plus rien.
+3. ⚠️ **Aveugle aux `..`, c'est-à-dire à l'arête exacte que le jalon interdit.** `g++ -MM` rend
+   littéralement `src/web/js/../dom/host.hpp` ; la chaîne **contient** `src/web/js/`, donc
+   `grep -v 'src/web/js/'` l'**avale**, alors que l'inclusion résout sur `src/web/dom/host.hpp`.
+
+**Retenu : un outil, `tools/hermeticite.py`, livré par la tâche 1 avec son épreuve.** Il fait ce
+que la ligne de shell ne pouvait pas faire :
+
+- il lance `g++ -std=c++20 -I src -MM` sur chaque `.cpp` du module et **sort 2** sur tout code
+  de retour non nul, sur un module sans `.cpp`, ou sur une liste de dépendances vide ;
+- il **normalise chaque chemin** (`os.path.normpath`) **avant** de le comparer — c'est ce qui
+  ferme le trou n° 3 ;
+- il compare contre une **liste d'inclusion ancrée**, jamais une exclusion :
+
+| Module | Ce que sa clôture transitive a le droit de contenir sous `src/web/` |
+|---|---|
+| `web/js` | `src/web/js/**`, `src/web/engine/interrupt.hpp` — **rien d'autre** |
+| `web/bind` | `src/web/js/**`, `src/web/bind/**`, `src/web/dom/**`, `src/web/engine/interrupt.hpp`, et **`src/web/url/url.hpp`, avec sa raison** : il arrive par `document.hpp`, que `host.hpp` inclut ; `web/url` est une feuille de type-valeur. ⚠️ `web/bind` **n'a pas** le droit de l'inclure **directement** : `couches.py` (direct) et `-MM` (transitif) ne mesurent pas la même chose, et c'est la division du travail, pas une contradiction à réparer en élargissant la règle |
+
+- et son `--essai` est **rouge-puis-vert** : il écrit dans `/var/tmp` un arbre-témoin de trois
+  fichiers (un `#include "web/js/../dom/host.hpp"` sous `src/web/js/`, une inclusion légitime,
+  et un module **vide**), et vérifie que l'arête ressort, que le module vide sort 2, et que la
+  légitime passe. **La tâche 1 consigne que l'épreuve échoue AVANT la normalisation**, sinon elle
+  ne prouve pas qu'elle mord.
 
 Complément au lieur, **insuffisant seul** (un `dom::NodeId` rangé dans un `Obj` est tout-inline et
 ne produit aucun symbole indéfini) mais utile :
@@ -380,6 +449,12 @@ ne produit aucun symbole indéfini) mais utile :
 ```
 nm -uC build-release/CMakeFiles/sshos_core.dir/src/web/js/*.o | grep sshos::web::dom    # -> vide
 ```
+
+⚠️ **Ce que NI `-MM` NI `couches.py` ne voient : une déclaration anticipée inter-modules.** Ni
+l'un ni l'autre ne lit autre chose que des `#include`. Et ce document s'y appuie **délibérément**
+(`namespace bind { class WindowHeap; }` dans `js_runtime.hpp`, §4.3) — donc « aucune déclaration
+anticipée entre modules » n'est pas une règle applicable. C'est le **quatrième trou** du §18.3, et
+il a sa commande de recensement, à sortie nommée ligne par ligne.
 
 ---
 
@@ -406,20 +481,26 @@ propre), gabarits de chaîne (`` `a${b}c` ``, **sans** gabarits étiquetés).
 
 ### 5.2 Ce qui est refusé, et refusé NOMMÉMENT
 
-C'est la doctrine du dépôt, écrite au J2 : **un manque se déclare, il ne se tait pas.**
+C'est la doctrine du dépôt, écrite au J2 : **un manque se déclare, il ne se tait pas.** Mais elle
+ne s'applique pas de la même façon à une **syntaxe** et à un **nom**, et la première rédaction les
+mettait dans le même sac.
 
 | Construction | Ce qui se passe |
 |---|---|
-| `class`, `function*`, `yield`, `async`, `await`, `import`, `export`, `=>` avec destructuration, `{a, b} =`, `[a, b] =`, `...`, `for…of`, `Symbol`, `Proxy`, `Reflect`, `Map`, `Set`, `WeakMap`, `Promise` | **erreur d'analyse nommée**, portant le mot-clé et le jalon : « `class` n'existe pas au jalon 3 ». Le script entier ne s'exécute pas, et la page porte une **rangée visible** |
-| Une méthode intégrée absente (`String.prototype.normalize`, `Array.prototype.find`…) | **`TypeError` nommé** : « `Array.prototype.find` n'existe pas au jalon 3 ». **Jamais `undefined`** — sinon la faute apparaît trois lignes plus loin sous la forme `undefined is not a function`, ou pire, sous la forme d'un résultat plausible et faux |
-| Une propriété d'expansion sur un enveloppeur de nœud | **`TypeError` nommé** (§13.4) |
+| **Syntaxe** postérieure à ES5.1 : `class`, `function*`, `yield`, `async`, `await`, `import`, `export`, `...`, `for…of`, `{a, b} =`, `[a, b] =`, `=>` avec destructuration | **erreur d'analyse nommée**, portant le mot-clé et le jalon : « `class` n'existe pas au jalon 3 ». Le script entier ne s'exécute pas, et la page porte une **rangée visible** |
+| **Globaux** postérieurs à ES5.1 : `Symbol`, `Proxy`, `Reflect`, `Map`, `Set`, `WeakMap`, `Promise` | ⚠️ **PAS une erreur d'analyse** : ce sont des **identifiants ordinaires**. Les refuser à l'analyse ferait de `var Map = {}` une erreur de syntaxe, et surtout ferait mourir le script entier sur `if (typeof Map === 'undefined') { … }` — l'idiome de détection de fonctionnalité — au lieu de prendre sa branche de repli. Ils sont **non déclarés** : `typeof` rend `"undefined"` comme ES5.1 l'exige, et un accès nu lève le `ReferenceError` ordinaire, **dont le message est enrichi** par la table du paragraphe suivant |
+| **Méthode** postérieure à ES5.1 appelée sans polyfill (`[].find(f)`, `s.startsWith(x)`, `Object.assign(…)`) | la propriété **n'existe pas** — `'find' in Array.prototype` reste faux, donc un polyfill **s'installe**. L'appel lève le `TypeError` ordinaire, **dont le message nomme la méthode et le jalon** : « `Array.prototype.find` n'existe pas au jalon 3 » plutôt que « `undefined` n'est pas une fonction » |
+| Une propriété d'expansion sur un enveloppeur de nœud | **`TypeError` nommé** (§13.3) |
 | `<script src>` | `ScriptOutcome::Refused`, **rangée visible** |
 
-⚠️ **Le refus nommé d'une intégrée absente n'est pas gratuit** : il exige que les prototypes
-intégrés portent une entrée pour **chaque nom d'ES5.1 non implémenté**, sous forme d'un natif
-« absent » unique paramétré par son nom. C'est une table, pas cent fonctions ; elle est
-`inline constexpr` ; et **c'est elle qui rend la liste des manques mécaniquement énumérable** —
-donc vérifiable par un cas plutôt que par une relecture.
+⚠️ **Pourquoi pas une entrée-souche par nom absent**, comme la première rédaction le proposait :
+une souche est une **propriété**. Elle rendrait `if (Array.prototype.find)` vrai, le polyfill ne
+s'installerait pas, et la page casserait **précisément** sur les sites qui ont prévu le cas. Et
+pour ES5.1 lui-même la table serait vide — c'est la décision 1. La forme retenue ne pose **aucune**
+propriété : c'est une table `inline constexpr` de noms connus (`{"Array.prototype", "find"}`, …)
+consultée **uniquement pour rédiger le message** quand un appel tombe sur `undefined` ou qu'un nom
+global est introuvable. Elle ne change aucune sémantique, donc elle **n'est pas un écart** et le
+compte du §20.1 reste à trois. Son seul rôle est que la rangée visible dise **quoi** manque.
 
 ### 5.3 Le mode strict — reconnu, non appliqué
 
@@ -433,29 +514,52 @@ paramètres sont acceptés.
 — refuser `"use strict"` — a été écartée parce que la directive ouvre une part énorme du code
 réel, qui serait alors intégralement rejetée.
 
-### 5.4 Les portées : une chaîne d'objets, et ce que ça achète
+### 5.4 Les portées : une chaîne de maillons réifiés, et ce que ça achète
 
 **Décision : aucune analyse de portée à la compilation. Un environnement est un `Obj`, et la
-résolution d'un nom remonte une chaîne d'`Obj` par nom interné.**
+résolution d'un nom remonte une chaîne de maillons par nom interné.**
 
-Ce que ça achète, et c'est la raison du choix :
+⚠️ **Mais un maillon n'est PAS « un `Obj` » tout court, et la première rédaction le laissait
+croire.** ES5.1 a deux sortes d'enregistrements d'environnement — déclaratif et objet — et leurs
+différences sont **observables**. Un maillon unique ne peut pas les rendre toutes les deux : la
+revue en a rejoué trois divergences silencieuses. **Chaque maillon porte donc un drapeau de
+nature, posé au site d'empilement** (`PushScope`, `PushWith`, l'objet global) **et lu au site de
+recherche** :
 
-- **`with` est trivial** : empiler l'objet sur la chaîne. Sans environnements réifiés, `with`
-  serait à refuser, alors qu'il est dans ES5.1.
-- **`eval` direct est trivial** : compiler avec la chaîne de portée de l'appelant. Un `eval` qui
-  déclare une variable la déclare dans la portée du bloc appelant, comme la norme l'exige.
-- **Les fermetures sont triviales** : un `Fun` tient la tête de sa chaîne, le marqueur la trace
+| Nature | Prototype de son `Obj` | Recherche d'un nom | `delete` d'un nom | Appel d'une fonction trouvée là |
+|---|---|---|---|---|
+| **Déclaratif** (fonction, bloc `let`/`const`, `catch`, nom d'une expression de fonction) | **nul**, toujours | propriété **propre** seule | les liaisons de `var`, de fonction et les paramètres sont posées `configurable = false` : `delete x` rend `false` et la liaison **survit** | `this` = `undefined` → l'objet global (non strict) |
+| **Objet de `with`** | celui de l'objet | `[[HasProperty]]` **avec la chaîne de prototypes** | supprime la propriété et rend `true` | ⚠️ **`this` = l'objet du `with`** — c'est `with (document) { write("…") }`, dans le domaine même du jalon |
+| **Global** | `Object.prototype` | `[[HasProperty]]` avec prototypes (`typeof hasOwnProperty === "function"` sans déclaration) | idem objet, et `var` au niveau global est `configurable = false` | `this` = l'objet global |
+
+⚠️ **Le piège classique de la réification par objets est la première ligne** : si un maillon
+déclaratif héritait d'`Object.prototype`, `toString`, `valueOf`, `hasOwnProperty` et `constructor`
+se résoudraient **au premier maillon** et masqueraient la variable externe du même nom — sans
+exception, sans journal. D'où le prototype **nul**, imposé à la fabrique du maillon et non laissé
+à la discipline.
+
+**Quatre cas obligatoires**, un par ligne de divergence : `var x; delete x === false && typeof x`
+vaut `"undefined"` ; un `var toString = 1` externe reste visible depuis une fonction imbriquée ;
+`with (o) { f() }` appelle `f` avec `this === o` ; une propriété **héritée** de l'objet est visible
+sous `with`.
+
+Ce que ce dessin achète, et c'est la raison du choix :
+
+- **`with` est simple** : empiler un maillon de nature « objet ». Sans environnements réifiés,
+  `with` serait à refuser, alors qu'il est dans ES5.1.
+- **`eval` direct est simple** : compiler avec la chaîne de portée de l'appelant. Un `eval` qui
+  déclare une variable la déclare dans le maillon **variable** de l'appelant, comme la norme
+  l'exige.
+- **Les fermetures sont simples** : un `Fun` tient la tête de sa chaîne, le marqueur la trace
   comme n'importe quel `Obj`. Aucune analyse d'échappement, aucune « cellule » spéciale.
-- **Le ramasse-miettes n'a rien de particulier à savoir** : une portée est un objet, ses valeurs
-  sont des valeurs.
-- `let`/`const` : un `Obj` de plus par bloc qui en déclare, et un drapeau d'immuabilité par
-  entrée.
+- **Le ramasse-miettes n'a rien de particulier à savoir** : un maillon est un objet.
+- `let`/`const` : un maillon déclaratif de plus par bloc qui en déclare, et un drapeau
+  d'immuabilité par entrée.
 
 **Ce que ça coûte, dit d'avance** : chaque accès à une variable est une recherche par table,
 répétée à chaque maillon de la chaîne. C'est **lent**. C'est aussi **remplaçable sans changer une
 seule signature publique** — l'analyse de portée et les index de créneaux sont un travail de J4,
-nommé au §21. Le compromis est le même que celui déjà écrit pour `GetGlobal`/`SetGlobal` : *correct,
-lent, remplaçable*.
+nommé au §21. *Correct, lent, remplaçable.*
 
 ⚠️ **La comparaison de clés est une comparaison de POINTEURS** parce que les noms littéraux sont
 internés (§7.1) : « lent » veut dire « une table de hachage par maillon », pas « une comparaison
@@ -487,7 +591,7 @@ enum class CellKind : uint8_t { Str, Chunk, Obj, Arr, Fun, Regex, Box };
 // exhaustif donne le garde du compilateur ; une vtable ne le donne pas.
 class Cell {
  public:
-  [[nodiscard]] CellKind kind() const { return kind_; }
+  [[nodiscard]] CellKind cell_kind() const { return kind_; }
  protected:
   explicit Cell(CellKind k) : kind_(k) {}
  private:
@@ -511,7 +615,7 @@ class Value {
   static Value object(Obj* o);      // cellule serait indistinguable d'undefined
   static Value function(Fun* f);    // pour le marqueur
 
-  [[nodiscard]] constexpr Type type() const;
+  [[nodiscard]] constexpr Type js_type() const;
   // PRÉCONDITIONS, PAS DE VÉRIFICATION : l'appelant vient de lire type().
   [[nodiscard]] bool   as_bool()   const;
   [[nodiscard]] double as_number() const;
@@ -520,7 +624,7 @@ class Value {
   [[nodiscard]] Fun*   as_fun()    const;
 
   // LE SEUL POINT QUE LE MARQUEUR LIT. nullptr sur une valeur immédiate.
-  [[nodiscard]] Cell* cell() const;
+  [[nodiscard]] Cell* as_cell() const;
 
   // === ET == DE JS NE SONT PAS CEUX DE C++ : on n'offre pas le piège.
   bool operator==(const Value&) const = delete;
@@ -587,13 +691,28 @@ struct OpInfo { std::string_view nom; uint8_t operandes; int8_t delta_pile; };
 // ⚠️ `inline constexpr`, JAMAIS un std::vector ni un unordered_map à portée de
 // fichier : tout src/**/*.cpp entre dans sshos_core, donc DANS LE DÉMON, et un
 // ctor global s'exécuterait au DÉMARRAGE DU BUREAU.
-inline constexpr std::array<OpInfo, static_cast<size_t>(Op::kCount)> kOpInfo = {{ /* ... */ }};
-static_assert(kOpInfo.size() == static_cast<size_t>(Op::kCount),
+// ⚠️ UN TABLEAU C DONT LA TAILLE VIENT DE L'INITIALISATEUR, JAMAIS UN
+// std::array<OpInfo, Op::kCount> : avec ce dernier, kOpInfo.size() VAUT kCount
+// par définition du type, l'agrégat court est légal, les cases manquantes sont
+// value-initialisées, et l'assertion ne peut JAMAIS échouer.
+inline constexpr OpInfo kOpInfo[] = { /* une ligne par opcode, dans l'ordre */ };
+static_assert(std::size(kOpInfo) == static_cast<size_t>(Op::kCount),
               "un opcode neuf sans sa ligne de table NE COMPILE PAS");
 ```
 
-Vérification, **au rapport de tâche** :
-`nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep -E 'js|bind'` → **vide**.
+⚠️ **La première rédaction portait la forme `std::array<OpInfo, kCount>`, et son assertion était
+TAUTOLOGIQUE** — mesuré sous les drapeaux exacts du projet : trois opcodes, deux lignes de table,
+le `static_assert` **passe**. L'opcode surnuméraire recevait `nom == ""` et `operandes == 0` : le
+décodeur avançait d'un cran **de trop peu** et lisait l'octet d'opérande comme l'opcode suivant.
+Flux mal lu, sans plantage, produit **par le garde même** qui devait l'empêcher. La forme retenue
+échoue réellement (`note: the comparison reduces to '(2 == 3)'`). **La même règle vaut pour
+chaque table du jalon** — natifs, noms connus du §5.2, attributs du §12.
+
+Vérification, **au rapport de tâche**, sur les **objets** et non sur l'archive (`ar` ne garde que
+le nom de base, et l'archive contient déjà des homonymes ; un filtre par nom manglé attribuerait
+au J3 un ctor de `common/net.cpp`, qui définit `bind_abstract`) :
+`nm build-release/CMakeFiles/sshos_core.dir/src/web/{js,bind}/*.o | grep _GLOBAL__sub_I_` →
+**vide**, avec une garde de non-vacuité sur la liste des `.o`.
 
 ### 6.4 ⚠️ `ToString` d'un nombre — la fonction qui produit du faux sans planter
 
@@ -601,12 +720,25 @@ ECMA-262 §9.8.1 exige la **plus courte** représentation décimale qui se relit
 `printf("%.17g")` rend `0.30000000000000004` là où la norme veut `0.3` : un rendu **plausible et
 faux**, exactement la classe de défaut que le mode lecture a payée au J2.
 
-**Forme retenue, et elle est exacte** : essayer les précisions 1 à 17 avec `snprintf("%.*g")`,
-garder la **première** dont `strtod` rend le double d'origine, puis reformater selon les seuils
-d'ECMA (notation exponentielle au-delà de 10²¹ et en deçà de 10⁻⁶). C'est la plus courte par
-construction, ça tient en trente lignes, et ça repose sur un `strtod`/`snprintf` correctement
-arrondis — ce que la glibc garantit. **Cas obligatoires** : `0.1+0.2`, `1e21`, `1e-7`, `-0`,
-`NaN`, `Infinity`, `5e-324`, `2^53`, et un aller-retour fuzzé sur 10⁶ doubles aléatoires.
+⚠️ **La première rédaction proposait « les précisions 1 à 17 avec `snprintf`, garder la première
+qui se relit », et la disait « la plus courte par construction ». C'est FAUX**, et rejoué : `%.Pg`
+rend le décimal à P chiffres le plus **proche**, or l'intervalle d'arrondi d'un double est
+**asymétrique aux puissances de deux** — et la glibc arrondit au demi-pair. Résultat :
+`5.9604644775390625e-8` (17 chiffres) pour 2⁻²⁴, là où `5.960464477539063e-8` (16) se relit
+aussi. **46 des 2 098 puissances de deux exactes** ; aucune autre valeur sur un million de tirages.
+Les deux se relisent, les deux sont plausibles, un seul est conforme.
+
+**Forme retenue** : à chaque précision p, tester **trois** candidats à p chiffres — le mantisse
+arrondi et ses voisins ±1 sur le dernier chiffre ; garder le premier p pour lequel l'un d'eux se
+relit, et parmi les valides du même p, celui que §9.8.1 désigne (le plus proche). Puis reformater :
+**exponentiel si n > 21 ou n ≤ −6**, où 10ⁿ⁻¹ ≤ |x| < 10ⁿ — donc `1e21` s'écrit `1e+21` et `1e20`
+s'écrit en entier — et l'exposant **sans zéro de remplissage** (`1e-7`, jamais le `1e-07` de `%g`).
+
+**Cas obligatoires** : `0.1+0.2`, `1e20`, `1e21`, `1e-6`, `1e-7`, `-0`, `NaN`, `Infinity`,
+`5e-324`, `2^53`, **`Math.pow(2,-24)` et `Math.pow(2,-44)`**. ⚠️ **L'aller-retour fuzzé ne suffit
+pas** : il ne teste que la **relecture**, jamais la **longueur**, donc il est aveugle au défaut
+ci-dessus. Il compare la longueur contre une recherche exhaustive, et parcourt **toutes** les
+puissances de deux, pas seulement des tirages.
 
 ---
 
@@ -616,8 +748,8 @@ arrondis — ce que la glibc garantit. **Cas obligatoires** : `0.1+0.2`, `1e21`,
 class Str final : public Cell {
  public:
   [[nodiscard]] size_t length() const;            // UNITÉS UTF-16
-  [[nodiscard]] const char16_t* data() const;     // juste après l'en-tête
-  [[nodiscard]] char16_t at(size_t i) const;      // précondition i < len_
+  [[nodiscard]] const char16_t* units() const;     // juste après l'en-tête
+  [[nodiscard]] char16_t unit_at(size_t i) const;      // précondition i < len_
   [[nodiscard]] uint32_t hash() const;
   [[nodiscard]] bool interned() const;
   static constexpr size_t kMaxLength = 8u * 1024u * 1024u;   // 16 Mio d'octets
@@ -676,7 +808,7 @@ struct CompileError { std::u16string message; uint32_t line = 0, col = 0; };
 - **Rend `nullptr`** sur erreur de syntaxe, sur dépassement de `kMaxNestingDepth`, sur
   dépassement de `kMaxScriptBytes`, ou sur interruption — et `err` est **toujours** renseignée,
   avec ligne et colonne, parce que le message devient une **rangée visible**.
-- ⚠️ **`Lexer::next()` et `AstParser` consultent `Interrupt`** — un jeton, un nœud. Sans ça, un
+- ⚠️ **`Lexer::jeton_suivant()` et `AstParser` consultent `Interrupt`** — un jeton, un nœud. Sans ça, un
   script minifié de 1 Mio est **un seul appel sans une seule consultation** et le moteur cesse de
   répondre pendant toute la compilation. C'est exactement le défaut que `kFeedSlice` existe pour
   fermer côté HTML, réintroduit par la porte neuve.
@@ -758,23 +890,46 @@ d'exécution épuisée »), jamais un SIGSEGV.
 ```cpp
 for (;;) {
   in.poll();                                   // §15 : à CHAQUE instruction
-  if (heap_.pressure()) heap_.collect();       // AVANT le test d'arrêt : un
+  if (heap_.pressure()) heap_.collect_garbage();   // AVANT le test d'arrêt : un
   if (in.stopped()) {                          // script coupé laisse un tas propre
     suspended_ = true;
     return Step::Interrupted;
   }
   if (++steps_ > kMaxSteps) return Step::Aborted;
+  const uint32_t pc_instr = pc_;               // ⚠️ LE POINT DE REPRISE (ci-dessous)
   const Op op = static_cast<Op>(code_[pc_++]);
-  switch (op) { /* exhaustif, -Wswitch -Werror */ }
+  const Step st = executer(op);                // switch exhaustif, -Wswitch -Werror
+  if (st == Step::Pushed || st == Step::Interrupted) pc_ = pc_instr;
+  ...
 }
 ```
+
+⚠️ **« La boucle réexécute la même instruction » ne se fait pas tout seul, et la première
+rédaction ne disait pas comment.** Quand un gestionnaire rend `Pushed` ou `Interrupted`, `pc_` a
+déjà dépassé l'opcode **et ses opérandes** ; sans rembobinage, la passe suivante lirait un octet
+d'opérande comme un opcode, et le `switch` exhaustif exécuterait une instruction arbitraire — en
+silence, en Release. D'où **deux règles**, qui vont ensemble :
+
+1. **`pc_instr` est relevé avant la lecture de l'opcode et restauré sur `Pushed`/`Interrupted`.**
+   Pour une trame **appelante** suspendue sous un appelé, c'est ce `pc_instr` qui est rangé dans
+   la trame (`Frame::pc_reprise`, tracée au §10.2 comme le reste de la trame).
+2. **Un gestionnaire qui peut rendre `Pushed` ou `Interrupted` ne touche ni `sp_` ni le contenu
+   de `[0, sp_)` avant de s'être engagé**, à une exception près, et elle est la clé de la
+   coercition : une valeur **déjà coercée remplace son argument EN PLACE, dans sa case de pile**.
+   Elle est donc **enracinée par la pile**, qui est tracée — c'est ce qui rend sûr le fait qu'une
+   collecte survienne pendant que l'appelé de coercition suivant tourne. Le curseur de la trame
+   dit combien de cases sont déjà converties ; réexécuter l'instruction les **saute**.
+
+Cas : `web_js_an_interrupted_instruction_replays_from_its_first_byte`, qui interrompt en plein
+`CallMethod` à opérande multi-octets, **en mode torture**, et vérifie que les effets de bord de la
+coercition ne sont ni perdus ni rejoués.
 
 Conséquences, toutes charge-portantes :
 
 - **La fenêtre entre « un natif est sur la pile C++ » et « une collecte peut démarrer » est de
   ZÉRO instruction.** `Heap::new_*()` **ne collecte jamais** : il alloue, compte, et pose
-  `pressure_`. Vérifiable : `collect()` est **privée**, un seul appelant,
-  `grep -rn "\.collect()" src/web/` rend **une** ligne.
+  `pressure_`. Vérifiable : `collect_garbage()` est **privée**, un seul appelant,
+  `grep -rn "\.collect_garbage()" src/web/` rend **une** ligne.
 - **Aucun `HandleScope`, aucun `Rooted<T>`** pour l'enracinement **transitoire**. Un natif peut
   tenir un `js::Obj*` dans un local C++ à travers plusieurs allocations. Cette simplification
   supprime **en bloc** la famille de bogues la plus fournie de tout moteur JS.
@@ -812,16 +967,27 @@ C'est la règle qui tient toute la décision 2, et elle vaut **au-delà** de la 
 > rend `Step::Pushed`**. La boucle réexécute **la même instruction** au retour de l'appelé, et un
 > **curseur** dans la trame dit ce qui est déjà fait.
 
-La liste est close, et chaque entrée a une raison mesurable :
+La liste est close, et chaque entrée a une raison mesurable. ⚠️ **La première rédaction la
+déclarait close avec trois trous** (revue du 6 septembre) : l'opérande gauche de `in`, l'appel
+d'un natif C++, et les quatre intégrées qui **exécutent** du code (`eval`, `Function`, `call`,
+`apply`). Les voici, à leur place :
 
 | Opcode | Ce qui peut appeler du JS |
 |---|---|
-| `GetProp` / `GetElem` | un **accesseur** `get` |
-| `SetProp` / `SetElem` | un accesseur `set` |
-| `ToPrimitive` (donc `+`, `==`, `<`, `ToStringOp`, `ToNumberOp`) | `valueOf` / `toString` définis en JS |
-| `CallMethod` vers le pont | la **coercition des arguments** : `host.cpp` exige des `std::string`, donc `document.write(42)` doit passer par `ToString`, et `ToString` d'un objet **est du JavaScript utilisateur** |
+| `GetProp` / `GetElem` | un **accesseur** `get` ; et pour `GetElem`, la conversion de la **clé calculée** (`o[k]` avec `k` objet) |
+| `SetProp` / `SetElem` | un accesseur `set` ; la clé calculée |
+| `In` | ⚠️ ES5.1 coerce l'opérande **gauche** : `({toString: f}) in o` exécute `f`. Sans ça la clé devient `"[object Object]"` et `in` rend `false` en silence |
+| `ToPrimitive` (donc `+`, `==`, `<`, `ToStringOp`, `ToNumberOp`) | `valueOf` / `toString` définis en JS. ⚠️ **L'ordre de coercition suit TOUJOURS la source** : `a > b` est `b < a` avec `LeftFirst = false`, et l'implémentation évidente (« échanger les opérandes ») coercerait dans l'ordre inverse — un effet de bord dans le mauvais ordre, sans exception |
+| `Call` / `CallMethod` **vers un natif C++** | la coercition de ses **arguments** et de son **receveur** (§9.5) : `String.prototype.indexOf.call({toString: f}, "b")` fait `ToString(this)` **avant** d'entrer dans le natif, et `.call`/`.apply` rendent le receveur dynamique — **aucun `ToStringOp` émis à la compilation ne peut la couvrir** |
+| `Call` / `CallMethod` **vers une méthode du pont** | la coercition des arguments, selon la spécification que **le pont** rend (`Foreign::arg_spec`, §13.1) — une méthode du pont n'est **pas** un `NativeEntry` |
+| `Call` vers **`eval`, `Function`, `Function.prototype.call`, `.apply`** | elles **exécutent** du code. Ce ne sont **ni** des natifs C++ **ni** des intégrées auto-hébergées (`apply` sans `...` exige `apply` ; `eval` exige le compilateur) : le **répartiteur les reconnaît** et pousse lui-même la trame. `apply` lit `length` et les index de son tableau, qui peuvent être des accesseurs : même mécanisme de curseur |
 | `New` | le constructeur |
 | `ForInNext` | rien au J3, mais l'entrée existe pour que le J4 ne la rouvre pas |
+
+**N'y figurent PAS, et pourquoi** : `DeleteProp` — `[[Delete]]` n'appelle jamais de code
+utilisateur, seule sa clé calculée peut le faire, et elle passe par `ToStringOp` émis avant ;
+`InstanceOf` — il lit `F.prototype`, que ES5.1 pose **non configurable** sur toute fonction, donc
+jamais un accesseur (§12.9).
 
 ⚠️ **Si `to_host_value()` appelait `ToString`, on aurait une récursion C++ à travers la virtuelle
 du pont** — une `Vm` imbriquée, `Interrupt` inconsultable pendant toute sa durée, imbrication non
@@ -834,18 +1000,45 @@ deux SIGSEGV par récursion. La coercition est donc un **opcode**, jamais un uti
 document.write({ toString: function () { document.write("<i>a"); return "<b>b"; } });
 ```
 
-Les deux écritures, **dans l'ordre**, **sans une seule trame C++ de plus**.
+Les deux écritures, **dans l'ordre**, **sans une seule trame C++ de plus**. ⚠️ Il n'est écrivable
+**que** parce que `write` déclare `ToString` sur son argument dans la table du pont (§13.7) : sans
+porteur de cette spécification, il n'y avait que deux issues fausses — coercer tous les arguments
+de toutes les méthodes (et `appendChild(n)` recevrait une chaîne), ou n'en coercer aucun (et
+`document.write(42)` lèverait).
 
 ### 9.5 Le corollaire : un natif C++ ne peut JAMAIS appeler du JavaScript
 
 C'est l'invariant qui rend la règle précédente vérifiable plutôt qu'aspirationnelle.
 
-- Les arguments d'un natif sont **déjà coercés** quand il les reçoit : `NativeEntry` porte une
-  **spécification de coercition** par argument (`None`, `ToString`, `ToNumber`, `ToObject`), et
-  c'est le **répartiteur** qui l'applique, avec le mécanisme du §9.4.
+- Les arguments **et le receveur** d'un natif sont **déjà coercés** quand il les reçoit :
+  `NativeEntry` porte une **spécification de coercition** pour `this` et pour chaque argument
+  (`None`, `ToString`, `ToNumber`, `ToObject`), et c'est le **répartiteur** qui l'applique, avec le
+  mécanisme du §9.4. La même énumération sert à `Foreign::arg_spec` (§13.1) : **un seul
+  vocabulaire**, deux porteurs.
 - Les intégrées qui prennent un **rappel** ne sont pas des natifs C++ : elles sont **écrites en
   JavaScript** (§12.3).
-- Vérification mécanique : `grep -rn "push_frame" src/` → `vm.cpp` seul.
+- `eval`, `Function`, `call` et `apply` ne sont ni l'un ni l'autre : le **répartiteur** les traite
+  (§9.4, et §12.1 pour la table complète). Aucun natif ne rend une « trame à pousser » —
+  `Completion` reste **fermé** à ce cas, délibérément.
+- Vérification mécanique : `grep -rn "push_frame" src/` → `vm.cpp` seul. Elle reste **exacte**
+  avec les quatre ci-dessus, puisque `push_frame` est privée de `Vm`.
+
+```cpp
+// src/web/js/native.hpp -- DÉCLARÉ ICI, et c'est la seule définition.
+enum class Coerce : uint8_t { None, ToString, ToNumber, ToObject };
+using Native = Completion (*)(Vm& vm, const Value& self, const Value* argv,
+                              size_t argc, Interrupt& in);
+struct NativeEntry {
+  std::u16string_view nom;
+  Native              fn;
+  uint8_t             arite;
+  Coerce              receveur;           // ToObject pour String.prototype.*, etc.
+  std::array<Coerce, 7> arguments;        // 7 : Date.UTC et new Date(y,m,d,h,mi,s,ms)
+  Coerce              reste;              // au-delà : Math.max(...), concat(...), push(...)
+};
+inline constexpr NativeEntry kNatives[] = { /* … */ };          // taille déduite (§6.3)
+inline constexpr size_t kNativeCount = std::size(kNatives);
+```
 
 ---
 
@@ -878,7 +1071,15 @@ class Heap {
   [[nodiscard]] Obj* new_object(Obj* prototype);
   [[nodiscard]] Arr* new_array(size_t n);
   [[nodiscard]] Obj* new_foreign(Foreign* c, ForeignRef payload, Obj* prototype);
+  // ⚠️ QUATRE FABRIQUES DE Fun, UNE PAR FORME DU §6.2. La première rédaction n'en
+  // déclarait qu'une : la colonne C++ entière du §12.1, `bind` et chaque méthode
+  // du pont n'avaient aucun moyen d'être allouées, et deux tâches l'auraient
+  // inventé chacune de leur côté. `new_foreign()` ne convient pas : il rend un
+  // Obj*, et `typeof` doit rendre "function" par TEST DE TYPE (§6.2).
   [[nodiscard]] Fun* new_function(Chunk* ch, uint32_t entree, Obj* portee);
+  [[nodiscard]] Fun* new_native(const NativeEntry* e, Obj* prototype);
+  [[nodiscard]] Fun* new_bound(Fun* cible, Value this_lie, const Value* argv, size_t argc);
+  [[nodiscard]] Fun* new_foreign_method(Foreign* c, ForeignRef payload, Str* nom);
   [[nodiscard]] Chunk* new_chunk();
   [[nodiscard]] Regex* new_regex(RegexProgram prog, uint8_t drapeaux);
   [[nodiscard]] Box*   new_box(Value prim, BoxClass k);
@@ -906,9 +1107,19 @@ class Heap {
   [[nodiscard]] size_t live_bytes_for_tests() const;
   [[nodiscard]] size_t collections_for_tests() const;
   void set_gc_stress_for_tests(bool on);
+
+  // LE SECOND POINT DE COLLECTE, HORS EXÉCUTION (§10.4 bis). PUBLIC, MAIS IL
+  // REFUSE -- rend faux, ne collecte pas -- si une Vm quelconque de ce tas est
+  // dans dispatch() : le compteur `en_execution_` est tenu par Vm à l'entrée et
+  // à la sortie de dispatch(). ⚠️ PAS un `friend class bind::WindowHeap` : web/js
+  // nommerait alors un type de web/bind, l'arête que le jalon interdit.
+  [[nodiscard]] bool collect_when_idle();
  private:
-  friend class Vm;      // ⚠️ collect() EST PRIVÉE, ET C'EST LE GARDE : un seul
-  void collect();       // appelant, dans le point de sûreté.
+  // ⚠️ collect_garbage() EST PRIVÉE, ET C'EST LE GARDE : un seul appelant DE
+  // L'EXÉCUTION, dans le point de sûreté.
+  friend class Vm;
+  void collect_garbage();
+  uint32_t en_execution_ = 0;
 };
 [[nodiscard]] bool is_marked(const Cell* c);
 ```
@@ -927,8 +1138,9 @@ class Heap {
 
 **Phase 1, les sources :**
 
-1. **`js::Vm::trace_roots()`** — la pile d'opérandes `[0, sp_)`, chaque `Frame` (portée, `this`,
-   chunk, curseurs), l'exception en vol, et l'**objet global du document**.
+1. **`js::Vm::trace_roots()`** — la pile d'opérandes `[0, sp_)` (donc les arguments **déjà
+   coercés**, qui y sont écrits en place, §9.2), chaque `Frame` (portée, `this`, chunk,
+   `pc_reprise`, curseurs), l'exception en vol, et l'**objet global du document**.
 2. **`bind::DomBridge::trace_roots()`** — `node_proto_`, `doc_proto_`, et les atomes en cache.
 3. **`bind::WindowHeap::trace_roots()`** — le `Chunk` d'amorce des natifs auto-hébergés (§12.3),
    partagé par tous les documents de la fenêtre.
@@ -941,11 +1153,23 @@ lignes. Le point unique supprime l'enracinement **transitoire** (une valeur qui 
 une allocation dans le même natif). Il ne supprime **pas** l'enracinement **persistant** : tout
 pointeur de cellule tenu par un **membre C++** à travers plusieurs instructions.
 
-**Le garde, vérifiable par `grep`, et il est au plan** :
+**La règle, qui se vérifie à la relecture** :
 
-> **Tout membre C++ de type `js::Cell*` (ou dérivé) doit apparaître dans un `trace_roots()`.**
-> `grep -rn "js::\(Obj\|Str\|Fun\|Chunk\|Arr\|Regex\|Box\|Cell\)\* *[a-z_]*_;" src/web/bind/`
-> et comparaison avec le corps de `trace_roots()`, au même titre que le garde `_GLOBAL__sub_I_`.
+> **Toute cellule tenue par un membre C++ est soit tracée dans un `trace_roots()`, soit derrière
+> un `WeakHolder` — et le commentaire du membre dit lequel.**
+
+**Le filet par `grep`, et il est GROSSIER** : la première rédaction le présentait comme une preuve,
+et la revue l'a mesuré à **une forme de membre trouvée sur cinq** — il ratait `js::Value global_;`
+(alors que `Value` porte un `Cell*` dans son union), tout **conteneur**
+(`std::vector<js::Str*> atomes_`, que ce paragraphe exige pourtant de tracer), et la déclaration
+groupée. Forme élargie, sur les **deux** modules :
+
+```
+grep -rnE 'js::(Obj|Str|Fun|Chunk|Arr|Regex|Box|Cell|Value)\b[^;=()]*_;' src/web/js/ src/web/bind/
+```
+
+**Elle reste un filet, pas une preuve.** La preuve est le §10.3 — le mode torture sous ASan sur
+toute la campagne — et le §22 n° 6 ne doit citer que lui.
 
 ### 10.3 Le mode torture n'est pas facultatif
 
@@ -970,7 +1194,7 @@ ce qui rend `var d = p.removeChild(c); …; p.appendChild(d);` légitime.
 4. `map_status(StaleHandle)` → `ForeignStatus::Stale` → le pont **LÈVE** un `TypeError` (« nœud
    détruit »). **JAMAIS `undefined`** — rendre `undefined` ferait de la destruction d'un nœud un
    silence lisible.
-5. `enumerate()` rend `Stale` **lui aussi** — c'est pour ça qu'il rend un statut et non un `bool`
+5. `foreign_enumerate()` rend `Stale` **lui aussi** — c'est pour ça qu'il rend un statut et non un `bool`
    (§13.2).
 6. **L'enveloppeur SURVIT** tant que JS le référence : `typeof n === "object"` reste vrai,
    `n === n` reste vrai, seule toute lecture ou tout appel lève. Il part au premier balayage.
@@ -990,6 +1214,33 @@ neuf » devient vraie pour toujours. Cas :
 `web_dom_a_slot_at_max_generation_is_retired_not_recycled`, avec
 `set_gen_for_tests()` pour l'atteindre sans quatre milliards de tours.
 
+### 10.4 bis ⚠️ Collecter AVANT qu'un document neuf n'alloue
+
+La première rédaction n'avait **aucun** point de collecte hors de `Vm::dispatch()`. Avec un tas
+**par fenêtre** (§4.4), ça a une conséquence que le §4.4 ne nommait pas : tout ce qu'un document
+neuf alloue **avant sa première instruction** — l'objet global, les prototypes, les fonctions
+instanciées depuis l'amorce, puis la compilation du script — se fait sur un tas qu'aucune collecte
+n'a vidé **depuis la fin du dernier script de l'onglet voisin**. Si celui-ci l'a laissé près du
+plafond, majoritairement en déchets, `new_object()` rend `nullptr` **pendant le constructeur** de
+`PageBindings`, qui n'a aucun canal pour le dire.
+
+**Correctif, en deux lignes :**
+
+1. **`Heap::collect_when_idle()`**, appelée par `WindowHeap` une fois en tête de la construction
+   de `PageBindings`. Elle **refuse** si une `Vm` de ce tas est dans `dispatch()` — le compteur
+   `en_execution_` rend la propriété « une collecte ne survient jamais pendant qu'un natif tient
+   un `Cell*` nu » **vérifiée à l'exécution**, pas seulement par discipline. Vérifiable aussi par
+   `grep` : `collect_when_idle` a **un** appelant de production, dans `window_heap.cpp`. « Un seul point de sûreté » reste vrai **de l'exécution** — la même
+   distinction que le §15.1 fait pour `Interrupt`.
+2. **Un canal d'échec** : si, même après collecte, la construction ne peut pas allouer,
+   `PageBindings` naît **dégradé** (`ready() == false`), et `HtmlPage` rend
+   `ScriptOutcome::Aborted` (« tas de la fenêtre plein ») **au lieu de déréférencer un global nul**.
+
+Cas : `web_bind_a_full_window_heap_yields_a_named_row_for_the_next_document` — deux documents,
+remplir le tas depuis le premier, construire le second, vérifier une **rangée nommée** et pas un
+SIGSEGV. Réserve : ne mord que si les plafonds sont atteints, et ils sont **non mesurés** (§16.1) ;
+`set_limits_for_tests()` rend le cas écrivable aujourd'hui.
+
 ### 10.5 La table d'enveloppeurs est FAIBLE — le marché, dit en entier
 
 **Ce que ça achète** : les cycles `JS → enveloppeur → fermeture → JS` sont ramassés — ils vivent
@@ -999,7 +1250,7 @@ borné par `Document::kMaxNodes` = 2²⁰ ; `for (var i=0;i<200000;i++) document
 en ferait une fuite dans un tas plafonné.
 
 **Ce que ça coûte** : un état posé sur un enveloppeur que plus rien ne tient ne survit pas à une
-collecte. **C'est précisément pourquoi les expandos sont interdits au J3** (§13.4) : la table
+collecte. **C'est précisément pourquoi les expandos sont interdits au J3** (§13.3) : la table
 faible redevient *saine par construction*, un enveloppeur n'a plus aucun état à perdre, il est
 intégralement reconstructible depuis le `NodeId`, et la purge cesse d'être observable.
 
@@ -1081,6 +1332,17 @@ ont donc chacun leur cas :
    toujours sur `"b"`.
 3. **L'alternance est ORDONNÉE, pas la plus longue** : `/a|ab/.exec("ab")[0] === "a"`.
 4. **Une rétro-référence vers une capture non définie matche le vide**, elle n'échoue pas.
+5. ⚠️ **Le sort des captures d'une anticipation dépend de son signe** (ES5.1 §15.10.2.8) : celles
+   d'un `(?=…)` **survivent** (seule la position est restaurée), celles d'un `(?!…)` sont
+   **annulées**. Deux comportements opposés pour deux instructions qui ne diffèrent que d'un bit.
+   `/(?=(a))/.exec("a")[1] === "a"` ; `/(?!(a))b/.exec("b")[1] === undefined`.
+6. ⚠️ **Une anticipation réussie est ATOMIQUE** : ses points de choix internes sont **jetés**,
+   on n'y revient jamais en arrière. `/(?=(a|ab))\1c/.test("abc") === false` — si `LookEnd` ne
+   tronque pas la pile jusqu'à sa marque, ce motif rend `true`. C'est **le** piège classique d'un
+   automate à pile explicite partagée, et il rend un résultat plausible et faux.
+
+(La première rédaction n'en écrivait que quatre ; la revue du 6 septembre a ajouté les deux
+derniers, rejoués. test262 §15.10 les attraperait, mais une règle s'écrit avant d'être testée.)
 
 ### 11.3 Le programme compilé, et la machine qui l'exécute
 
@@ -1102,7 +1364,23 @@ garde le programme en O(taille du motif).
 ⚠️ **La pile de retour arrière est explicite, et c'est la même raison qu'au §9** : une machine de
 retour arrière écrite récursivement meurt sur `/(((((…)))))/ ` ou sur une longue alternance. Le
 dépôt a **deux SIGSEGV par récursion** à son actif. Les anticipations, qui sont des
-sous-appariements, poussent une **marque** sur la même pile plutôt qu'un cadre C++.
+sous-appariements, poussent une **marque** sur la même pile plutôt qu'un cadre C++ — et
+`LookEnd` **tronque la pile jusqu'à cette marque** (point 6 du §11.2).
+
+⚠️ **ET L'ANALYSEUR DU MOTIF, LUI AUSSI, DOIT ÊTRE BORNÉ — la première rédaction ne fermait que
+le côté qui meurt EN SECOND.** Pour apparier `/(((…)))/` il faut d'abord le **compiler**. Et
+`kMaxScriptBytes` ne protège de rien ici : `new RegExp(source)` compile un motif construit **à
+l'exécution** — `new RegExp(new Array(1e6).join("("))` tient dans un script de quarante octets. Le
+§24.6 désigne l'analyseur de motifs comme la cible de fuzz la plus rentable du jalon : **il
+trouverait le troisième SIGSEGV par récursion du dépôt.** D'où deux bornes, à l'entrée :
+
+| Borne | Valeur | Dépassement |
+|---|---|---|
+| `js::kMaxNestingDepth` (la **même** que l'analyseur de script et JSON, §5.5) | 256 niveaux de groupes | `SyntaxError` **nommée** |
+| `js::kMaxPatternBytes` | 64 Ki unités de source de motif | `SyntaxError` **nommée** — avant toute analyse |
+
+Cas obligatoire : `new RegExp(new Array(100001).join("("))` → refus nommé, **jamais un
+plantage**, y compris sous `-O0` + ASan, où les trames sont bien plus grosses.
 
 ### 11.4 ⚠️ Le retour arrière catastrophique — l'écart avec la norme, déclaré
 
@@ -1205,8 +1483,18 @@ devenir une machine à états écrite à la main, et il y en a une quinzaine.
 | `Number.prototype.{toFixed, toPrecision, toString(radix)}`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` | pure arithmétique |
 | `Math.*` | idem |
 | `RegExp.prototype.{exec, test}` | §11 |
-| `Date.prototype.*` | §12.5 |
+| `Date.prototype.*` | §12.6 |
 | `encodeURIComponent` et sa famille | pure manipulation d'octets |
+
+| **Ni l'un ni l'autre : le RÉPARTITEUR** | Pourquoi |
+|---|---|
+| `eval` (direct et indirect), `Function` / `new Function` | elles **compilent puis exécutent** : elles exigent le compilateur, et aucune intégrée en JavaScript ne peut l'appeler |
+| `Function.prototype.call`, `.apply` | elles **appellent** une fonction avec un receveur et des arguments choisis à l'exécution ; `apply` sans `...` ne s'écrit pas en JavaScript sans `apply` lui-même, et il lit `length` et les index de son tableau, qui peuvent être des accesseurs |
+
+Ces quatre-là sont reconnues par `vm.cpp`, qui pousse **lui-même** la trame (§9.4). Elles ne
+rendent jamais une « trame à pousser » par `Completion` — ce canal reste **fermé** à un natif, et
+c'est ce qui garde le `grep push_frame` exact. `bind` n'y est pas : c'est une **forme de cellule**
+`Fun` (§6.2), allouée par `new_bound()` (§10), dont l'appel passe par le chemin ordinaire.
 
 ⚠️ **Les arguments d'un natif C++ arrivent DÉJÀ COERCÉS.** `NativeEntry` porte une spécification
 par argument (`None`, `ToString`, `ToNumber`, `ToObject`), appliquée par le **répartiteur** avec
@@ -1214,16 +1502,21 @@ le mécanisme du §9.4. Un natif n'appelle donc jamais `ToString`, et la vérifi
 `grep` : `push_frame` n'apparaît que dans `vm.cpp`.
 
 ⚠️ **`Interrupt&` est dans la signature de TOUS les natifs**, y compris ceux qui n'en ont pas
-besoin : un natif qui boucle (`join`, `repeat`, `split`, concaténation) ne **peut pas** être écrit
+besoin : un natif qui boucle (`String.prototype.{indexOf, toUpperCase, trim}`, `split` à
+séparateur chaîne, `encodeURIComponent`, le sérialiseur de chaîne de `JSON.stringify`) ne **peut
+pas** être écrit
 sans l'avoir sous la main. **La discipline devient une signature** — c'est le même geste que
 `Mutation` comme porte d'écriture unique du DOM.
 
-### 12.2 Le refus nommé d'une intégrée absente
+### 12.2 Le refus nommé d'une intégrée absente — un message, pas une propriété
 
-Chaque prototype intégré porte une entrée pour **chaque nom d'ES5.1 non implémenté**, pointant
-vers **un seul** natif paramétré par son nom, qui lève un `TypeError` nommé. C'est **une table**,
-pas cent fonctions ; elle est `inline constexpr` ; et c'est elle qui rend la liste des manques
-**mécaniquement énumérable**, donc vérifiable par un cas au lieu d'une relecture.
+Forme retenue au §5.2, et la raison y est : **aucune entrée-souche n'est posée sur un prototype**,
+parce qu'une souche est une propriété, qu'elle rendrait `if (Array.prototype.find)` vrai et
+empêcherait le polyfill de s'installer. La table `inline constexpr` des noms postérieurs à ES5.1
+(prototype, nom, édition qui l'introduit) n'est lue **que** par la rédaction du message d'un
+`TypeError` « n'est pas une fonction » ou d'un `ReferenceError` sur un global. Taille déduite de
+l'initialisateur (§6.3). Deux cas : `[].find(f)` lève un `TypeError` **qui nomme**
+`Array.prototype.find` et le jalon ; `typeof Map === "undefined"` est **vrai** et ne lève rien.
 
 ### 12.3 Le `Chunk` d'amorce — écrit une fois, compilé une fois par fenêtre
 
@@ -1274,18 +1567,26 @@ struct Clock {
 struct RealClock final : Clock { /* system_clock + localtime_r */ };
 ```
 
-- ⚠️ **`common::Platform` n'est PAS réutilisée**, bien qu'elle porte déjà `now()`. Elle porte
+- ⚠️ **La `Platform` de `common/platform.hpp` (`sshos::Platform`) n'est PAS réutilisée**, bien
+  qu'elle porte déjà `now()`. Elle porte
   aussi **`read_file()`** : l'injecter donnerait au moteur JavaScript une capacité de lecture de
   fichiers, dans le module dont la thèse entière est *« `eval("1+2")` se teste sans arbre, sans
   réseau, sans processus »*. Une couture étroite coûte quinze lignes ; une couture large coûte
   l'argument.
-- **`RealClock` est l'argument par défaut du constructeur ; l'implémentation déterministe
-  n'existe QUE dans `tests/`** — c'est le patron que le §15.6 du maître impose, et le précédent
-  est `GoldenPlatform`, qui vit dans `test_golden.cpp` et pas dans `src/`. **Un cas assère que le
-  défaut est bien `RealClock`.**
+- **`RealClock` est l'argument par défaut du constructeur de `PageBindings`** (§13.6 — la
+  première rédaction disait « du constructeur » sans en nommer aucun, et aucun constructeur déclaré
+  n'avait ce paramètre). L'implémentation déterministe n'existe **QUE dans `tests/`** — c'est le
+  patron que le §15.6 du maître impose, et le précédent est `GoldenPlatform`, qui vit dans
+  `test_golden.cpp` et pas dans `src/`. ⚠️ Le défaut est rendu par `js::real_clock()`, une
+  **statique locale de fonction**, jamais une globale (§3.3). Cas :
+  `web_js_the_default_clock_is_the_real_one`.
 - Le fuseau vient de l'environnement du processus moteur, via `localtime_r`. `tests/` le fige avec
-  `TzGuard` — ⚠️ qui existe **déjà** dans `test_golden.cpp` et dont le maître note qu'il en existe
-  déjà des copies : **le partager, pas en écrire une troisième.**
+  `TzGuard` — ⚠️ qui existe **déjà en deux copies** (`tests/test_golden.cpp:69`,
+  `tests/test_session.cpp:122`, vérifié par `grep -rn "class TzGuard" tests/`), et dont les deux
+  copies ont **déjà commencé à diverger**. **Le partager, pas en écrire une troisième.** (La
+  première rédaction attribuait ce constat « au maître », qui nomme `TzGuard` une fois et ne dit
+  rien de copies : une **citation inventée**, le défaut n° 2 du J2, dans le document qui dit ne pas
+  le répéter. Le fond était juste ; l'autorité invoquée ne l'était pas.)
 - **Aucune base de fuseaux n'est embarquée.** Si `/etc/localtime` est absent, le décalage est nul
   et `getTimezoneOffset()` rend `0` — observable, pas silencieux.
 - L'analyse de dates couvre le format **ISO 8601 d'ES5.1 §15.9.1.15** ; les autres formats sont
@@ -1309,7 +1610,10 @@ struct KernelRandom final : RandomSource { /* getrandom(2) */ };
 document, pas un par `Math.random()` ; et un test qui pose la graine obtient une suite
 **reproductible**, ce qu'un tirage direct ne donnerait jamais. ⚠️ **Le seam d'aléa est dangereux**
 (le maître le dit) : l'implémentation réelle est le **défaut**, la déterministe n'existe que dans
-`tests/`, et un cas assère que le défaut est bien la source du noyau.
+`tests/`, et un cas assère que le défaut est bien la source du noyau
+(`web_js_the_default_random_source_is_the_kernel_one`). Le défaut est `js::kernel_random()`,
+statique locale de fonction, **second paramètre à défaut du constructeur de `PageBindings`**
+(§13.6).
 
 ### 12.8 `console`
 
@@ -1323,6 +1627,21 @@ une **virtuelle sur `Page`** → `RendererCore` écrit au `Journal`. La virtuell
 
 ⚠️ **Sans la borne, une boucle qui journalise détruit le mode lecture** — c'est la décision 6, et
 elle est mécanique ici, pas une consigne.
+
+### 12.9 Les attributs porteurs des propriétés intégrées
+
+Une seule colonne de ce tableau protège un invariant de sûreté, et c'est pour elle qu'il existe :
+**une propriété non configurable ne peut pas devenir un accesseur**, donc un natif C++ qui la lit
+ne peut pas, par elle, se retrouver à exécuter du JavaScript (§9.5).
+
+| Propriété | `writable` | `enumerable` | `configurable` | Ce qui dépend de l'attribut |
+|---|---|---|---|---|
+| `lastIndex` d'une `RegExp` | oui | non | **non** | `RegExp.prototype.exec`, natif C++, la lit et l'écrit ; configurable, elle pourrait devenir un accesseur JS |
+| `prototype` d'une fonction | oui | non | **non** | `instanceof` la lit sans entrer dans la table du §9.4 |
+| `length` d'une fonction | non | non | non | — |
+| `length` d'un tableau | oui | non | **non** | la sémantique magique d'`Arr` (§6.2) |
+
+Un cas par ligne : `Object.defineProperty(re, "lastIndex", {get: f})` lève un `TypeError`, etc.
 
 ---
 
@@ -1342,7 +1661,7 @@ interfaces abstraites se font donc face, et `web/bind` est le seul endroit où e
 // Un void* aurait marché et aurait été PIRE : un pointeur périmé n'est pas
 // détectable, une poignée {index, gen} l'est.
 struct ForeignRef { uint64_t bits = 0;
-                    [[nodiscard]] constexpr bool valid() const { return bits != 0; }
+                    [[nodiscard]] constexpr bool is_set() const { return bits != 0; }
                     bool operator==(const ForeignRef&) const = default; };
 
 // ⚠️ SIX VALEURS, MIROIR EXACT DE dom::HostStatus, ET LA CORRESPONDANCE EST
@@ -1354,9 +1673,9 @@ class Foreign {
   virtual ~Foreign() = default;
   // NON-const, LES TROIS PREMIÈRES : `get` ALLOUE (elle fabrique l'enveloppe du
   // nœud que firstChild rend). Une const ici mentirait.
-  [[nodiscard]] virtual ForeignStatus get(Vm&, ForeignRef, Str* nom, Value& out) = 0;
-  [[nodiscard]] virtual ForeignStatus set(Vm&, ForeignRef, Str* nom, Value v) = 0;
-  [[nodiscard]] virtual ForeignStatus call(Vm&, ForeignRef, Str* nom,
+  [[nodiscard]] virtual ForeignStatus foreign_get(Vm&, ForeignRef, Str* nom, Value& out) = 0;
+  [[nodiscard]] virtual ForeignStatus foreign_set(Vm&, ForeignRef, Str* nom, Value v) = 0;
+  [[nodiscard]] virtual ForeignStatus foreign_call(Vm&, ForeignRef, Str* nom,
                                            const Value* argv, size_t argc, Value& out) = 0;
   // ⚠️ IL REND UN STATUT, PAS UN bool : property_names()/method_names() rendent
   // `{}` sur une poignée morte, donc un bool ferait de `for (var k in
@@ -1366,14 +1685,22 @@ class Foreign {
   // DEUX VECTEURS, PAS UN, ET C'EST host.cpp QUI LE DÉCIDE : `get` rend
   // NoSuchProperty sur "appendChild" et `call` rend NoSuchProperty sur
   // "nodeType". Un vecteur unique rendrait l'oracle O7 faux sur CHAQUE nom.
-  [[nodiscard]] virtual ForeignStatus enumerate(ForeignRef, std::vector<Str*>& proprietes,
+  [[nodiscard]] virtual ForeignStatus foreign_enumerate(ForeignRef, std::vector<Str*>& proprietes,
                                                 std::vector<Str*>& methodes) = 0;
+  // ⚠️ LA COERCITION DES ARGUMENTS D'UNE MÉTHODE ÉTRANGÈRE, ET LA PREMIÈRE
+  // RÉDACTION N'AVAIT AUCUN PORTEUR POUR ELLE. Une méthode du pont n'est pas un
+  // NativeEntry : sans cette virtuelle, le répartiteur ne pouvait que tout
+  // coercer (et appendChild(n) recevrait une chaîne) ou rien (et
+  // document.write(42) lèverait). Consultée par le RÉPARTITEUR (§9.4) AVANT de
+  // pousser la trame de coercition -- jamais par le pont lui-même, qui
+  // n'appelle jamais de JavaScript (§13.4). Même vocabulaire que NativeEntry.
+  [[nodiscard]] virtual Coerce arg_spec(ForeignRef self, Str* nom, size_t i) const = 0;
   [[nodiscard]] virtual std::u16string_view last_error() const = 0;
   [[nodiscard]] virtual std::string_view class_name() const = 0;
 };
 ```
 
-**Ordre de résolution d'un `get`** : propriétés propres → `foreign_class()->get()` → si
+**Ordre de résolution d'un `get`** : propriétés propres → `foreign_class()->foreign_get()` → si
 `NoSuchProperty`, **chaîne de prototypes** → `undefined`. C'est **exactement** ce pour quoi
 `HostStatus::NoSuchProperty` a été créé au J2 (« sans elle l'interprète ne peut pas remonter une
 chaîne de prototypes et `in` ne marche pas ») : elle veut dire **continue**, et n'est **jamais**
@@ -1381,10 +1708,14 @@ rendue au script.
 
 ### 13.2 La moitié « liant » — `DomBridge`
 
-`src/web/bind/dom_bridge.hpp` est **le seul fichier du dépôt qui inclue à la fois `web/js` et
-`web/dom`**. ⚠️ **Cette phrase n'est vérifiée par rien** dans `couches.py`, qui raisonne par
-couche et jamais par fichier : elle vaut un `grep -l` de trois lignes dans la liste de
-vérification (§25.3), ou elle n'est qu'une phrase.
+**Les seuls fichiers du dépôt qui incluent à la fois `web/js` et `web/dom` sont sous
+`src/web/bind/`.** La première rédaction disait « `dom_bridge.hpp` seul » : **faux**, et le §13.6
+la contredisait — `PageBindings` tient `dom::DomHost host_` **et** `js::Vm vm_` **par valeur**, donc
+`bindings.hpp` voit les deux côtés aussi. (Mesuré par la revue : le compte **forcé** est de deux
+en-têtes, `dom_bridge.hpp` et `bindings.hpp` ; `convert.hpp` peut s'en passer par déclarations
+anticipées, et les `.cpp` y entreront de toute façon.) ⚠️ **Cette phrase n'est vérifiée par rien**
+dans `couches.py`, qui raisonne par couche et jamais par fichier : elle vaut la commande n° 6 du
+§25.3, ou elle n'est qu'une phrase.
 
 ```cpp
 class DomBridge final : public js::Foreign, public js::RootSource, public js::WeakHolder {
@@ -1404,10 +1735,10 @@ class DomBridge final : public js::Foreign, public js::RootSource, public js::We
 
   // LES DEUX MOITIÉS DE LA POIGNÉE : static, PURES, testées par ALLER-RETOUR
   // sur un NodeId fuzzé.
-  // ⚠️ kNullNode -> bits == 0, donc ForeignRef::valid() et NodeId::valid()
+  // ⚠️ kNullNode -> bits == 0, donc ForeignRef::is_set() et NodeId::valid()
   // disent la même chose SUR LES POIGNÉES QUE LE PONT PRODUIT. Elles ne le
   // disent PAS sur un NodeId{5,0} fabriqué à la main : pack le rend non nul.
-  // La forme sûre est donc `unpack(r).valid()`, jamais `r.valid()`.
+  // La forme sûre est donc `unpack(r).valid()`, jamais `r.is_set()`.
   static_assert(sizeof(dom::NodeId) == 8);
   [[nodiscard]] static constexpr js::ForeignRef pack(dom::NodeId n);
   [[nodiscard]] static constexpr dom::NodeId    unpack(js::ForeignRef r);
@@ -1438,7 +1769,7 @@ droit dedans. En **lecture**, `NoSuchProperty` veut dire « continue ». En **é
 **pas** de sens naturel.
 
 **Décision : les propriétés d'expansion sur un enveloppeur de nœud sont INTERDITES au J3.**
-`DomBridge::set` sur un nom inconnu rend `Throws`, avec le message « propriété inconnue sur Node :
+`DomBridge::foreign_set` sur un nom inconnu rend `Throws`, avec le message « propriété inconnue sur Node :
 les propriétés d'expansion n'existent pas au jalon 3 ».
 
 **La raison est structurelle** : la table d'enveloppeurs est **faible** (§10.5), donc un expando
@@ -1515,8 +1846,20 @@ class PageBindings {
   // (§4.1). Un paramètre de type js::Heap obligerait engine::JsRuntime à
   // publier un accesseur dont le TYPE DE RETOUR viendrait de web/js -- l'arête
   // interdite, creusée par la porte de derrière.
+  //
+  // ⚠️ LES DEUX COUTURES DE DÉTERMINISME ONT ICI LEUR POINT D'INJECTION, et la
+  // première rédaction n'en avait aucun (§12.6, §12.7). Les défauts sont des
+  // STATIQUES LOCALES DE FONCTION, jamais des globales (§3.3).
+  //
+  // ⚠️ EN TÊTE, il appelle tas_fenetre.collect_when_idle() (§10.4 bis). S'il ne
+  // peut pas allouer l'objet global ou les prototypes même après, il naît
+  // DÉGRADÉ : ready() est faux, et HtmlPage rend ScriptOutcome::Aborted (« tas
+  // de la fenêtre plein ») au lieu de déréférencer un global nul.
   PageBindings(WindowHeap& tas_fenetre, dom::Document& doc,
-               dom::DomHost::WriteHook write);
+               dom::DomHost::WriteHook write,
+               const js::Clock& horloge = js::real_clock(),
+               js::RandomSource& alea = js::kernel_random());
+  [[nodiscard]] bool ready() const;
   [[nodiscard]] ScriptOutcome run_script(std::string_view utf8, std::string_view src_attr,
                                          dom::NodeId element, Interrupt& in);
   // REPREND un script laissé par Interrupted, À L'INSTRUCTION EXACTE.
@@ -1533,7 +1876,7 @@ class PageBindings {
 };
 ```
 
-**Ce que `document.write` demande au pont : RIEN.** `DomBridge::call` route `"write"` vers
+**Ce que `document.write` demande au pont : RIEN.** `DomBridge::foreign_call` route `"write"` vers
 `hote_.call_method(self, "write", args, out)` comme n'importe quelle autre méthode ; c'est
 `DomHost` qui appelle le crochet, et c'est `HtmlPage` qui l'a posé. **Le pont n'a aucun cas
 particulier pour `document.write`** — c'est la preuve que la couture du J2 était la bonne sur ce
@@ -1555,12 +1898,31 @@ rend `{appendChild, removeChild, createElement, write}` pour Document,
 | `removeAttribute(nom)` | `Mutation::remove_attribute()` **à écrire** | la spec du J2 le demande nommément « au J3, **avec** son appelant » |
 | — | — | ⚠️ **le plus faible du lot est `insertBefore`** : si l'implémenteur doit couper une ligne du jalon, c'est celle-là |
 
+**La table de coercition du pont** — ce que `DomBridge::arg_spec()` rend, `inline constexpr`,
+jumelle des deux tables de `DomHost` et étendue **avec** elles :
+
+| Méthode | Argument 0 | Argument 1 | Pourquoi |
+|---|---|---|---|
+| `write` | `ToString` | — | `document.write(42)` est courant ; et c'est ce qui rend le cas d'ouverture du §9.4 écrivable |
+| `createElement`, `createTextNode`, `getElementById`, `getAttribute`, `removeAttribute` | `ToString` | — | `host.cpp` exige un `std::string` |
+| `setAttribute` | `ToString` | `ToString` | `setAttribute('width', 100)` est courant |
+| `appendChild`, `removeChild` | **`None`** | — | l'argument **doit** rester une enveloppe de nœud ; le coercer en ferait `"[object Node]"` |
+| `insertBefore` | `None` | `None` | idem |
+
+Deux témoins d'O7 : `document.write(42)` écrit `"42"` ; `appendChild(n)` ne coerce **pas**.
+
 ⚠️ **Les deux tables ET les verbes s'étendent ENSEMBLE, sinon O5 casse** — et O5 reste le bon
 filet. Le fuzzeur d'O5 les couvre sans qu'on touche à sa graine.
 
 **Ce que le pont ajoute PAR-DESSUS `DomHost`, et qu'il faut déclarer** : `document.currentScript`,
 `console`, `window` (= le global). Ces noms ne sont **pas** annoncés par
-`DomHost::property_names()`, donc **O5 ne les couvre pas** — c'est O7 qui doit les prendre (§24.4).
+`DomHost::property_names()`, donc **O5 ne les couvre pas**. ⚠️ **Et O7 non plus, pour deux des
+trois** : `console` et `window` sont des propriétés de l'**objet global**, elles ne traversent
+jamais `Foreign::foreign_get`, donc un oracle défini sur `DomBridge` ne peut **structurellement**
+pas les voir — elles ont leur cas propre (`web_bind_the_global_carries_console_and_window`). Seule
+`currentScript` passe par le pont : c'est un **membre `NodeId` de `DomBridge`** intercepté dans
+`foreign_get`, **jamais** une propriété propre posée sur l'enveloppe, que la table faible du §10.5
+évaporerait. O7 la porte comme l'exception nommée de son second sens (§24.4).
 
 ### 13.8 ⚠️ L'angle mort que le J3 crée dans `atteignabilite.py`
 
@@ -1594,9 +1956,12 @@ Source : `<body><p>a<script>document.write("<b>gras")</script>b</p></body>`.
 [4]   bind::PageBindings : to_utf16(utf8) -> Compiler::compile() -> Chunk*
 [5]   js::Vm::dispatch(in) : boucle de répartition, point de sûreté en tête
 [6]     GetProp "write" sur l'enveloppe du document
-          -> DomBridge::get -> Fun{méthode étrangère, payload, "write"}
-[7]     CallMethod : coercition des arguments D'ABORD (§9.4), puis
-          -> DomBridge::call(pack(doc_), u"write", argv, 1, out)
+          -> DomBridge::foreign_get(vm, pack(doc_), atome_write, out)
+             -> out = Value::function(new_foreign_method(this, pack(doc_), atome_write))
+             (`atome_write` : un des atomes en cache que trace_roots() trace, §10.2)
+[7]     CallMethod : DomBridge::arg_spec(pack(doc_), atome_write, 0) -> ToString,
+          donc coercition de l'argument D'ABORD, EN PLACE dans la pile (§9.2, §9.4), puis
+          -> DomBridge::foreign_call(vm, pack(doc_), atome_write, argv, 1, out)
 [8]            to_utf8(*argv[0].as_str())      <- LA FRONTIÈRE DE LA DÉCISION 4
                hote_.call_method(doc_, "write", {HostValue{std::string}}, out)
                  ^ VIRTUELLE, PAR LA BASE : c'est ici que la vtable de DomHost
@@ -1669,8 +2034,11 @@ bind::ScriptOutcome HtmlPage::lancer_ou_reprendre(Interrupt& in) {
   if (!js_) {
     // ⚠️ CONSTRUIT À LA PREMIÈRE SUSPENSION : une page sans <script> n'alloue
     // aucun état JS. Cas : web_page_html_a_page_without_script_builds_no_bindings.
-    // Et c'est ICI que `dom::DomHost host_{doc_}` naît -- LA LIGNE que le dossier
-    // du J2 cherche depuis sa clôture et que son grep ne rendait pas.
+    // Et c'est ICI que le DomHost membre de PageBindings naît -- LA LIGNE que le
+    // dossier du J2 cherche depuis sa clôture et que son grep ne rendait pas.
+    // ⚠️ CE COMMENTAIRE N'ÉCRIT PAS LA FORME D'INITIALISATION DU MEMBRE : la
+    // première rédaction l'écrivait, et la commande n° 4 du §25.3 aurait été
+    // déclarée verte SUR CE COMMENTAIRE.
     // ⚠️ LA LAMBDA PASSE PAR `parser_` (LE std::optional), JAMAIS PAR UNE
     // RÉFÉRENCE SUR L'OBJET : restart_with() fait parser_.emplace(...), et une
     // référence capturée pendrait après le premier redémarrage d'encodage --
@@ -1679,6 +2047,11 @@ bind::ScriptOutcome HtmlPage::lancer_ou_reprendre(Interrupt& in) {
     // web/bind, que web/engine A le droit de nommer. Jamais un js::Heap&.
     js_.emplace(runtime_.window_heap(), doc_,
                 [this](std::string_view s) { return parser_->document_write(s); });
+  }
+  if (!js_->ready()) {
+    // §10.4 bis : le tas de la fenêtre était plein même après collecte. Une
+    // rangée nommée, jamais un global nul déréférencé.
+    return {bind::ScriptOutcome::Kind::Aborted, "tas de la fenêtre plein"};
   }
   const html::PendingScript& ps = parser_->pending_script();
   return js_->script_in_flight() ? js_->continue_script(in)
@@ -1781,16 +2154,18 @@ répartition ». **C'est vrai de l'EXÉCUTION et faux du MODULE**, et le laisser
 disait "après chaque ligne logique repliée" : c'était vrai de `layout()` elle-même, et faux du
 fichier entier »*.
 
-**Il y a CINQ boucles longues dans `web/js` + `web/bind`. La liste est close, et chacune porte son
+**Il y a SIX boucles longues dans `web/js` + `web/bind` — la première rédaction en comptait cinq et
+oubliait le codec de frontière. La liste est close, et chacune porte son
 poll — sauf une, délibérément :**
 
 | # | Boucle | Grain | Pourquoi elle ne peut pas être omise |
 |---|---|---|---|
 | 1 | `Vm::dispatch()` | **une instruction** | le point de sûreté, §9.2 |
-| 2 | `Lexer::next()` / `AstParser` | un jeton / un nœud | **sans ça, un script minifié de 1 Mio est UN SEUL appel sans une consultation** : le moteur cesse de répondre pendant toute la compilation. C'est le défaut que `kFeedSlice` ferme côté HTML, réintroduit par la porte neuve |
-| 3 | Les natifs qui bouclent (`join`, `repeat`, `split`, concaténation) | par élément / par bloc | la signature le rend **structurel** : `Interrupt&` est dans tous les natifs (§12.1) |
+| 2 | `Lexer::jeton_suivant()` / `AstParser` | un jeton / un nœud | **sans ça, un script minifié de 1 Mio est UN SEUL appel sans une consultation** : le moteur cesse de répondre pendant toute la compilation. C'est le défaut que `kFeedSlice` ferme côté HTML, réintroduit par la porte neuve |
+| 3 | Les natifs qui bouclent (`String.prototype.{indexOf, toUpperCase, trim}`, `split` à séparateur chaîne, le sérialiseur de chaîne de `JSON.stringify`, la concaténation de `Add`) | par élément / par bloc | la signature le rend **structurel** : `Interrupt&` est dans tous les natifs (§12.1) |
 | 4 | **La machine de motifs** (`RegexProgram` : compilation ET appariement) | un pas de retour arrière | §11.4. C'est la boucle la plus susceptible de tourner longtemps sur une entrée hostile courte |
-| 5 | `Heap::collect()` | **AUCUN, ET C'EST DÉLIBÉRÉ** | interrompre un marquage à mi-chemin laisse `marked` incohérent ; reprendre exigerait un GC incrémental avec barrières d'écriture, c'est-à-dire un autre moteur. **C'est la seule section vraiment ininterruptible de `web/js`**, bornée par le nombre de cellules vivantes. ⚠️ **À MESURER** contre le budget de 100 ms du §14.3 du maître |
+| 5 | `Heap::collect_garbage()` | **AUCUN, ET C'EST DÉLIBÉRÉ** | interrompre un marquage à mi-chemin laisse `marked` incohérent ; reprendre exigerait un GC incrémental avec barrières d'écriture, c'est-à-dire un autre moteur. **C'est la seule section vraiment ininterruptible de `web/js`**, bornée par le nombre de cellules vivantes. ⚠️ **À MESURER** contre le budget de 100 ms du §14.3 du maître |
+| 6 | **Le codec de frontière** (`to_utf8` / `to_utf16`, §13.5) | **AUCUN, ET C'EST DÉLIBÉRÉ — à mesurer** | O(n), traversé à chaque appel du pont : `document.body.textContent` (jusqu'à `kMaxTextContentBytes` = 8 Mio) et `document.write(s)` (jusqu'à `Str::kMaxLength`, soit 24 Mio d'UTF-8 produits) en **un** appel. Pourquoi pas un `Interrupt&` : un arrêt au milieu d'un appel au pont exigerait un **septième** `ForeignStatus`, et casserait le miroir exact de `HostStatus` que le `switch` du §13.2 garantit. Une passe linéaire de 24 Mio se mesure en dizaines de millisecondes ; **elle est mesurée contre le budget de 100 ms** (§16.3), et si elle le dépasse, le remède est déjà nommé : convertir **avant** l'appel d'hôte, au répartiteur, avec abandon-et-rejeu — sûr pour la même raison qu'au §11.5, puisque rien n'a encore muté |
 
 **Le grain retenu pour le point de sûreté est UNE INSTRUCTION**, et `Interrupt` porte **déjà** la
 raréfaction : `interrupt.cpp` fait `if (++ops_ < kPollInterval) return;` avec
@@ -1871,19 +2246,32 @@ survit** — l'oublier laisse le tas tracer un pont détruit à la collecte suiv
 
 ## 16. Les bornes, et le protocole de mesure
 
-### 16.1 Neuf constantes NON MESURÉES, déclarées telles
+### 16.1 Quatorze constantes NON MESURÉES, déclarées telles
+
+La première rédaction en annonçait « neuf » : elle comptait des **lignes de tableau** (`kSoftBytes`
+et `kHardBytes` sur une seule), et oubliait trois constantes qu'elle posait ailleurs avec leur
+valeur. La revue en a ajouté une (`kMaxPatternBytes`, §11.3). Le compte, refait constante par
+constante :
 
 | Constante | Valeur proposée | Ce qu'elle borne |
 |---|---|---|
 | `Vm::kMaxSteps` | 200 000 000 | l'exécution d'**un** script |
 | `Vm::kMaxStack` | 64 Ki cases | la pile d'opérandes |
-| `Heap::kSoftBytes` / `kHardBytes` | 32 / 64 Mio | le tas de la **fenêtre** |
+| `Heap::kSoftBytes` | 32 Mio | le déclenchement d'une collecte, tas de la **fenêtre** |
+| `Heap::kHardBytes` | 64 Mio | le plafond du tas de la **fenêtre** |
 | `Str::kMaxLength` | 8 Mi unités | une chaîne |
 | `PageBindings::kMaxScriptBytes` | 1 Mio | un `<script>` |
-| `js::kMaxNestingDepth` | 256 | la récursion de l'analyseur **et** la profondeur JSON |
+| `js::kMaxNestingDepth` | 256 | la récursion de l'analyseur de script, la profondeur JSON, **et** l'imbrication d'un motif |
+| `js::kMaxPatternBytes` | 64 Ki unités | la source d'un motif, y compris construit à l'exécution |
 | `js::kMaxBacktrackSteps` | à fixer | un appariement de motif |
 | `dom::kMaxTextContentBytes` | 8 Mio | `collect_text()` |
 | `Document::kMaxDepth` | 512 | la profondeur d'insertion par `Mutation` (§17.3) |
+| `PageBindings::kMaxLogLines` | 256 | l'anneau de `console` |
+| `PageBindings::kMaxLogLineBytes` | 4 096 | une ligne de `console` |
+| `ScriptReport::kMaxMessageBytes` | 512 | une rangée de diagnostic |
+| — | — | (et `Interrupt::kPollInterval` = 256, **existant**, mesuré au J2, hors du compte) |
+
+**Quatorze**, comptées une par une ; c'est ce chiffre que les §21, §24.7 et §28 reprennent.
 
 ⚠️ **AUCUNE NE SE CITE COMME UN FAIT AVANT SON RELEVÉ.** C'est la leçon écrite du J2 : le premier
 relevé de `kMaxFileBytes` avait gravé « 230,0 ms » comme un fait alors que c'était du bruit, et
@@ -1896,23 +2284,30 @@ est écrite AVANT de regarder les chiffres. `/proc/loadavg` est relevé et consi
 de marge sur un délai invalide la mesure, et un implémenteur du J2 a eu un faux échec en
 construisant pendant sa suite.
 
-### 16.3 ⚠️ Trois mesures qui doivent être faites AVANT que le plan ne se fige
+### 16.3 ⚠️ Quatre mesures, et QUAND chacune peut être faite
 
-1. **Le quadratique de `document.write`** — `insert_at()` coûte O(queue non consommée) par
-   écriture. `for (i=0;i<10000;i++) document.write("x")` sur une queue de 8 Mio fait 80 Gio de
-   `memmove`. ⚠️ **`kMaxWrittenBytes` borne la SOMME des tailles écrites, jamais le produit
-   écritures × queue : il ne borne rien ici.** ⚠️ **Ce qui sauve le J3 est un ACCIDENT** :
-   `HtmlPage::kFeedSlice` = 512 garde la queue minuscule. **Au J5a, avec des tronçons réseau,
-   l'accident disparaît.** À dire dans le protocole, sinon la mesure passera à côté de ce qu'elle
-   croit mesurer. Mesurer sur des queues de 1, 4 et 8 Mio. *Mitigation si la mesure est mauvaise :
-   un tampon d'insertion différé dans `InputStream`, vidé paresseusement au prochain
-   `next()`/`peek()` — légitime précisément parce que rien ne consomme entre le `push` et le
-   `pop`.*
-2. **La pause de `Heap::collect()`** contre le budget de 100 ms — c'est la seule section
-   ininterruptible du module.
-3. **Le coût de `for (k in noeud)`** en allocations et en nanosecondes : `property_names()` et
-   `method_names()` rendent un `std::vector<std::string>` **par valeur**, et c'est le J3 qui rend
-   ça visible. Le J4 tranchera **sur un chiffre**, pas sur une intuition (§21).
+La première rédaction titrait « trois mesures à faire **avant** que le plan ne se fige », ce qui
+était **insatisfaisable** pour l'une d'elles (la pause du ramasse-miettes ne se mesure pas avant
+que le tas existe), et le §25.2 les rangeait toutes en dernier. Chacune a désormais son moment :
+
+| # | Mesure | Faisable | Où elle est rangée |
+|---|---|---|---|
+| 1 | **Le quadratique de `document.write`** | **aujourd'hui**, sur le seul J2 : `InputStream::write_at_insertion_point()` existe (`input_stream.hpp:118`) | **avant l'écriture du plan**, et son chiffre entre au plan |
+| 2 | **Le coût de `for (k in noeud)`** — `property_names()` et `method_names()` rendent un `std::vector<std::string>` **par valeur** | **aujourd'hui**, sur `DomHost` (`host.cpp:83`) | **avant l'écriture du plan** |
+| 3 | **La pause de `Heap::collect_garbage()`** contre le budget de 100 ms | à la livraison du tas | **tâche 3**, à côté du mode torture |
+| 4 | **Le codec de frontière** sur 24 Mio contre le même budget (§15.1, boucle n° 6) | à la livraison du pont | **tâche 18** |
+
+Sur la mesure n° 1, ce qu'elle doit savoir qu'elle mesure : `insert_at()` coûte O(queue non
+consommée) par écriture, et `for (i=0;i<10000;i++) document.write("x")` sur une queue de 8 Mio fait
+80 Gio de `memmove`. ⚠️ **`kMaxWrittenBytes` borne la SOMME des tailles écrites, jamais le produit
+écritures × queue : il ne borne rien ici.** ⚠️ **Ce qui sauve le J3 est un ACCIDENT** :
+`HtmlPage::kFeedSlice` = 512 garde la queue minuscule. **Au J5a, avec des tronçons réseau,
+l'accident disparaît.** À dire dans le protocole, sinon la mesure passera à côté de ce qu'elle croit
+mesurer. Mesurer sur des queues de 1, 4 et 8 Mio. *Mitigation si la mesure est mauvaise : un tampon
+d'insertion différé dans `InputStream`, vidé paresseusement au prochain `next()`/`peek()` —
+légitime précisément parce que rien ne consomme entre le `push` et le `pop`.*
+
+Sur la mesure n° 2 : le J4 tranchera **sur un chiffre**, pas sur une intuition (§21).
 
 ---
 
@@ -1922,13 +2317,27 @@ Ce ne sont pas des orphelines. Ce sont des **défauts**, éteints au J2 faute de
 premier script réveille. Les corriger appartient à ce jalon : les laisser serait livrer un moteur
 qui casse la page qu'il vient d'apprendre à modifier.
 
-### 17.1 ⚠️ La revalidation, en DEUX moitiés — et la seconde n'était dans aucune conception
+### 17.1 ⚠️ La revalidation : UN prédicat, la LIAISON, posé aux deux moitiés
 
-**Moitié 1 — la pile `open_`.** `revalidate_open_elements()` est
-`while (!open_.empty() && !mut_.alive(open_.back().id)) open_.pop_back();` : elle balaie depuis le
-**sommet** et s'arrête au premier vivant. Son propre commentaire reconnaît déjà l'écart (« un nœud
-mort AU MILIEU de la pile […] y resterait »), et `destroy()` laisse les petits-enfants **vivants
-et détachés**, donc le producteur existe au J3 :
+`revalidate_open_elements()` est aujourd'hui
+`while (!open_.empty() && !mut_.alive(open_.back().id)) open_.pop_back();` : elle dépile les
+poignées mortes **depuis le sommet** et s'arrête au premier vivant. Son commentaire (corrigé le
+1ᵉʳ septembre, `tree_builder.cpp:132-158`) le dit lui-même : « la pile conserve une poignée morte
+EN SON MILIEU », et « AUCUN DES DEUX VERBES NE TUE UN SOUS-ARBRE ». Le J3 donne un producteur à
+chacun des trous qu'il déclare.
+
+**Le prédicat retenu pour TOUT ce qui suit n'est pas la VIE, c'est la LIAISON** : un nœud est lié
+quand la chaîne de ses parents atteint `root_`. La vie ne couvre qu'une des trois façons de perdre
+un nœud ; la liaison couvre les trois — **détruit** (`textContent =`), **détaché** (`removeChild`),
+et **déplacé** (`insertBefore`, qui est un déplacement). Elle exige **un second lecteur sur
+`Mutation`, `parent_of(NodeId)`**, frère exact d'`alive()`, qui existe déjà pour la même raison :
+`TreeBuilder` ne tient qu'une `Mutation`, pas un `Document`.
+
+⚠️ **La première rédaction posait la liaison à la moitié 1 et réutilisait `alive()` à la moitié 2**
+— le prédicat que la moitié 1 venait de rejeter. Le défaut que ça laissait est le plus grave du
+paragraphe (§17.1, moitié 2, plus bas).
+
+**Moitié 1 — la pile `open_`.** Producteur :
 
 ```html
 <div><span><script>
@@ -1938,60 +2347,87 @@ et détachés**, donc le producteur existe au J3 :
 </script></span></div>
 ```
 
-**Correctif retenu : le prédicat n'est pas la VIE, c'est la LIAISON.** `open_` est un chemin dans
-l'arbre par construction ; une seule passe couvre les **trois** formes d'un coup — détruit,
-détaché par `removeChild`, et **déplacé** par `insert_before` (qui est un DÉPLACEMENT) :
+Correctif : **couper `open_` au premier `i` dont le parent n'est pas celui que l'insertion lui a
+donné.** ⚠️ **Et ce parent n'est PAS toujours `open_[i-1]`** — la première rédaction écrivait
+« `open_` est un chemin dans l'arbre par construction », et c'est **faux au-delà du plafond** :
+`point_d_insertion()` (`tree_builder.cpp:71-74`) rend `open_[kMaxProfondeur - 1]` dès que la pile
+dépasse 256, donc **tous** les éléments d'indice ≥ 256 sont enfants de `open_[255]`. Écrit contre
+`current()`, le prédicat amputerait `open_` de tout ce qui dépasse 257 entrées sur une page
+profonde et scriptée — et le commentaire de `point_d_insertion()` nomme ce dégât en toutes
+lettres : « tronquer la pile ferait correspondre un `</b>` excédentaire à un `<b>` ANTÉRIEUR et
+dépilerait à travers lui, ce qui déplacerait du contenu ». Le prédicat s'écrit donc **contre la
+règle de `point_d_insertion()`** :
 
-> couper `open_` au premier `i` tel que `parent_of(open_[i].id) != open_[i-1].id`, avec
-> `parent_of(open_[0].id) == root_`.
+> `parent_attendu(i) = (i == 0) ? root_ : open_[min(i, kMaxProfondeur) - 1].id`
+> — couper `open_` au premier `i` tel que `parent_of(open_[i].id) != parent_attendu(i)`.
 
-⚠️ **Coût réel à budgéter** : `TreeBuilder` ne tient qu'une `Mutation`, pas un `Document`. Il faut
-donc **un second lecteur sur `Mutation`, `parent_of(NodeId)`**, frère exact d'`alive()` — qui
-existe déjà pour cette raison précise.
-
-⚠️ **Un correctif limité à « balayer TOUTE la pile et compacter » NE SUFFIT PAS** : sur
-`removeChild` d'un élément ouvert, les trois entrées sont **vivantes**, la pile est intacte,
-`insert_before` **réussit** sous un parent détaché, et le contenu écrit **plus tout le reste du
-document** devient injoignable depuis `doc.body()`. Aucune assertion sur `open_.size()` ou
-`alive()` ne discrimine ce défaut.
+⚠️ **Un correctif limité à « balayer toute la pile et compacter les morts » NE SUFFIT PAS** : sur
+`removeChild` d'un élément ouvert, les entrées sont **vivantes**, `insert_before` **réussit** sous
+un parent détaché, et le contenu écrit **plus tout le reste du document** devient injoignable
+depuis `doc.body()`. Aucune assertion sur `open_.size()` ou `alive()` ne discrimine ce défaut.
 
 **Moitié 2 — les poignées EN CACHE hors de `open_`, et c'est le trou le plus profond.**
-`NodeId::valid()` est `gen != 0` : il reste **vrai sur une poignée morte**. Or `TreeBuilder` garde
-quatre poignées hors de `open_` — `head_`, `body_`, `text_run_`, plus le drapeau `body_open_` —
-et les teste **avec `.valid()`, jamais avec `alive()`**. `revalidate_open_elements()` n'en touche
-aucune, et `body_open_` n'est jamais remis à faux. `insert_before()` refuse un parent mort et le
-`(void)` **jette le refus**.
+`NodeId::valid()` est `gen != 0` : il reste vrai sur une poignée morte **et** sur une poignée
+détachée. `TreeBuilder` garde **quatre** poignées hors de `open_` — **`html_`**, `head_`, `body_`,
+`text_run_` (`tree_builder.hpp:209, 225`) — plus le drapeau `body_open_`, et les teste avec
+`.valid()` (`ensure_html()` : `tree_builder.cpp:80`). `insert_before()` refuse un parent **mort**
+mais ne contrôle **jamais** l'attachement du parent, et les `(void)` jettent les refus.
 
-Page qui casse, atteignable dès le premier script :
+Deux pages qui cassent, toutes deux atteignables dès le premier script, **sans aucun verbe neuf** :
 
 ```html
 <head><script>document.firstChild.textContent="";document.write("<title>Hi</title>")</script>
 ```
 
-`textContent=""` sur `<html>` détruit `<head>` ; la revalidation dépile correctement ; `pump()`
-reprend sur le `<title>` écrit ; `ensure_head()` voit `head_.valid()` **vrai** sur une poignée
-morte, la **rempile sur `open_`** et la rend comme parent d'insertion ; `insert_before` refuse ;
-le `(void)` avale. **Le contenu écrit par le script disparaît en silence, l'arbre reste valide, et
-`Document::title()` ne rend rien.** C'est la version J3 exacte du « rendu faux qui se lit sans se
-remarquer ».
+`<head>` détruit ; `ensure_head()` voit `head_.valid()` vrai, la **rempile** et la rend comme
+parent ; `insert_before` refuse ; le `(void)` avale. **Le `<title>` écrit disparaît, l'arbre reste
+valide, `Document::title()` ne rend rien.**
 
-`resume_after_script()` gagne, **après** la troncature :
-
-```cpp
-if (!mut_.alive(head_)) head_ = dom::kNullNode;
-if (!mut_.alive(body_)) { body_ = dom::kNullNode; body_open_ = false; }
-text_run_ = dom::kNullNode;
+```html
+<body><script>document.removeChild(document.firstChild);document.write("<p>x")</script>
 ```
 
-et les `if (X_.valid())` d'`ensure_head`/`ensure_body`/`append_char` deviennent `alive()`.
-`html_` est sauf : la racine refuse `textContent` et `destroy()` refuse la racine.
+⚠️ **La première rédaction déclarait « `html_` est sauf : la racine refuse `textContent` et
+`destroy()` refuse la racine ». C'était vrai de la DESTRUCTION, faux du DÉTACHEMENT.**
+`removeChild` est annoncé sur un `Document` depuis le J2 (`host.cpp:94`), `Mutation::remove()`
+détache **sans toucher `gen`**, `<html>` reste `alive()` **et** `.valid()`, `ensure_html()` et
+`ensure_body()` le rempilent, `insert_before()` réussit sous un parent détaché, `Document::body()`
+descend depuis `root_` et rend `kNullNode`, `block_owners()` sort. **Page entièrement vide — sans
+exception, sans rangée, sans journal.** Et une revalidation par `alive()` le manquait **en
+entier**.
 
-**Cas discriminant** — et il n'asserte ni `open_.size()` ni `alive()`, il asserte le **RÉSULTAT** :
-après le script ci-dessus, le `<title>` écrit **est atteignable depuis `doc.head()`** et
-`Document::title()` le rend.
+**Correctif — un seul, homogène, à sa vraie place.** Dans **`TreeBuilder::revalidate_open_elements()`**
+— publique, déjà appelée par `HtmlParser::resume_after_script()` (`parser.cpp:119`), qui reste
+**inchangée**. (La première rédaction plaçait ce code dans `resume_after_script()`, méthode
+d'`HtmlParser`, où `head_`, `body_` et `mut_` sont des **privés de `TreeBuilder`** : il ne
+compilait pas là, et le réflexe aurait été d'ouvrir des accesseurs publics.) Après la troncature
+de `open_` :
 
-**Et faire remonter les refus.** Les `(void)mut_.insert_before(...)` de `tree_builder.cpp` sont ce
-qui transforme une poignée morte en perte silencieuse. Au minimum un compteur
+```cpp
+// LE MÊME PRÉDICAT QU'À open_ : LA LIAISON, PAS LA VIE.
+for (dom::NodeId* h : {&html_, &head_, &body_}) {
+  if (!lie(*h)) *h = dom::kNullNode;            // lie() : parent_of jusqu'à root_
+}
+if (body_ == dom::kNullNode) body_open_ = false;
+text_run_ = dom::kNullNode;                     // toujours : un script a pu écrire au milieu
+```
+
+et `ensure_html`/`ensure_head`/`ensure_body`/`append_char` testent `!= kNullNode` sur une poignée
+que cette passe garantit liée. Coût : O(profondeur) par poignée, trois poignées, **une fois par
+script** — pas par jeton.
+
+**Cas discriminants** — aucun n'asserte `open_.size()` ni `alive()`, ils assertent le **RÉSULTAT** :
+
+1. après le premier script ci-dessus, le `<title>` écrit est atteignable depuis `doc.head()` et
+   `Document::title()` le rend ;
+2. après le second, le `<p>` écrit est atteignable depuis `doc.body()` ;
+3. **un document de 300 niveaux imbriqués contenant un `<script>` inoffensif** se construit
+   **exactement** comme sans le script — balises fermantes rappariées à l'identique. Frère de
+   `web_html_tree_a_very_deep_document_stays_under_the_depth_ceiling` (`test_web_html.cpp:716`),
+   qui construit déjà 3 000 `<b>` imbriqués : il suffit d'y glisser le script.
+
+**Et faire remonter les refus.** Les `(void)mut_.insert_before(...)` sont ce qui transforme une
+poignée périmée en perte silencieuse. Au minimum un compteur
 `TreeBuilder::insertions_refusees_for_tests()` : sans lui, **aucun oracle ne peut jamais
 distinguer « rien à insérer » de « insertion refusée »**.
 
@@ -2088,8 +2524,12 @@ Chacune est un commentaire ou un paragraphe **faux** qui ferait mal relire le co
 2. `docs/REPRISE-NAVIGATEUR.md` §12 — le mécanisme d'`element_by_id` est **faux** (§17.2).
 3. `host.cpp` — la promesse « le nettoyage récursif […] est le travail du ramasse-miettes de
    web/bind, J3 » : **le J3 ne le livre pas** et la refuse comme mal posée (§10.6).
-4. `tree_builder.cpp` — le commentaire de `revalidate_open_elements()`, qui affirme le contraire
-   de ce que `destroy()` écrit.
+4. `docs/REPRISE-NAVIGATEUR.md` — **deux** endroits restés sur l'ancien motif de
+   `revalidate_open_elements()` : la ligne du tableau du §12 (l.826) et l'entrée M11 bis du §9
+   (l.412-414). ⚠️ La première rédaction visait ici le commentaire de `tree_builder.cpp` : il est
+   **déjà corrigé**, depuis le 1ᵉʳ septembre (commit `43df4c4`, quatre jours avant cette spec), et
+   la spec en **fabriquait** même une citation (« […] y resterait ») en soudant la tête du motif
+   réfuté à la queue d'une phrase du dossier. Corrigé au §17.1.
 5. `input_stream.cpp` — le paragraphe de la branche de rebasage de `compact()` promet un
    producteur « J3/J5a ». **Le J3 ne le fournit pas** (§27.1) ; la date J3 doit **tomber**, comme
    celle d'`unconsume()` est tombée au recompte du J2. *Une exigence de retrait datée d'une tâche
@@ -2098,6 +2538,30 @@ Chacune est un commentaire ou un paragraphe **faux** qui ferait mal relire le co
    `bind::run_script(host_, parser_.pending_script())`, qui **ne peut pas s'écrire** (§4.2).
 7. `document.hpp` — le paragraphe d'`attr_names_for_tests()` annonce son lecteur « au J3 ». **Il
    est CORRIGÉ, pas retiré** : son lecteur passe au J4 avec `element.style`.
+
+### 17.8 ⚠️ Un nœud créé par un script n'a pas d'origine dans la source — et `row_of_fragment()` le trouve en haut de page
+
+Éteint au J2, où seul le constructeur d'arbre crée des nœuds, toujours avec une étendue réelle.
+Au J3, `DomHost::call_method("createElement")` crée le nœud avec `SourceSpan{}` (`host.cpp:260`),
+c'est-à-dire `{begin = 0, end = 0}`, et `set_property("textContent")` propage l'étendue de son
+hôte (`host.cpp:208`). Or `HtmlPage::row_of_fragment()` rend la première rangée où
+`off != kNoSource && off >= sp->begin` (`html_page.cpp:263`) — **vrai dès la première colonne
+source de la première rangée** quand `begin == 0`.
+
+**Conséquence** : un lien `#nav` vers un élément créé par script fait défiler **en haut du
+document** au lieu de l'élément. La page est bien formée, le lien répond, il défile au mauvais
+endroit — rendu faux qui se lit sans se remarquer. Le §17.2 ne le ferme pas : ici l'élément est
+**attaché**.
+
+**Correctif** : `row_of_fragment()` remonte au **premier ancêtre portant une étendue non nulle**,
+et rend `std::nullopt` s'il n'y en a aucun. Cas, qui asserte le résultat et non le symptôme :
+`<p id=a>…</p><p>…</p><script>…crée un #nav dans le second <p>…</script>` puis
+`row_of_fragment("nav")` égale la rangée du second `<p>`, **pas 0**.
+
+⚠️ **La question plus large est nommée, pas tranchée** : un nœud créé par script n'a pas d'origine
+dans la source. Ça touchera la sélection et la copie du J4 (la correspondance cellule → nœud du
+§17.1 du maître). C'est une dette **distincte** de `col_source` (§3.2 n° 4), qui parle d'autre
+chose, et elle est inscrite au §21.
 
 ---
 
@@ -2142,49 +2606,89 @@ famille.
 **cette interdiction** qui empêche mécaniquement `HtmlPage` de journaliser et qui force la chaîne
 `take_log()` du §12.8. **À réécrire en RÈGLE** (« tout `web/*` sauf `web/renderer` »).
 
-⚠️ **Et la moitié INVERSE, qui n'existe pour AUCUN module** :
+**La moitié INVERSE** — `web/{dom,html,paint,text} → web/{js,bind}` — est portée par la **seconde
+clause** de chaque prédicat ci-dessus (`b == "web/js" and a != "web/bind"`), et **n'a besoin
+d'aucune paire**. La première rédaction ajoutait huit paires sous l'en-tête « la moitié inverse
+n'existe pour AUCUN module » : c'était **faux** (le précédent `web/html` ↔ `web/paint` est dans
+`INTERDIT`, `couches.py:105` et `:107`) et **redondant** (les huit étaient déjà couvertes). Elles
+sont retirées.
+
+**La fermeture du hors-`web/` vers `web/`, en RÈGLE.** La première rédaction disait « `common/` est
+la seule couche sans aucune règle » et la fermait par une énumération `{("common", "web/" + m) for
+m in (…)}`. **Les deux sont faux** : mesuré, **onze** couches de `src/` n'ont aucune règle dans
+aucun sens (`app, apps, client, common, input, main.cpp, pty, render, shell, vt, wm`), et une
+énumération de modules existants est **exactement** la faute que `couches.py:85` documente comme
+la sienne (« un ensemble fermé ne peut pas exprimer une règle sur un ensemble OUVERT ») — `web/css`
+y serait autorisé par oubli au J4. Forme retenue :
 
 ```python
-INTERDIT |= {("web/dom", "web/js"), ("web/dom", "web/bind"),
-             ("web/html", "web/js"), ("web/html", "web/bind"),
-             ("web/paint", "web/js"), ("web/paint", "web/bind"),
-             ("web/text", "web/js"), ("web/text", "web/bind")}
+_HORS_WEB_AUTORISE = {("apps/browser", "web/wire"), ("apps/browser", "web/url"),
+                      ("main.cpp", "web/renderer")}   # sans elle, --strict passe au ROUGE
+
+def _hors_web_interdit(a, b):
+    """Une couche HORS de web/ n'inclut web/ que par la liste blanche. RÈGLE :
+    vaut pour common/, render/, input/ -- et pour web/css au J4, par défaut."""
+    return (not a.startswith("web/")) and b.startswith("web/") \
+        and (a, b) not in _HORS_WEB_AUTORISE
 ```
 
-⚠️ **Et `common/` est la seule couche SANS AUCUNE RÈGLE DANS LES DEUX SENS.** C'est le chemin à
-deux sauts entièrement autorisé — `web/js → common/X.hpp → web/dom/node.hpp` — et la promotion
-vers `common/` est un geste **déjà sanctionné** dans ce fichier (l'exemption
-`("web/renderer","daemon")` porte « Journal, à promouvoir dans `common/` »). Une ligne le ferme :
-`INTERDIT |= {("common", "web/" + m) for m in (…)}`.
+Câblée dans `refus()` comme les deux autres. ⚠️ **Réserve, mesurée** : le second saut n'existe pas
+aujourd'hui — `grep -rn '#include "web/' src/render/ src/input/ src/common/` ne rend rien. Le
+chemin est **autorisé**, pas **emprunté**. Et le filet transitif réel reste `-MM` (§4.7) ; ceci en
+est le second, direct.
 
-### 18.3 Trois trous mesurés, à fermer en plus
+### 18.3 Quatre trous mesurés, à fermer en plus
 
 1. ⚠️ **`web/js/../dom/host.hpp` échappe au garde `..`.** `scan()` ne retient une arête que si
-   `c_de != c_vers` ; `couche("web/js/../dom/host.hpp")` rend `"web/js"` == `c_de`, donc l'arête
-   est **jetée avant** que le test `".."` de `refus()` puisse la voir. Correctif : normaliser dans
-   `couche()`, ou lever le filtre de couche identique pour tout include contenant `..` — **et
-   ajouter le témoin**.
+   `c_de != c_vers` (`couches.py:213`) ; `couche("web/js/../dom/host.hpp")` rend `"web/js"` ==
+   `c_de`, donc l'arête est **jetée avant** que le test `".."` de `refus()` puisse la voir.
+   Correctif : normaliser dans `couche()`, ou lever le filtre de couche identique pour tout
+   include contenant `..`.
 2. ⚠️ **`scan()` ne balaie que `racine/src` : `tests/` est TOTALEMENT hors de portée**, alors que
    la justification entière de l'herméticité est un énoncé **sur les tests** (« `eval("1+2")` se
-   teste sans arbre, sans réseau, sans processus »). Un `tests/test_web_js.cpp` qui inclurait
-   `web/dom/document.hpp` pour « juste vérifier » ne ferait **rien** sonner. Règle :
-   `test_web_js*.cpp` interdit d'inclure `web/dom`, `web/html`, `web/paint` ;
-   `test_web_bind*.cpp` autorisé.
-3. **La phrase « `dom_bridge.hpp` est le SEUL fichier du dépôt qui inclue à la fois `web/js` et
-   `web/dom` » n'est vérifiée par rien** — `couches.py` raisonne par couche, jamais par fichier.
-   C'est un `grep -l` de trois lignes, ou c'est une phrase.
+   teste sans arbre, sans réseau, sans processus »). Règle : `test_web_js*.cpp` interdit d'inclure
+   `web/dom`, `web/html`, `web/paint` ; `test_web_bind*.cpp` autorisé.
+3. **La phrase « les seuls fichiers qui voient `web/js` et `web/dom` sont sous `src/web/bind/` »**
+   (§13.2) n'est vérifiée par rien dans `couches.py`, qui raisonne par couche. C'est la commande
+   n° 6 du §25.3, ou c'est une phrase.
+4. ⚠️ **Une déclaration anticipée inter-modules n'est vue par AUCUN des deux outils** (§4.7), et ce
+   document en utilise une délibérément (`namespace bind { class WindowHeap; }`, §4.3). Commande
+   de recensement, à sortie **nommée ligne par ligne** au rapport de la tâche 1 :
+   `grep -rnE 'namespace [a-z:]+ *\{ *(class|struct) ' src/web/` — toute ligne hors de la liste
+   attendue est une arête cachée.
 
-### 18.4 Chaque règle neuve gagne son témoin POSITIF **et** NÉGATIF
+### 18.4 Chaque règle neuve gagne son témoin — et le témoin doit passer par le code qu'il prouve
 
-`EN_TETES` a un mode d'échec que les paires n'ont pas : **refuser trop**.
+⚠️ **C'est la critique la plus lourde que la revue du 6 septembre ait rendue sur ce paragraphe.**
+La première rédaction logeait le témoin `web/js/../dom/host.hpp` dans `essai()` — or `essai()`
+fabrique ses tuples à la main et les passe **directement** à `refus()` (`couches.py:343`), **sans
+jamais traverser `scan()`** : `grep -n 'scan(' tools/couches.py` ne rend que la définition (182) et
+l'appel de `main()` (378). Le trou n° 1 est **dans** `scan()`. Le témoin était donc **vert avant et
+après** le correctif qu'il devait prouver — une sonde aveugle au défaut qu'elle couvre, la
+quatrième du chantier. Le même défaut frappait le trou n° 2, hors de `scan()` lui aussi.
 
-- **Positifs** : `web/js → web/html` ; `web/js → web/engine` hors table ; `web/bind → web/html` ;
-  `web/bind → web/engine` hors table ; `web/paint → web/js` ; **`web/css → web/js`** — un module
-  qui **n'existe pas**, et c'est LUI qui éprouve la moitié « par défaut », exactement le témoin
-  qui manquait la dernière fois ; `web/js → daemon` ; `web/js/../dom/host.hpp`.
-- **Négatifs** : `web/js → web/engine via interrupt.hpp` ; `web/bind → web/js` ;
+**D'où DEUX moitiés d'épreuve :**
+
+- **`essai()` actuel, tuples fabriqués** — il éprouve `refus()` : les prédicats, `EN_TETES`,
+  la liste blanche.
+- **`essai_disque()`, neuve** — elle écrit dans `/var/tmp` un **arbre-témoin minuscule** et appelle
+  **`scan()`** dessus : un `#include "web/js/../dom/host.hpp"` sous `src/web/js/`, un
+  `#include "web/dom/document.hpp"` sous `tests/test_web_js_faux.cpp`. Les deux arêtes doivent
+  ressortir. ⚠️ **La tâche 1 consigne que cette moitié ÉCHOUE avant les correctifs des trous n° 1
+  et n° 2** — rouge, puis vert. Sans ce rouge consigné, elle ne prouve pas qu'elle mord.
+
+`EN_TETES` a un mode d'échec que les paires n'ont pas : **refuser trop**. D'où les négatifs.
+
+- **Positifs** (neuf) : `web/js → web/html` ; `web/js → web/engine` hors table ; `web/bind →
+  web/html` ; `web/bind → web/engine` hors table ; `web/paint → web/js` ; **`web/css → web/js`** —
+  un module qui **n'existe pas**, et c'est LUI qui éprouve la moitié « par défaut » ;
+  `web/js → daemon` ; **`web/bind → daemon`** (la boucle `daemon` de `couches.py:115-117` énumère
+  huit modules et n'a ni l'un ni l'autre : un témoin pour chacun attrape la retouche minimale qui
+  n'ajouterait que `web/js`) ; **`render → web/dom`** (la règle du hors-`web/`).
+- **Négatifs** (six) : `web/js → web/engine via interrupt.hpp` ; `web/bind → web/js` ;
   `web/bind → web/dom via web/dom/host.hpp` ; `web/engine → web/bind` ;
-  `web/js → common via common/overloaded.hpp`.
+  `web/js → common via common/overloaded.hpp` ; `apps/browser → web/wire`.
+- **Sur disque** (deux) : le `..` sous `src/web/js/`, l'include interdit sous `tests/`.
 
 ⚠️ **Sans les négatifs, la règle neuve casse la tâche 1 du jalon** en refusant trop.
 
@@ -2272,14 +2776,47 @@ La branche `<script>` de `build_block()` rend alors : **rien du tout** si le scr
 `⟨JavaScript : <message>⟩` en `attr::Dim`, `offset = kNoSource`, si `message_for(owner)` est non
 nul.
 
-### 19.3 ⚠️ La rangée du J2 doit DISPARAÎTRE, et elle casse des golden — planifié, pas subi
+⚠️ **ET UN `<script>` DU `<head>` N'ATTEINT JAMAIS CETTE BRANCHE — la première rédaction ne le
+voyait pas.** `build_block()` ne voit que les propriétaires rendus par `block_owners()`, qui **part
+de `doc.body()`** (`reading_mode.cpp:390-394`) ; le fichier l'écrit lui-même (`:35-37`, « un
+`<script>` du `<head>` reste invisible malgré tout »). Or un `<script>` de tête **s'exécute bien**
+au J3 : `tree_builder.cpp:390` rend `RunScript` sans aucun test d'emplacement. Sans correctif, la
+décision 6 — exception non rattrapée → rangée visible — et les trois issues à rangée du §19.1
+(`Threw`, `Aborted`, `Refused`, donc **tous les `<script src>` de tête**) seraient **muettes** pour
+tout script placé dans `<head>`. Un script de tête qui lève laisserait une page inchangée, sans une
+ligne de diagnostic.
+
+**Tranché : `block_owners()` gagne une passe sur `doc.head()`, réservée aux `<script>` qui portent
+un `ScriptReport`.** Leurs rangées sortent **en tête de page**, avant le contenu du corps, dans
+l'ordre du document. Un `<script>` de tête **réussi** reste invisible, comme aujourd'hui. Cas :
+`web_paint_reading_mode_shows_a_failing_head_script` — un `<script>` de tête qui lève produit sa
+rangée ; un `<script>` de tête qui réussit n'en produit pas. (L'autre issue, déclarer les scripts
+de tête muets au §20, a été écartée : `<head>` est l'un des deux emplacements légaux d'un script,
+et la décision 6 ne fait pas d'exception d'emplacement.)
+
+### 19.3 ⚠️ La rangée du J2 doit DISPARAÎTRE — planifié, pas subi, et recensé juste
 
 `reading_mode.cpp` sème en dur « ⟨script ignoré : aucun moteur JavaScript avant le jalon 3⟩ » pour
-**tout** élément `<script>`. Au J3, c'est **une affirmation fausse sur chaque page**. Elle doit
-être supprimée, avec son cas
-`web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it`, et **les golden de
-`test_web_paint_golden.cpp` doivent être repris**. **C'est la tâche 0 du jalon** — une rupture
-planifiée, pas une surprise à la tâche 9.
+tout `<script>` **propriétaire de bloc**, c'est-à-dire descendant de `<body>`. Au J3, c'est **une
+affirmation fausse sur chaque page scriptée**. Elle doit être supprimée, et **c'est la tâche 0 du
+jalon** — une rupture planifiée, pas une surprise à la tâche 9.
+
+⚠️ **La première rédaction recensait faux dans les deux sens** (« son cas » et « les golden à
+reprendre »). Le recensement réel, `grep -rn 'script ignor' tests/` rendant sept lignes :
+
+| Cas | Ce qu'il asserte | Ce qu'il devient |
+|---|---|---|
+| `web_paint_reading_mode_says_a_script_was_ignored_instead_of_hiding_it` (`test_web_paint.cpp:1387`) | la **présence** de la rangée, et sa **chaîne exacte** (`:1395`) | **rouge** — réécrit pour la rangée de diagnostic du §19.2, ou supprimé |
+| `web_paint_reading_mode_folds_the_ignored_script_row_instead_of_losing_it` (`:1421`) | la présence | **rouge** — idem |
+| `web_page_html_a_page_with_two_scripts_finishes_its_layout` (`test_web_page.cpp:901`) | la présence, dans la grille peinte (`:928-930`) | **rouge** — son assertion de fin devient la nouvelle rangée, ou disparaît |
+| `web_paint_reading_mode_never_paints_the_body_of_a_script` (`:1413`) | une **absence** | reste vert |
+| `web_paint_reading_mode_ignores_a_script_that_lives_in_the_head` (`:1437`) | une **absence** | reste vert, ⚠️ mais **vacuant** sur la rangée retirée ; il garde son sens pour la passe de tête du §19.2 (un script de tête **réussi** reste invisible) |
+
+**Aucun golden n'est touché** : les quatre fixtures de `test_web_paint_golden.cpp` sont
+`tests/vectors/lecture/{titres,listes,citation,emphase}.html`, et
+`grep -rln 'script' tests/golden/ tests/vectors/lecture/` ne rend **aucun fichier**. ⚠️ Ce n'est pas
+un détail : le comparateur **réécrit** les attendus quand `UPDATE_GOLDEN` est posé, donc annoncer
+des golden à reprendre aurait **invité à régénérer huit fichiers que rien ne devait changer**.
 
 ---
 
@@ -2310,7 +2847,9 @@ en a que trois, et les nommer est le prix de pouvoir dire « conforme » du rest
 - **`Function.prototype.toString`** rend un texte de remplacement : la norme le laisse libre.
 - **`arguments` EST lié aux paramètres** (`arguments[0] = 1` change `a`), comme ES5.1 non strict
   l'exige — réalisé par des **accesseurs sur l'objet de portée** (§5.4), et **construit
-  paresseusement**, seulement si le corps mentionne `arguments`. Ce n'est pas un écart : c'est le
+  paresseusement**, seulement si le corps mentionne `arguments` **ou contient un appel direct à
+  `eval`** — sans la seconde clause, `function f(a){ return eval("arguments[0]") }` lèverait, puisque
+  l'occurrence vit dans une chaîne. Ce n'est pas un écart : c'est le
   choix des portées réifiées qui le rend gratuit.
 - **`eval` direct déclare dans la portée de l'appelant**, comme la norme l'exige — pour la même
   raison.
@@ -2337,14 +2876,15 @@ Sur le patron de celui que le maître écrit pour la crypto :
 | Ce qui tombera | Pourquoi c'est un choix J3 et pas une dette cachée |
 |---|---|
 | **`HostObject::property_names()` / `method_names()` rendent un `std::vector<std::string>` PAR VALEUR** | c'est la partie la plus faible de la couture du J2, et **c'est le J3 qui va la mettre en évidence** : `for (k in node)` appelle les deux et alloue une dizaine de `std::string` par tour ; O7 les appelle des milliers de fois. Au J4, `element.style` porte ~300 propriétés CSS. **La bonne réponse n'est pas de réécrire maintenant mais de MESURER au J3** (§16.3) pour que le J4 tranche sur un chiffre. Forme cible probable : `bool has_property(NodeId, std::string_view)` + énumération par index, sans allocation |
-| **`js::Foreign`** | six virtuelles avec l'angle mort d'`atteignabilite.py` (§13.8). Au J4 il faudra une seconde classe hôte (`CSSStyleDeclaration`) et un **accès indexé** (`el.childNodes[3]`), que la signature actuelle — indexée par `Str*` — oblige à passer par une conversion nombre→chaîne. **Prévoir `get_index`/`set_index`/`length` plutôt que d'improviser** — c'est aussi ce qui débloquera `getElementsByTagName` (§2.4) |
+| **`js::Foreign`** | **sept** virtuelles — dont `arg_spec`, ajoutée par la revue pour porter la coercition des méthodes du pont (§13.1) — avec l'angle mort d'`atteignabilite.py` (§13.8). Au J4 il faudra une seconde classe hôte (`CSSStyleDeclaration`) et un **accès indexé** (`el.childNodes[3]`), que la signature actuelle — indexée par `Str*` — oblige à passer par une conversion nombre→chaîne. **Prévoir `get_index`/`set_index`/`length` plutôt que d'improviser** — c'est aussi ce qui débloquera `getElementsByTagName` (§2.4) |
 | **Le stockage des propriétés d'`Obj`** | vecteur ordonné jusqu'à ~8 propriétés, table au-delà. **Si le seuil n'est pas posé au J3**, `for (i=0;i<1e5;i++) o['k'+i]=1;` est quadratique. L'anticiper coûte vingt lignes ; le découvrir coûte une tâche |
 | **Aucune analyse de portée à la compilation** (§5.4) | résolution par nom interné à travers une chaîne d'objets. **Correct, lent, remplaçable sans changer une signature publique** |
 | **Pas de générationnel, pas d'incrémental** | impossible autrement : **`RLIMIT_NPROC = 0` interdit TOUT FIL**. Un GC incrémental **mono-fil** (marquage par tranches au point de sûreté) reste possible au J4 **si** la pause monde-arrêté se voit dans le budget de 100 ms. **À mesurer, pas à supposer** |
 | **La table d'internement des noms** | faible et purgée dès le J3, mais **jamais rétrécie**. Si la séparation « littéraux internés / calculés jamais » se révèle insuffisante, c'est un **rétrécissement** de table qu'il faut, pas une borne plus grande |
 | **Le chantier DOM à quatre symptômes** (§10.6) | GC de sous-arbres orphelins + nettoyage de la table d'identifiants + appartenance à l'arbre + durée de vie des expandos. **Un seul chantier, J4.** La durée de vie des enveloppes en dépend : elle ne peut pas se corriger avant lui |
 | **`innerHTML`, `classList`, `getElementsByTagName`, `element.attributes`** | §2.4 |
-| **Les neuf constantes du §16.1** | non mesurées, déclarées telles. Aucune ne se cite comme un fait avant son relevé |
+| **L'origine d'un nœud créé par script** (§17.8) | il naît avec `SourceSpan{}`. Le J3 répare le seul lecteur qui en souffre aujourd'hui (`row_of_fragment()`) ; la sélection et la copie du J4, qui lisent la correspondance cellule → nœud, devront décider ce qu'un tel nœud « est » dans la source. Dette **distincte** de `col_source` |
+| **Les quatorze constantes du §16.1** | non mesurées, déclarées telles. Aucune ne se cite comme un fait avant son relevé |
 
 ---
 
@@ -2376,8 +2916,10 @@ structurel ne le voient.** `free_` étant LIFO, le recyclage est **immédiat**.
 réalloue.
 
 **6. Une racine PERSISTANTE oubliée** (§10.2). Symptôme : un `Obj*` libéré pendant qu'un membre
-C++ le tient → UAF en Release, visible sous ASan une fois sur dix. La seule preuve est le **mode
-torture** plus le garde par `grep`.
+C++ le tient → UAF en Release, visible sous ASan une fois sur dix. **La seule preuve est le mode
+torture sous ASan sur toute la campagne** (§10.3). Le `grep` du §10.2 est un filet **grossier** —
+la revue l'a mesuré aveugle à trois formes de membre sur quatre dans sa première rédaction — et il
+ne se cite pas comme une preuve.
 
 **7. Le tas PARTAGÉ entre onglets** (§4.4). Si `Vm::dispatch()` collectait avec **ses seules**
 racines, les objets de l'onglet B seraient balayés pendant que A tourne : un SIGSEGV **dans un
@@ -2424,9 +2966,13 @@ recompte se refait à l'ouverture du jalon.**
 
 ### 23.2 FERMÉES par ce jalon, avec un appelant de PRODUCTION réel
 
-Voir le tableau du §3.1 — **douze des quinze entrées qui « attendaient le J3 », plus les six
-`HostStatus` et deux « quatorzièmes »**. `DomHost` tombe **en bloc** : classe, constructeur, cinq
-virtuelles, `set_write_hook()` et `collect_text()`.
+Le tableau du §3.1 porte **seize** coutures, et le J3 leur livre à toutes un appelant de
+production ; s'y ajoutent les six `HostStatus`. `DomHost` tombe **en bloc** : classe, constructeur,
+cinq virtuelles, `set_write_hook()` et `collect_text()`. ⚠️ **Le compte qui fait foi est celui des
+SYMBOLES, refait à l'ouverture du jalon par la méthode du §23.1** — pas celui-ci. La première
+rédaction écrivait « douze des quinze entrées qui attendaient le J3 » : chiffre **recopié** de la
+conception amont, et dont le frère (« 30 orphelines, dont 15 attendent le J3 ») est rangé au §27.2
+parmi les affirmations **fausses**, une ligne sous l'avertissement « ne recopier aucun chiffre ».
 
 ### 23.3 ⚠️ NON fermées — et je refuse de leur fabriquer un appelant
 
@@ -2521,9 +3067,14 @@ une croyance** : la première tâche qui étend `DomHost` doit relancer O5 et **
 qui rend O7 possible, et c'est aussi ce qui donne enfin à `HostObject` une **seconde
 implémentation** — ce qu'une interface abstraite doit avoir pour prouver qu'elle en est une.
 
-O7 mesure la **conjonction** : pour tout nom de l'**union** des tables annoncées, le verbe
-correspondant répond `Ok` ; pour un nom tiré d'une graine écrite en dur et **hors** de l'union,
-`NoSuchProperty`. **Pas les deux tables séparément.**
+O7 mesure la **conjonction** : pour tout nom de l'**union** — les deux tables annoncées par l'hôte,
+**plus la liste close des noms que le pont ajoute lui-même, qui est `{currentScript}`** (§13.7) — le
+verbe correspondant répond `Ok` ; pour un nom tiré d'une graine écrite en dur et **hors** de cette
+union, `NoSuchProperty`. **Pas les tables séparément.** (`console` et `window` n'y sont pas : ce sont
+des propriétés de l'objet global, qui ne traversent jamais le pont, et elles ont leur cas propre.)
+
+O7 porte aussi les deux témoins de la **table de coercition** du §13.7 : `document.write(42)`
+écrit `"42"`, et `appendChild(n)` reçoit l'enveloppe **non coercée**.
 
 ⚠️ **O7 doit porter un témoin de POIGNÉE MORTE explicite**, sinon il hérite de la vacuité d'O5 :
 l'équivalence est **vacuement vraie** sur un nœud détruit, puisque les deux tables rendent `{}`.
@@ -2569,78 +3120,142 @@ jalon**, parce que son analyseur est neuf et son espace d'entrée petit), et l'a
 
 - **Toute** la campagne `web_js_*` et `web_bind_*` rejouée avec `set_gc_stress_for_tests(true)`,
   **sous ASan** (§10.3).
-- `test_web_js_bench.cpp` : les neuf constantes du §16.1, protocole du §16.2. ⚠️ **Un banc n'est
+- `test_web_js_bench.cpp` : les quatorze constantes du §16.1, protocole du §16.2. ⚠️ **Un banc n'est
   pas un test** : il imprime, il n'échoue pas sur un seuil — le J2 a déjà tranché ça.
 
 ---
 
 ## 25. Ordre de construction
 
-### 25.1 Le principe
+### 25.1 Le principe, et la découpe en deux plans
 
 **Le langage d'abord, entièrement hermétique et entièrement testé, AVANT que le pont n'existe.**
 C'est ce qui rend l'herméticité vérifiable plutôt qu'aspirationnelle : si `web/js` compile et
 passe sa campagne alors que `web/bind` n'a pas une ligne, l'arête interdite ne peut pas avoir été
 creusée.
 
-### 25.2 Les tâches, dans l'ordre
+**Tranché le 6 septembre 2026 : un seul jalon, `RegExp` construit en SATELLITE.**
+
+- La première rédaction mettait le jalon en **seize** tâches, dont une — `RegExp` — que le même
+  document chiffrait à « un tiers du jalon ». Les deux ne pouvaient pas être vrais ensemble, et le
+  plan aurait été écrit sur une granularité fausse. À la granularité du J2 (treize tâches dont une
+  seule valait « le tokeniseur complet »), ce jalon vaut **trente-cinq à quarante-cinq** tâches.
+- **Pourquoi pas J3a / J3b** (langage, puis pont) : le J3a ne montrerait **rien** à l'écran — le
+  reproche fait à la livraison du J1, que le maître a gravé en « il faut le dire avant, pas
+  après ».
+- **Pourquoi un satellite** : `web/js/regex` est un vrai module **feuille** — il ne dépend que des
+  valeurs, de la table de casse et d'`Interrupt`, ni du compilateur, ni de la machine, ni du pont.
+  Il se construit et se teste seul, contre son fuzz et la partie §15.10 de test262, exactement
+  comme le maître (§13) traite TLS et les images. **Il a son propre plan**, démarrable dès que les
+  tâches 2 et 10 du plan principal sont livrées.
+- ⚠️ **La condition qui rend la découpe honnête : le J3 NE SE CLÔT PAS sans le satellite
+  fusionné.** Sans elle, `replace`, `split` et `match` seraient livrées dans leur seule forme à
+  chaîne — des méthodes qui existent, marchent sur les cas simples, et donnent un résultat faux sur
+  ce qu'on leur passe en vrai. Le §11.1 refuse exactement ça. Le critère de fin du jalon (§1) inclut
+  donc la campagne du satellite.
+
+### 25.2 Le plan principal — trente et une tâches
+
+⚠️ **Avant d'écrire le plan, deux mesures** (§16.3, n° 1 et n° 2) : le quadratique de
+`document.write` et le coût de `for (k in noeud)`. Elles sont faisables **aujourd'hui** sur le seul
+J2, et leurs chiffres entrent au plan.
 
 | # | Tâche | Pourquoi ici |
 |---|---|---|
-| **0** | **Retirer la rangée « ⟨script ignoré⟩ » du mode lecture et reprendre les golden** | §19.3. Une rupture planifiée en tête de jalon, jamais une surprise à la tâche 9 |
-| 1 | `couches.py` : les règles, les tables d'en-têtes, le balayage de `tests/`, la normalisation des `..`, **les huit témoins positifs et les cinq négatifs** | l'outil **avant** le code qu'il garde, sinon la première arête se creuse pendant qu'on l'écrit |
-| 2 | `value.hpp`, `string.hpp`, `object.hpp`, `heap.hpp` + le marqueur + le mode torture | le tas **avec** son mode torture, jamais après |
-| 3 | `lexer`, `ast_parser`, `compiler`, `chunk` — plus `kMaxNestingDepth` et son cas | |
-| 4 | `vm` : trames, portées, `Step::Pushed`, exceptions, `kMaxSteps`, le point de sûreté | `eval("1+2")` passe ici, sans arbre |
-| 5 | `number.hpp` (ToString/ToNumber) + `case_table.hpp` généré | ils bloquent la bibliothèque |
-| 6 | `regex` : compilation, machine de retour arrière, bornes, fuzz | **le plus gros morceau isolable** ; il ne dépend que de §2–§5 |
-| 7 | La bibliothèque : natifs C++, amorce auto-hébergée, intrinsèques, `JSON`, `Date`, `Math`, `console` | |
-| 8 | test262 : le sous-ensemble vendu, le harnais, le fichier d'attentes | **avant** le pont : les défauts trouvés ici sont des défauts de langage, pas de pont |
-| 9 | `foreign.hpp` + `DomBridge` + `convert` + `text` + **O7** contre un faux hôte | toujours sans `Document` |
-| 10 | Les six verbes de `DomHost` + l'extension d'O5 | |
-| 11 | `PageBindings`, `WindowHeap`, `engine::JsRuntime`, `make_page` | |
-| 12 | `HtmlPage::layout()` : la branche de reprise, le crochet, R7, `note_script_outcome` | **le point de branchement, et le risque n° 1** |
-| 13 | `ScriptReport` + `built_at_report` + la rangée de diagnostic | |
-| 14 | Les défauts du J2 : §17.1, §17.2, §17.3, §17.5, et les sept corrections de prose | **dans le jalon**, jamais reportés |
-| 15 | Les mesures du §16, les bancs, le recompte des orphelines, la revue finale **en tranches** | |
+| **0** | **Retirer la rangée « ⟨script ignoré⟩ »** : trois cas rouges réécrits ou supprimés, **aucun golden** (§19.3) | une rupture planifiée en tête de jalon, jamais une surprise |
+| 1 | `couches.py` (prédicats câblés, hors-`web/` en règle, `tests/` balayé, `..` normalisé, `essai_disque()` **rouge-puis-vert**, neuf positifs, six négatifs, deux sur disque) **et `tools/hermeticite.py`** avec son épreuve (§4.7) | l'outil **avant** le code qu'il garde, sinon la première arête se creuse pendant qu'on l'écrit |
+| 2 | Valeurs, cellules, chaînes, objets : `value`, `string`, `object`, les cinq formes et le `switch` de destruction exacte | |
+| 3 | Le tas : marqueur à pile explicite, tables faibles, `collect_when_idle`, **le mode torture**, et la **mesure n° 3** (pause) | le tas **avec** son mode torture, jamais après |
+| 4 | Le lexeur, ASI comprise, avec son poll | |
+| 5 | L'analyseur descendant, `kMaxNestingDepth` et son cas | |
+| 6 | Le compilateur, `Chunk`, la table d'opcodes **à taille déduite** (§6.3) | |
+| 7 | La machine (1) : trames, appels, `Step::Pushed`, **rembobinage de `pc_`** et coercition en place (§9.2), point de sûreté, `kMaxSteps` | `eval("1+2")` passe ici, sans arbre |
+| 8 | La machine (2) : les **trois natures de maillon** (§5.4), `with`, `eval` direct, `arguments` lié | |
+| 9 | La machine (3) : exceptions, `try`/`catch`/`finally`, les constructeurs d'erreur | |
+| 10 | `number.hpp` (ToString/ToNumber, §6.4) **et `case_table.hpp` généré** | bloquent la bibliothèque **et** le satellite |
+| 11 | Natifs C++, par famille : `Object`, `Function` (`call`/`apply`/`bind` au répartiteur, §12.1), `Array` dense, `String`, `Number`, `Boolean`, `Math`, et les **attributs porteurs** (§12.9) | |
+| 12 | L'amorce auto-hébergée, les intrinsèques `%nom`, la table des noms connus (§12.2) | |
+| 13 | `JSON` | |
+| 14 | `Date`, `Clock`, `RandomSource`, `Math.random` — avec les deux cas de défaut réel | |
+| 15 | `console` et son anneau | |
+| 16 | **O6** — couverture d'opcodes et de natifs | à la tâche qui ferme la machine, jamais après la revue |
+| 17 | test262 : le harnais (`assert.js` seul d'abord), le sous-ensemble vendu, le fichier d'attentes | **avant** le pont : les défauts trouvés ici sont des défauts de langage |
+| 18 | `foreign.hpp`, `DomBridge`, `convert`, le codec, `arg_spec`, **O7** contre un faux hôte, et la **mesure n° 4** (codec) | toujours sans `Document` |
+| 19 | Les six verbes de `DomHost`, `Mutation::remove_attribute()`, la table de coercition, `kMaxTextContentBytes` dans `collect_text()`, l'extension d'O5 | |
+| 20 | `WindowHeap`, `engine::JsRuntime` **déclaré avant `tabs_`**, `PageBindings` (injection de `Clock`/`RandomSource`, `ready()`), `make_page`, la virtuelle de journal sur `Page` **et son implémentation dans `PlainTextPage`** | deux des trois signatures J2 touchées (§4.3) |
+| 21 | `HtmlPage::layout()` : la branche de reprise, le crochet, R7, `note_script_outcome`, `ready()` | **le point de branchement, et le risque n° 1** |
+| 22 | `ScriptReport`, `built_at_report`, la rangée, **la passe de tête** (§19.2), la signature de `rebuild()` | la troisième signature J2 touchée |
+| 23 | §17.1 — la revalidation par la liaison, les **quatre** poignées en cache, `parent_of()` | |
+| 24 | §17.2 — `element_by_id()` | |
+| 25 | §17.3 — `Mutation::kMaxDepth` | |
+| 26 | **§17.4 — le rebouclage de `gen`** (arbitré le 5 septembre ; la première rédaction n'avait aucune tâche pour lui) | |
+| 27 | §17.5 — le compteur des scripts après `</html>` | |
+| 28 | §17.8 — `row_of_fragment()` sur un nœud sans origine | |
+| 29 | Les corrections de prose du §17.7 | |
+| 30 | Les bancs, les quatorze constantes du §16.1, le recompte des orphelines, la **revue finale en tranches** | |
+
+### 25.2 bis Le plan satellite — `web/js/regex`, six tâches
+
+| # | Tâche | Dépend de |
+|---|---|---|
+| R1 | Grammaire et compilateur de motifs, **`kMaxPatternBytes` et la borne de profondeur** (§11.3) | tâches 2, 10 |
+| R2 | La machine de retour arrière : pile explicite, compteurs, **anticipations atomiques**, captures (§11.2, points 1 à 6), `kMaxBacktrackSteps`, poll | R1 |
+| R3 | La casse : `Canonicalize` sur la table générée | R1, tâche 10 |
+| R4 | L'objet `RegExp`, `exec`/`test`, `lastIndex` (écrit **après** l'appariement, §11.5), les littéraux | R2, tâches 3, 7 |
+| R5 | `String.prototype.{match, replace, search, split}` à motif | R4, tâche 12 |
+| R6 | Le fuzz de l'analyseur de motifs, et test262 §15.10 | R5, tâche 17 |
 
 ⚠️ **Découper la revue finale en tranches** : 5 Critical au J1, **7 au J2**, dont aucun n'aurait
 survécu à une lecture en un seul bloc.
 
 ### 25.3 La liste de vérification mécanique — des COMMANDES, pas des affirmations
 
+⚠️ **La revue du 6 septembre a trouvé que la première version de cette liste MENTAIT à trois
+endroits** : la n° 2 rendait vert sans avoir rien mesuré et était aveugle aux `..` ; la n° 4 aurait
+été déclarée tenue **sur un commentaire** ; la n° 6 annonçait un résultat que le §13.6 rendait
+impossible. Chaque commande ci-dessous dit ce qu'elle rend **et** ce qu'elle ne peut pas voir.
+
 ```
-# 1. Les arêtes neuves sont DANS L'OUTIL, et l'outil est ÉPROUVÉ.
-python3 tools/couches.py --essai     # rc=0, et les 8 positifs neufs ressortent
+# 1. Les arêtes neuves sont DANS L'OUTIL, et l'outil est ÉPROUVÉ -- y compris par scan().
+python3 tools/couches.py --essai     # rc=0 : neuf positifs, six négatifs, DEUX sur disque
 python3 tools/couches.py --strict    # rc=0
 
-# 2. L'HERMÉTICITÉ, PAR LE COMPILATEUR -- la seule preuve valable (§4.7).
-g++ -std=c++20 -I src -MM src/web/js/*.cpp | tr ' ' '\n' | grep 'src/web/' \
-  | grep -v 'src/web/js/\|src/web/engine/interrupt.hpp'                        # -> VIDE
-g++ -std=c++20 -I src -MM src/web/bind/*.cpp | tr ' ' '\n' | grep 'src/web/' \
-  | grep -v 'src/web/js/\|src/web/bind/\|src/web/dom/\|src/web/engine/interrupt.hpp'  # -> VIDE
+# 2. L'HERMÉTICITÉ, PAR LE COMPILATEUR (§4.7). Sort 2 si rien n'a été mesuré.
+python3 tools/hermeticite.py --essai # rc=0 : le `..` ressort, le module vide sort 2
+python3 tools/hermeticite.py         # rc=0 ; rc=2 = PAS DE MESURE, jamais un succès
 
-# 3. AUCUN CONSTRUCTEUR GLOBAL : les deux modules sont liés DANS LE DÉMON.
-nm build-release/libsshos_core.a | grep _GLOBAL__sub_I_ | grep -E 'js|bind'    # -> VIDE
+# 3. AUCUN CONSTRUCTEUR GLOBAL -- sur les OBJETS, pas sur l'archive (§6.3).
+ls build-release/CMakeFiles/sshos_core.dir/src/web/{js,bind}/*.o | wc -l    # > 0, sinon rien n'est mesuré
+nm build-release/CMakeFiles/sshos_core.dir/src/web/{js,bind}/*.o | grep _GLOBAL__sub_I_   # -> VIDE
 
-# 4. LE CONSTRUCTEUR DE PRODUCTION DE DomHost EXISTE -- la commande qui ne
-#    rendait RIEN au J2 doit rendre EXACTEMENT une ligne.
-grep -rn "DomHost [a-z_]*[({]" src/ --include=*.cpp --include=*.hpp | grep -v "host.hpp\|host.cpp"
+# 4. LE CONSTRUCTEUR DE PRODUCTION DE DomHost EXISTE -- sur le TYPE, hors commentaires.
+grep -rnE '^[^/]*\bdom::DomHost[[:space:]]+[a-z_]+[[:space:]]*;' src/ --include=*.hpp \
+  | grep -v '^src/web/dom/host\.'                    # -> EXACTEMENT 1 ligne : bindings.hpp
 
-# 5. UN SEUL POINT DE COLLECTE, UN SEUL PILOTE, UNE SEULE POUSSÉE DE TRAME.
-grep -rn "\.collect()" src/web/                        # -> 1 ligne (le point de sûreté)
+# 5. UN SEUL POINT DE COLLECTE DE L'EXÉCUTION, UN SEUL PILOTE, UNE SEULE POUSSÉE DE TRAME.
+grep -rn "\.collect_garbage()" src/web/              # -> 1 ligne (le point de sûreté)
+grep -rn "collect_when_idle" src/web/ | grep -v 'heap\.' # -> 1 ligne, window_heap.cpp
 grep -rn "js_->run_script\|js_->continue_script" src/  # -> 2 lignes, html_page.cpp, hors du switch
-grep -rn "push_frame" src/                             # -> vm.cpp seul
-grep -rn "web/html" src/web/bind/                      # -> RIEN
+grep -rn "push_frame" src/                            # -> vm.cpp seul
+grep -rn "web/html" src/web/bind/                     # -> RIEN (⚠️ aujourd'hui : rc=2, le répertoire n'existe pas)
 
-# 6. UN SEUL FICHIER VOIT LES DEUX CÔTÉS (§13.2, trou n° 3 de couches.py).
-grep -rl 'include "web/js/' src/ | xargs grep -l 'include "web/dom/'   # -> dom_bridge.* seul
+# 6. SEUL web/bind VOIT LES DEUX CÔTÉS (§13.2, trou n° 3).
+grep -rl 'include "web/js/' src/ | xargs grep -l 'include "web/dom/' | grep -v '^src/web/bind/'   # -> RIEN
 
-# 7. LES NOMS SONT UNIQUES (balayage.py indexe par nom NU).
-grep -rn "class Parser\b\|::run(\|::layout(" src/web/js/ src/web/bind/   # -> RIEN
+# 7. LES NOMS NEUFS SONT UNIQUES -- cherchés dans le RESTE de src/, à la tâche qui les introduit.
+for n in cell_kind js_type as_cell units unit_at collect_garbage collect_when_idle is_set \
+         foreign_get foreign_set foreign_call foreign_enumerate arg_spec jeton_suivant; do
+  printf '%s ' $n; grep -rnw "$n" src/ | grep -v '^src/web/\(js\|bind\)/' | wc -l
+done                                                  # -> 0 partout
 
 # 8. ATTEIGNABILITÉ -- comparer par ENSEMBLES, JAMAIS par tailles.
 python3 -u tools/atteignabilite.py --travail /var/tmp/att
+
+# 9. web/engine N'ÉCRIT JAMAIS `js::` (§4.3) -- ni couches.py ni -MM ne le voient.
+grep -rnE '^[^/]*\bjs::' src/web/engine/              # -> RIEN
+
+# 10. LES DÉCLARATIONS ANTICIPÉES INTER-MODULES (§18.3, trou n° 4) -- aucun outil ne les voit.
+grep -rnE 'namespace [a-z:]+ *\{ *(class|struct) ' src/web/   # -> la liste attendue, nommée au rapport
 ```
 
 ⚠️ **Sur la n° 8 : les cinq virtuelles de `DomHost` vont DISPARAÎTRE de la sortie** (§13.8). **Une
@@ -2658,8 +3273,8 @@ doit être écrite au rapport**, sinon le J4 relira ce delta et conclura de trav
 | 3 | **`innerHTML` repoussé au J4** (§2.4) alors que la spec du J2 le reportait « au J3 » — c'est un rétrécissement de périmètre, pas un oubli, et il est visible ici pour être retourné | **utilisateur** | à la relecture |
 | 4 | **Le tas JS partagé entre onglets** (§4.4) — le §6.6 du maître ne le dit pas. C'est une décision de ce document, et l'alternative (un tas par document) est plus simple | **utilisateur** | à la relecture |
 | 5 | **`insertBefore`** — le plus faible des six verbes (§13.7). Si une ligne du jalon doit sauter, c'est celle-là | implémenteur | pendant l'exécution, avec un mot au rapport |
-| 6 | **Les neuf constantes du §16.1** | la **mesure**, pas une opinion | pendant le jalon, protocole du §16.2 |
-| 7 | **La forme exacte du correctif (a) d'`element_by_id`** (§17.2) — `forget_id()` qui cherche un successeur, ou table multi-valuée | implémenteur | à la tâche 14, avec les deux coûts au rapport |
+| 6 | **Les quatorze constantes du §16.1** | la **mesure**, pas une opinion | pendant le jalon, protocole du §16.2 |
+| 7 | **La forme exacte du correctif (a) d'`element_by_id`** (§17.2) — `forget_id()` qui cherche un successeur, ou table multi-valuée | implémenteur | à la tâche 24, avec les deux coûts au rapport |
 
 ---
 
@@ -2698,9 +3313,44 @@ et l'`assert` du théorème de stabilité reste **non exercé en production**.
 | « `HtmlPage` tient un `js::Heap*` » (conception amont) | **la règle de couches que la même conception propose l'interdit** : `web/engine` ne peut pas nommer `web/js`. D'où `engine::JsRuntime` (§4.3) |
 | « un moteur par fenêtre ⇒ le tas JS est partagé entre onglets » | le §6.6 du maître nomme **TLS, le DNS, les biscuits et les décodeurs**, et **pas** le tas JS. C'est une décision de ce document (§4.4) |
 | « `getElementsByTagName` ferme le critère de recherche de nœud » | **il ne peut pas rendre son résultat** : `HostValue` n'a aucune alternative de liste (§2.4) |
-| « il y a quatre boucles longues dans `web/js` » | **cinq**, depuis que `RegExp` est dedans (§15.1) |
+| « il y a quatre boucles longues dans `web/js` » | **six** : la machine de motifs, depuis que `RegExp` est dedans, et le codec de frontière, que la première rédaction de cette spec oubliait encore (§15.1) |
 | « `RandomSource` existe » | il n'existe **nulle part** : le maître l'**annonce** au §15.6, et le J3 est le jalon qui le crée et lui donne son premier appelant (§12.7) |
 | « trois arbitrages restent à l'utilisateur » | le §14 de la conception amont en listait **quatre** sous-sections. Les quatre sont tranchés (§2.2) |
+
+---
+
+### 27.3 Ce que la revue du 6 septembre a trouvé DANS CETTE SPEC
+
+La section précédente liste ce que **cette** conception a trouvé faux chez les autres. Celle-ci
+liste ce qu'une revue à treize agents a trouvé faux **ici**, et c'est la plus utile des deux : elle
+montre que les défauts du J2 se sont reproduits dans le document qui disait les avoir appris.
+
+- **Une citation inventée** (`TzGuard` « selon le maître ») et **une citation fabriquée** (le
+  commentaire de `revalidate_open_elements()`, soudé à une phrase du dossier) — le défaut n° 2 du
+  J2, deux fois. §12.6, §17.1.
+- **Trois gardes qui ne gardaient pas** : un `static_assert` tautologique (§6.3) ; un témoin logé là
+  où le code qu'il prouve ne passe jamais (§18.4) ; une preuve d'herméticité verte sans mesure,
+  rouge sur du code juste, et aveugle à l'arête exacte qu'elle interdit (§4.7). **« Une sonde
+  aveugle au défaut qu'elle couvre », une quatrième fois dans le chantier.**
+- **Une commande déclarée tenue sur un commentaire** (§25.3 n° 4).
+- **Des mécanismes absents** : qui porte la coercition des méthodes du pont (§13.1), la nature d'un
+  maillon de portée (§5.4), le rembobinage de `pc_` (§9.2), les fabriques de `Fun` (§10), un point
+  de collecte hors exécution (§10.4 bis), la borne de l'analyseur de motifs (§11.3), l'atomicité des
+  anticipations (§11.2).
+- **Une prémisse fausse sous un correctif** : « `open_` est un chemin dans l'arbre » (§17.1), faux
+  au-delà du plafond ; et « `html_` est sauf », vrai de la destruction, faux du détachement.
+- **Des comptes faux** : neuf constantes (quatorze), cinq boucles (six), seize tâches (trente et une
+  plus six), une signature J2 touchée (trois), « la seule couche sans règle » (onze).
+
+⚠️ **Et un défaut de la revue elle-même**, déclaré en tête de son rapport : les verdicts étaient
+appariés aux constats par titre exact, si bien que **19 des 67 constats n'ont jamais été
+réfutés**. Avant application, **onze** constats ont été rejoués à la main contre le code, et tous
+ont tenu : `point_d_insertion()` (C2), `essai()` sans `scan()` (C1), le `static_assert` compilé
+(C3), l'inclusion de `url.hpp` (M2), `TzGuard` (M27), la rangée du J2 et ses cas (M7, M8), la
+longueur des doubles (M14, 46 sur 2 098), et **trois des dix-neuf non réfutés** — `SourceSpan{}`
+(M9), les exigences de type de `host.cpp:237` et `:267` (C6), l'ordre des membres de
+`RendererCore` (M24). **Les seize autres non réfutés ont été appliqués sur la foi de leur
+relecteur** : ils portent sur la cohérence interne de ce document, pas sur du code existant.
 
 ---
 
@@ -2716,7 +3366,7 @@ et l'`assert` du théorème de stabilité reste **non exercé en production**.
 - Il ne ramasse pas les nœuds DOM orphelins, et il **refuse** la promesse du J2 sur ce point comme
   mal posée (§10.6).
 - Il n'applique pas la sémantique du mode strict (§5.3).
-- Il ne prétend rien sur la performance : **neuf constantes sont non mesurées** et le sont dites
+- Il ne prétend rien sur la performance : **quatorze constantes sont non mesurées** et le sont dites
   (§16.1).
 
 **Ce qu'il fait, et qui est le vrai produit** : toutes les coutures posées à vide au J2 acquièrent
