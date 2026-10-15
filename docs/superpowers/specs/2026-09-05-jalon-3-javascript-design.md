@@ -591,7 +591,7 @@ premier fuzz du J3 tue le processus et on croira que c'est la machine.
 
 ```cpp
 // src/web/js/value.hpp -- FEUILLE : n'inclut que <cstdint>.
-enum class CellKind : uint8_t { Str, Chunk, Env, Obj, Arr, Fun, Regex, Box };
+enum class CellKind : uint8_t { Str, Chunk, Env, Obj, Arr, Args, Fun, Regex, Box };
 
 // AUCUNE VIRTUELLE SUR `Cell`, ET C'EST LA LEÇON MESURÉE DU J2 : une vtable
 // vivante échappe à -Wunused ET à atteignabilite.py. Un `kind` + un switch
@@ -2888,7 +2888,12 @@ en a que trois, et les nommer est le prix de pouvoir dire « conforme » du rest
 - **Une date non-ISO rend `NaN`** : la norme dit « dépendant de l'implémentation ».
 - **`Function.prototype.toString`** rend un texte de remplacement : la norme le laisse libre.
 - **`arguments` EST lié aux paramètres** (`arguments[0] = 1` change `a`), comme ES5.1 non strict
-  l'exige — réalisé par des **accesseurs sur l'objet de portée** (§5.4), et **construit
+  l'exige — réalisé par un **objet exotique** (`CellKind::Args`, précision posée au plan le
+  6 septembre) qui tient son maillon et les noms des paramètres. La première rédaction disait
+  « des accesseurs » : un accesseur est une fonction, il n'en existe pas avant la phase B, et
+  surtout ce serait **moins** juste — ES5.1 veut que
+  `Object.getOwnPropertyDescriptor(arguments, 0)` rende un descripteur de **données**. Il est
+  **construit
   paresseusement**, seulement si le corps mentionne `arguments` **ou contient un appel direct à
   `eval`** — sans la seconde clause, `function f(a){ return eval("arguments[0]") }` lèverait, puisque
   l'occurrence vit dans une chaîne. Ce n'est pas un écart : c'est le
