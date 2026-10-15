@@ -1,0 +1,7 @@
+// src/web/js/js.hpp -- LA FAÇADE. Le SEUL en-tête de web/js qu'un test inclut
+// (règle de couches des tests, tâche 1). Chaque tâche y ajoute ses en-têtes.
+#pragma once
+#include "web/js/heap.hpp"
+#include "web/js/object.hpp"
+#include "web/js/string.hpp"
+#include "web/js/value.hpp"

@@ -1,0 +1,132 @@
+// src/web/js/object.hpp
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "web/js/string.hpp"
+#include "web/js/value.hpp"
+
+namespace sshos::web::js {
+
+// LES ATTRIBUTS D'UNE PROPRIÉTÉ (ES5.1 §8.6.1). `Accessor` : getter/setter au
+// lieu de value. `Uninit` : liaison let/const dans sa zone morte temporelle.
+enum PropFlag : uint8_t {
+  kWritable = 1, kEnumerable = 2, kConfigurable = 4, kAccessor = 8, kUninit = 16,
+};
+inline constexpr uint8_t kDefaultData = kWritable | kEnumerable | kConfigurable;
+
+struct Property {
+  Str* key;          // JAMAIS nullptr ; interné SI la clé vient du bytecode (§7.1)
+  Value value;       // données
+  Value getter;      // accesseur (undefined si absent)
+  Value setter;
+  uint8_t flags;
+};
+
+// ⚠️ ORPHELINE DÉCLARÉE (toute la classe Obj, Arr et Env) : leurs futurs
+// appelants sont la machine (tâche 7) et les bibliothèques (phase B) ; chaque
+// méthode sans appelant de production perd cette mention à l'arrivée du sien.
+class Obj : public Cell {
+ public:
+  [[nodiscard]] Obj* prototype() const { return proto_; }
+  void set_prototype(Obj* p) { proto_ = p; }
+  [[nodiscard]] bool extensible() const { return extensible_; }
+  void prevent_extensions() { extensible_ = false; }
+
+  // RECHERCHE DE PROPRIÉTÉ PROPRE. Par pointeur si les deux clés sont
+  // internées, par contenu sinon -- les clés CALCULÉES ne sont jamais
+  // internées (§7.1 : sinon `o[String(i)]` en boucle fait grossir la table
+  // d'internement dans un tas plafonné).
+  [[nodiscard]] Property* find_own(const Str* key);
+  [[nodiscard]] const Property* find_own(const Str* key) const;
+  // FAUX = plafond du tas, ou kMaxOwnProperties, ou objet non extensible.
+  // ⚠️ NE VÉRIFIE PAS L'UNICITÉ de la clé : l'appelant a fait find_own().
+  [[nodiscard]] bool add_own(Heap& h, Str* key, Value v, uint8_t flags);
+  [[nodiscard]] bool add_accessor(Heap& h, Str* key, Value getter, Value setter, uint8_t flags);
+  [[nodiscard]] bool remove_own(const Str* key);   // faux si absente ou non configurable
+  [[nodiscard]] size_t own_count() const { return props_.size(); }
+  [[nodiscard]] const Property& own_at(size_t i) const { return props_[i]; }   // ORDRE D'INSERTION
+
+  static constexpr size_t kMaxOwnProperties = 1u << 20;
+  // SEUIL DE L'INDEX (§21 de la spec) : au-delà, une table de hachage ouverte
+  // double le vecteur. Sans lui, `for (i=0;i<1e5;i++) o['k'+i]=1` est
+  // quadratique. L'anticiper coûte vingt lignes ; le découvrir coûte une tâche.
+  static constexpr size_t kIndexThreshold = 8;
+
+ protected:
+  Obj(CellKind k, Obj* proto) : Cell(k), proto_(proto) {}
+  ~Obj() = default;
+
+  // ⚠️ PROTÉGÉS ET NON PRIVÉS (défaut du brief : Arr::put_index/set_length lisent
+  // et réécrivent props_ et appellent reindex(), ce qu'un membre privé de Obj
+  // refuse à la classe dérivée).
+  void reindex();
+  [[nodiscard]] bool push_property(Heap& h, const Property& p);
+  std::vector<Property> props_;
+  std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
+
+ private:
+  friend class Heap;
+  Obj* proto_;
+  bool extensible_ = true;
+};
+
+// L'OBJET ORDINAIRE. Une classe à part (et pas `Obj` lui-même) pour que
+// CellKind::Obj ait un type exact à détruire.
+class PlainObj final : public Obj {
+ private:
+  friend class Heap;
+  explicit PlainObj(Obj* proto) : Obj(CellKind::Obj, proto) {}
+  ~PlainObj() = default;   // privé : seul Heap détruit
+};
+
+// LE TABLEAU : une partie DENSE [0, dense.size()) toute présente, et la
+// sémantique magique de `length`. Toute opération qui créerait un TROU dans
+// la partie dense (écrire au-delà de dense.size(), delete au milieu)
+// DÉSPÉCIALISE la queue concernée en propriétés ordinaires à clé décimale.
+// `length` reste juste dans les deux régimes.
+class Arr final : public Obj {
+ public:
+  [[nodiscard]] uint32_t length() const { return length_; }
+  [[nodiscard]] std::vector<Value>& dense() { return dense_; }
+  [[nodiscard]] const std::vector<Value>& dense() const { return dense_; }
+  // Écrit l'indice i ; rend faux au plafond. Maintient length_.
+  [[nodiscard]] bool put_index(Heap& h, uint32_t i, Value v);
+  // `a.length = n` : tronque (partie dense ET propriétés indicées >= n).
+  [[nodiscard]] bool set_length(Heap& h, uint32_t n);
+
+ private:
+  friend class Heap;
+  explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}
+  ~Arr() = default;   // privé : seul Heap détruit
+  std::vector<Value> dense_;
+  uint32_t length_ = 0;
+};
+
+// UN MAILLON DE PORTÉE (§5.4 de la spec, précision du 6 septembre) : PAS un
+// Obj -- un maillon `with` EST l'objet de l'utilisateur, sur lequel on ne
+// peut pas poser de drapeau de portée. Les LIAISONS vivent dans `objet`.
+enum class EnvKind : uint8_t {
+  Declarative,   // fonction, bloc let/const, catch, nom d'expression de fonction ;
+                 // `objet` a un PROTOTYPE NUL, recherche par propriété PROPRE seule
+  With,          // `objet` est l'objet de l'utilisateur ; [[HasProperty]] avec prototypes ;
+                 // un appel résolu ici reçoit `this` = objet
+  Global,        // l'objet global ; [[HasProperty]] avec prototypes
+};
+
+class Env final : public Cell {
+ public:
+  [[nodiscard]] EnvKind env_kind() const { return kind_; }
+  [[nodiscard]] Obj* object() const { return objet_; }
+  [[nodiscard]] Env* parent() const { return parent_; }
+
+ private:
+  friend class Heap;
+  Env(EnvKind k, Obj* objet, Env* parent) : Cell(CellKind::Env), kind_(k), objet_(objet), parent_(parent) {}
+  ~Env() = default;   // privé : seul Heap détruit
+  EnvKind kind_;
+  Obj* objet_;
+  Env* parent_;
+};
+
+}  // namespace sshos::web::js
