@@ -1143,17 +1143,20 @@ TEST(web_js_vm_a_closed_try_no_longer_catches) {
 }
 
 // RÈGLE 3 : sp revient à son niveau du TryBegin. Une exception levée au
-// milieu d'une expression laisse sinon ses opérandes sur la pile, à chaque
-// tour : 8 000 tours × 9 valeurs (le tableau et ses huit éléments) dépassent
-// kMaxStack (65 536 cases) ; de même 7 000 tours × 10 quand l'appel passe par
-// `with` -- la base que GetNameCall pose avant son getter en est une.
-// Node 20 : 8000, 7000.
+// milieu d'un appel laisse sinon ses opérandes sur la pile, à chaque tour :
+// l'appelé, son `this`, huit arguments et la valeur qui lève -- 8 000 tours ×
+// 11 cases dépassent kMaxStack (65 536). De même 7 000 tours quand le dernier
+// argument est un appel par `with` : la base que GetNameCall pose avant son
+// getter tient la onzième case. (⚠️ Un littéral de tableau ne fuit que deux
+// cases par tour -- InitElem consomme ses éléments : sa première forme, sous
+// le plafond, restait VERTE sans la restauration de sp.) Node 20 : 8000, 7000.
 TEST(web_js_vm_a_caught_exception_leaves_the_operand_stack_where_its_try_found_it) {
   Heap h;
   Vm vm(h);
-  CHECK_EQ(ev(vm, u"var n = 0; for (var i = 0; i < 8000; i++) { try { [1, 2, 3, 4, 5, 6, 7, 8, null.x] }"
-                  u" catch (e) { n++ } } n"), std::string("8000"));
+  CHECK_EQ(ev(vm, u"function q(){} var n = 0;"
+                  u" for (var i = 0; i < 8000; i++) { try { q(1, 2, 3, 4, 5, 6, 7, 8, null.x) } catch (e) { n++ } } n"),
+           std::string("8000"));
   CHECK_EQ(ev(vm, u"var o = { get f(){ throw 1 } }; var n = 0;"
-                  u" for (var i = 0; i < 7000; i++) with (o) { try { [1, 2, 3, 4, 5, 6, 7, 8, f()] }"
+                  u" for (var i = 0; i < 7000; i++) with (o) { try { q(1, 2, 3, 4, 5, 6, 7, 8, f()) }"
                   u" catch (e) { n++ } } n"), std::string("7000"));
 }
