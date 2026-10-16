@@ -583,3 +583,23 @@ TEST(web_js_compile_nested_finally_duplication_ends_in_a_named_error_within_the_
   CHECK(!err.interrupted);
   CHECK(in.polls_for_tests() < (4u * 1024u * 1024u) / Interrupt::kPollInterval);
 }
+
+TEST(web_js_compile_does_not_charge_its_bytecode_twice_when_sealing_the_chunk) {
+  // Le bytecode est chargé PENDANT la compilation, puis new_chunk() charge le
+  // montant final des mêmes vecteurs : sans rendre la première charge avant,
+  // un script qui tient sous le plafond y échouerait faute du double.
+  std::u16string src = u"a";
+  for (int i = 0; i < 20000; ++i) src += u"+a";
+  size_t vivants = 0;
+  {
+    Heap h;
+    Interrupt in;
+    CompileError err;
+    REQUIRE(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+    vivants = h.live_bytes_for_tests();
+  }
+  Heap h(vivants + 1024);
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+}
