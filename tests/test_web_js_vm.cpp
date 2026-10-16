@@ -700,6 +700,71 @@ TEST(web_js_vm_a_refused_allocation_replays_no_side_effect_wherever_it_lands) {
 }
 
 namespace {
+// LE BANC LARGE : ce que le banc du refus ne touche pas. Un tour fait : New
+// (+ `arguments`), un bloc `let` et ses fermetures par tour, un catch, l'erreur
+// allouée par lever(), `delete a[i]`, la clé convertie d'un op_elem (set puis
+// get), l'opérande droit d'une addition dont la gauche vient d'un accesseur,
+// InitProp/InitGetter d'un littéral, In, et remonter() par eval direct ET
+// indirect (fonction + var). Chaque compteur monte d'un par effet : rejoué il
+// monte trop, perdu il manque.
+const char16_t kBancLargePrep[] =
+    u"var gb=0,cb=0,t2=0,ks=0,ek=0,ks2=0,gk=0,nc=0,nz=0,ce=0,lj=0,da=0,oq=0,ev2=0,ev3=0,sc=0,inn=0,cl=0;"
+    u" var b = { get valueOf(){ gb++; return function(){ cb++; return 1 } } };"
+    u" var kk = { toString: function(){ ks++; return 'kx' } };"
+    u" var kk2 = { toString: function(){ ks2++; return 'ky' } };"
+    u" var ko = { set kx(v){ ek++ }, get ky(){ gk++; return 3 } };"
+    u" function C(p, q){ nc++; this.z = arguments.length }"
+    u" function tour2(i){ t2 = t2 + (1 + b); ko[kk] = i; var r = ko[kk2]; var x = new C(i, i); nz += x.z;"
+    u" try { null.x } catch (e) { ce++ }"
+    u" for (let j = 0; j < 2; j++) { lj++; var f = function(){ return j }; cl += f() }"
+    u" var arr = [1,2,3,4,5]; delete arr[1]; if (arr[2] === 3 && arr.length === 5 && !(1 in arr)) da++;"
+    u" var ol = { get q(){ return 1 }, r: i }; oq += ol.q;"
+    u" eval('function hh(){ return 1 } var vv = 1; ev2 += hh()');"
+    u" (0, eval)('function gh(){ return 1 } var gv; ev3 += gh()');"
+    u" if ('abc'[1] === 'b') sc++; if ('kx' in ko) inn++; }";
+const char16_t kBancLargeTotaux[] =
+    u"gb+','+cb+','+t2+','+ks+','+ek+','+ks2+','+gk+','+nc+','+nz+','+ce+','+lj+','+da+','+oq+','+ev2+','+ev3+','+sc+','+inn+','+cl";
+
+std::string totaux_larges(int n) {
+  // gb cb t2 ks ek ks2 gk nc nz ce lj da oq ev2 ev3 sc inn cl
+  const int k[] = {1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1};
+  std::string r;
+  for (int m : k) r += (r.empty() ? "" : ",") + std::to_string(m * n);
+  return r;
+}
+}  // namespace
+
+// LE MUR BALAYÉ SUR LE BANC LARGE : aucun résultat faux, aucun abort, et des
+// rejeux. Mur = vivants + marge + delta (seuil doux = plafond : la pression ne
+// vient que d'un refus). La marge est celle qui évite le vrai plafond ; delta
+// balaie plus d'un tour entier d'allocations.
+TEST(web_js_vm_a_refused_allocation_replays_no_side_effect_on_the_wide_bench) {
+  constexpr size_t kMarge = 24576, kBalayage = 6144, kPas = 96;
+  constexpr int kTours = 4;
+  size_t rejeux = 0, positions = 0;
+  int faux = 0, aborts = 0;
+  for (size_t delta = 0; delta < kBalayage; delta += kPas, ++positions) {
+    Heap h;
+    Vm vm(h);
+    CHECK_EQ(ev(vm, kBancLargePrep), std::string("undefined"));
+    const size_t mur = h.live_bytes_for_tests() + kMarge + delta;
+    h.set_limits_for_tests(mur, mur);
+    const std::string r = ev(vm, u"for (var i = 0; i < " + std::u16string(1, char16_t(u'0' + kTours)) +
+                                     u"; i++) tour2(i); " + std::u16string(kBancLargeTotaux));
+    if (r.rfind("ABORT", 0) == 0) {
+      if (aborts++ == 0) std::printf("    [banc large] abort delta=%zu : %s\n", delta, r.c_str());
+    } else if (r != totaux_larges(kTours)) {
+      if (faux++ == 0) std::printf("    [banc large] delta=%zu : %s\n", delta, r.c_str());
+    }
+    rejeux += vm.retries_for_tests();
+  }
+  CHECK_EQ(faux, 0);
+  CHECK_EQ(aborts, 0);
+  CHECK(rejeux > 0);
+  std::printf("    [banc large] %zu positions, %zu rejeux\n", positions, rejeux);
+}
+
+namespace {
 // UN ARRÊT À CHAQUE COLLECTE : une source de racines dont le passage arme
 // l'arrêt de l'Interrupt en cours. Le point de sûreté collecte AVANT son test
 // d'arrêt (§9.2) : l'arrêt tombe donc sur le point de sûreté MÊME de la
