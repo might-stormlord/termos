@@ -992,7 +992,7 @@ Conséquences, toutes charge-portantes :
   est un vrai `Abort(Heap)` ; un refus **sans** pression (une chaîne au-delà de `kMaxLength`, que
   `new_string` refuse sans toucher au tas) avorte tout de suite, rejouer n'y changerait rien.
   `rejeu_` **survit** à un arrêt (la collecte précède le test d'arrêt) : `resume()` réexécute
-  après elle. Le même scénario finit désormais en ~2,0–2,2 s. En Debug, `dispatch()` vérifie
+  après elle. Le même scénario finit désormais en ~2,0–2,4 s (mesures de 2,0 à 2,38 s : le chiffre dépend de la charge de la machine). En Debug, `dispatch()` vérifie
   qu'un `Retry` n'a changé ni la profondeur des trames, ni les gestionnaires, ni `sp_`.
   **Les états partiels SÛRS à rejouer** : (a) une conversion déjà faite, écrite **en place** dans
   la case de son opérande — la réexécution la saute (`to_primitive` teste « primitive ? » avant
@@ -1011,10 +1011,15 @@ Conséquences, toutes charge-portantes :
   liaison (`c` est enraciné par `programme_`) ; `entrer_eval` (un eval direct ou indirect, compilé
   au milieu de `CallEval`/`Call`) rejoue par le point de sûreté — la compilation, la vérification
   lexicale et le maillon neuf précèdent tout effet. **EXCEPTIONS NOMMÉES — Abort(Heap) direct, sans
-  rejeu** (`tas_epuise()`, `lever_apres_effet()` ; `grep -n "tas_epuise()" src/web/js/vm.cpp`
-  les liste) : dans `remonter()`, **après** sa première liaison, (i) un `add_own` refusé — il ne
-  peut plus l'être faute de tas, seulement sur `kMaxOwnProperties` ou un objet non extensible
-  (inatteignable en phase A) — et (ii) la `TypeError` de l'étape 5.e dont l'objet d'erreur ne
+  rejeu** (les sites sont, dans `vm.cpp` : les trois `add_own` refusés de `remonter()` — les deux
+  boucles de fonctions et la boucle des `vars` —, `lever_apres_effet()`, la forme inconnue
+  d'`appeler()`, et, **sans** passer par `tas_epuise()`, le `Completion{Abort, Heap}` de la
+  `SyntaxError` de `Vm::eval()` ; `grep -n "tas_epuise()" src/web/js/vm.cpp` renvoie en plus la
+  définition et l'appel de `refus_du_tas()` — refus **sans pression** ou second refus —, qui ne
+  sont pas des exceptions nommées mais la règle) : dans `remonter()`, **après** sa première
+  liaison (la boucle des `vars` comprise : la place est déjà réservée), (i) un `add_own` refusé —
+  il ne peut plus l'être faute de tas, seulement sur `kMaxOwnProperties` ou un objet non
+  extensible (inatteignable en phase A) — et (ii) la `TypeError` de l'étape 5.e dont l'objet d'erreur ne
   s'alloue pas : des liaisons déjà écrites seraient rejouées ; (iii) la forme de fonction
   inconnue d'`appeler()` (inatteignable, `assert`) ; (iv) hors exécution, dans `Vm::eval()`, la
   `SyntaxError` d'un script mal formé dont l'objet d'erreur ne s'alloue pas (aucune instruction ne
@@ -2892,7 +2897,7 @@ sur un script coupé au milieu de ses écritures.
 | `Completed` | fin normale | non | oui |
 | `Threw` | exception non rattrapée, ou erreur de syntaxe | **oui**, avec le message et la ligne | **oui** — un script cassé ne gèle pas la page |
 | `Interrupted` | `Interrupt::stopped()` | non | **NON** — c'est le seul cas |
-| `Aborted` | `kMaxSteps`, tas plein (après une collecte et un rejeu de l'instruction refusée, §9.2), script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
+| `Aborted` | `kMaxSteps`, tas plein sous pression (après une collecte et un rejeu de l'instruction refusée, §9.2 ; les exceptions nommées, un refus sans pression et la `SyntaxError` de `eval()` avortent sans rejeu), script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
 | `Refused` | `<script src>` | **oui**, « aucun réseau avant le jalon 5a » | oui |
 
 ⚠️ **La pile pleine n'est PAS dans `Aborted`** — la première rédaction l'y mettait, contre le §9.1.
