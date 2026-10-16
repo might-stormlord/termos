@@ -426,3 +426,29 @@ TEST(web_js_vm_passes_one_safepoint_per_instruction) {
   CHECK_EQ(ev(vm, u"1+2"), std::string("3"));
   CHECK_EQ(vm.safepoints_for_tests(), size_t(5));
 }
+
+// §9.1 : la pile d'opérandes est un tableau de TAILLE FIXE ; la remplir est une
+// RangeError rattrapable, jamais une écriture au-delà. Le garde de push_frame
+// (sp + 64 à l'entrée d'une trame) ne suffit pas : UNE trame peut empiler
+// 250 niveaux d'appels imbriqués à 254 arguments (64 000 cases) sans pousser
+// de trame -- d'où le garde par instruction d'executer(), que seul ce cas
+// distingue (700 trames de g à trois cases, puis l'expression).
+TEST(web_js_vm_a_frame_that_fills_the_operand_stack_is_a_range_error) {
+  std::u16string s = u"function f(){ return 0 } function g(d){ return d ? g(d - 1) : ";
+  for (int i = 0; i < 250; ++i) {
+    s += u"f(";
+    for (int k = 0; k < 254; ++k) s += u"1,";
+  }
+  s += u"0";
+  for (int i = 0; i < 250; ++i) s += u")";
+  s += u" } g(700)";
+  Heap h;
+  Vm vm(h);
+  Interrupt in;
+  const Completion c = vm.eval(s, in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  REQUIRE(c.value.is_object());
+  CHECK(c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::RangeError)]);
+  CHECK(!vm.in_flight());
+  CHECK_EQ(ev(vm, u"1+1"), std::string("2"));
+}
