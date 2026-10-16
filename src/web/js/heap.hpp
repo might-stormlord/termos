@@ -48,7 +48,8 @@ class WeakHolder {
 // WindowHeap avant un document neuf, §10.4 bis) ; retirer cette mention à son
 // arrivée. Les *_for_tests n'en auront jamais. Tout le reste a le sien :
 // new_string, intern, new_chunk, charge, decharge (Compiler::compile(), Obj),
-// new_object, new_array, new_env, new_function, pressure, Execution,
+// new_object, new_array, new_env, new_function, new_intrinsic, new_arguments,
+// pressure, Execution,
 // add/remove_root_source (la machine, tâche 7).
 class Heap {
  public:
@@ -73,6 +74,12 @@ class Heap {
   // et C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
   [[nodiscard]] Fun* new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee,
                                   Value this_lexical);
+  // UNE INTRINSÈQUE RECONNUE PAR LE RÉPARTITEUR (§12.1) : `eval` (tâche 8).
+  [[nodiscard]] Fun* new_intrinsic(Obj* prototype, IntrinsicId id);
+  // L'OBJET `arguments` LIÉ (§20.2) : `mapped[i]` est le nom du paramètre que
+  // l'indice i lie dans `env`, ou nullptr. Le vecteur est CHARGÉ à sa
+  // capacité, et déchargé par detruire().
+  [[nodiscard]] Args* new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& mapped);
   // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les quatre vecteurs
   // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
   // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.

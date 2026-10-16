@@ -113,6 +113,13 @@ void Heap::detruire(Cell* c) {
       delete f;
       break;
     }
+    case CellKind::Args: {
+      Args* a = static_cast<Args*>(c);
+      octets += a->props_.capacity() * sizeof(Property) + a->index_.capacity() * sizeof(uint32_t) +
+                a->mapped_.capacity() * sizeof(Str*);
+      delete a;
+      break;
+    }
     case CellKind::Chunk: {
       Chunk* k = static_cast<Chunk*>(c);
       // Le montant RETENU au scellement, pas les capacités du moment : c'est
@@ -189,6 +196,21 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
       t.trace(f->chunk_);
       t.trace(f->scope_);
       t.trace(f->this_lexical_);
+      break;
+    }
+    case CellKind::Args: {
+      // La partie Obj, PUIS le maillon des paramètres et leurs NOMS liés : un
+      // `arguments` qui survit à sa trame (rendu, capturé) tient seul les deux.
+      Args* a = static_cast<Args*>(c);
+      t.trace(a->proto_);
+      for (const Property& p : a->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      t.trace(a->env_);
+      for (Str* nom : a->mapped_) t.trace(nom);
       break;
     }
     case CellKind::Chunk: {
@@ -337,6 +359,32 @@ Fun* Heap::new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee,
   Fun* f = new (mem) Fun(prototype, c, gabarit, portee, this_lexical);
   enfiler(f, sizeof(Fun));
   return f;
+}
+
+Fun* Heap::new_intrinsic(Obj* prototype, IntrinsicId id) {
+  void* mem = allouer(sizeof(Fun));
+  if (mem == nullptr) return nullptr;
+  Fun* f = new (mem) Fun(prototype, id);
+  enfiler(f, sizeof(Fun));
+  return f;
+}
+
+Args* Heap::new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& mapped) {
+  // Le vecteur est chargé AVANT la cellule : un échec ne laisse rien à défaire.
+  if (!charge(mapped.size() * sizeof(Str*))) return nullptr;
+  void* mem = allouer(sizeof(Args));
+  if (mem == nullptr) {
+    decharge(mapped.size() * sizeof(Str*));
+    return nullptr;
+  }
+  Args* a = new (mem) Args(prototype, env);
+  a->mapped_.reserve(mapped.size());
+  // Capacité obtenue > demandée : l'excédent est compté d'office (jamais
+  // sous-compté ; la décharge de detruire() vaut capacity()).
+  if (a->mapped_.capacity() > mapped.size()) charge_forced((a->mapped_.capacity() - mapped.size()) * sizeof(Str*));
+  a->mapped_.assign(mapped.begin(), mapped.end());
+  enfiler(a, sizeof(Args));
+  return a;
 }
 
 Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,

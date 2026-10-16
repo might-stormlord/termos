@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include "harness.hpp"
 #include "web/js/js.hpp"
 
@@ -209,6 +210,37 @@ TEST(web_js_destroying_a_heap_destroys_every_cell_kind_exactly) {
   CHECK_EQ(h.cells_for_tests(), size_t(4000 + 1000 /* objets des Env */ + 1 /* "x" interné */));
 }
 
+// TÂCHE 8 : l'objet `arguments` (Args) et l'intrinsèque (Fun sans chunk ni
+// portée). Le vecteur `mapped_` d'un Args est CHARGÉ à sa capacité et
+// DÉCHARGÉ à sa destruction : une collecte de tout rend le tas à ZÉRO octet
+// (en Release aussi, où l'assert de ~Heap ne mord pas).
+TEST(web_js_an_arguments_object_and_an_intrinsic_are_charged_and_destroyed_exactly) {
+  Heap h;
+  REQUIRE(h.live_bytes_for_tests() == 0);
+  Env* e = h.new_env(EnvKind::Declarative, nullptr, nullptr);
+  REQUIRE(e != nullptr);
+  std::vector<Str*> noms{h.new_string(u"a"), nullptr, h.new_string(u"c")};
+  const size_t avant = h.live_bytes_for_tests();
+  Args* a = h.new_arguments(nullptr, e, noms);
+  REQUIRE(a != nullptr);
+  CHECK(h.live_bytes_for_tests() - avant >= sizeof(Args) + 3 * sizeof(Str*));
+  CHECK(a->env() == e);
+  CHECK(a->mapped().size() == 3 && a->mapped()[1] == nullptr && a->mapped()[2] == noms[2]);
+  a->unmap(0);
+  a->unmap(7);   // hors bornes : sans effet
+  CHECK(a->mapped()[0] == nullptr);
+  CHECK(a->add_own(h, h.new_string(u"0"), Value::number(1), kDefaultData));
+  CHECK(Value::object(a).js_type() == Type::Object);
+  Fun* f = h.new_intrinsic(nullptr, IntrinsicId::Eval);
+  REQUIRE(f != nullptr);
+  CHECK(f->form() == FunForm::Intrinsic);
+  CHECK(f->intrinsic() == IntrinsicId::Eval);
+  CHECK(f->chunk() == nullptr && f->scope() == nullptr);
+  CHECK(h.collect_when_idle());   // rien n'est enraciné : tout part
+  CHECK_EQ(h.cells_for_tests(), size_t(0));
+  CHECK_EQ(h.live_bytes_for_tests(), size_t(0));
+}
+
 TEST(web_js_set_length_stops_at_a_non_configurable_index_and_destroys_nothing_below) {
   // ES5.1 §15.4.5.1 : on supprime de haut en bas et on s'arrête au premier refus.
   Heap h;
@@ -385,6 +417,19 @@ TEST(web_js_compile_a_break_out_of_a_let_block_pops_its_scope) {
   CHECK(push != std::string::npos);
   CHECK(pop != std::string::npos);
   CHECK(saut != std::string::npos);
+}
+
+// TÂCHE 8 : `for (let i…)` recopie son maillon APRÈS l'initialisation et
+// AVANT CHAQUE mise à jour (ES2015 §13.7.4.8) -- un `continue` saute sur la
+// copie ; `for (const …)` et `for (var …)` n'en ont pas.
+TEST(web_js_compile_a_for_let_renews_its_scope_before_each_update_exactly) {
+  Heap h;
+  CHECK_EQ(dis(h, u"for (let i = 0; i < 2; i++) continue;"),
+           std::string("PushBlockScope\nDeclLexical i let\nConst 0\nInitLexical i\nRenewBlockScope\n"
+                       "GetName i\nConst 2\nLt\nJumpIfFalse 60\nJump 39\nRenewBlockScope\nGetName i\n"
+                       "ToNumber\nDup\nInc\nSetName i\nPop\nPop\nJump 18\nPopScope\nEnd\n"));
+  CHECK(dis(h, u"for (const k = 0; k < 1;) break;").find("RenewBlockScope") == std::string::npos);
+  CHECK(dis(h, u"for (var j = 0; j < 1; j++) ;").find("RenewBlockScope") == std::string::npos);
 }
 
 TEST(web_js_compile_a_break_out_of_a_let_block_pops_its_scope_before_its_jump_exactly) {

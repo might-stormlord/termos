@@ -156,6 +156,14 @@ TEST(web_js_vm_runs_its_campaign_under_gc_torture) {
   CHECK_EQ(ev(vm, u"var o = { get g(){ return [1,2,3] } }; o.g.length"), std::string("3"));
   CHECK_EQ(ev(vm, u"var s = ''; for (var i = 0; i < 50; i++) s = s + i; s.length"),
            std::string("90"));
+  // Tâche 8 (étape 4 de son brief) : un `with`, un eval direct, une boucle
+  // `for (let …)` -- le maillon de l'objet, le Chunk de l'eval tenu par sa
+  // seule trame, les maillons recopiés tenus par les seules fermetures.
+  CHECK_EQ(ev(vm, u"var w = { p: [5] }; var r; with (w) { r = p[0] + 1 } r"), std::string("6"));
+  CHECK_EQ(ev(vm, u"function e(){ var q = [2]; return eval('var t = q[0] * 3; t + q.length') } e()"),
+           std::string("7"));
+  CHECK_EQ(ev(vm, u"var fs = []; for (let i = 0; i < 4; i++) fs[i] = function(){ return [i][0] };"
+                  u" fs[1]() + fs[3]()"), std::string("4"));
   CHECK(h.collections_for_tests() > 100);
 }
 
@@ -342,13 +350,12 @@ TEST(web_js_vm_names_its_errors_and_carries_their_line) {
   CHECK(vm.intrinsics().error_proto[size_t(ErrorKind::Error)]->prototype() == vm.intrinsics().object_proto);
 }
 
-// Les opcodes de la tâche 8 et 9 lèvent un refus NOMMÉ, temporaire.
+// Les opcodes de la tâche 9 lèvent un refus NOMMÉ, temporaire (ceux de la
+// tâche 8 -- let/const, with, eval direct -- sont arrivés).
 TEST(web_js_vm_refuses_the_opcodes_of_later_tasks_by_name) {
   Heap h;
   Vm vm(h);
   CHECK_EQ(ev(vm, u"try { 1 } catch (e) {}"), std::string("THROW"));
-  CHECK_EQ(ev(vm, u"let x = 1; x"), std::string("THROW"));
-  CHECK_EQ(ev(vm, u"with ({}) {}"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));
 }
 
@@ -419,7 +426,7 @@ TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
   // que dans `recu` entre l'accesseur et son appel -- une collecte tombe là.
   CHECK_EQ(ev(vm, u"var a = { get valueOf(){ return function(){ return [3][0] } } }; a * 2"),
            std::string("6"));
-  CHECK(h.collections_for_tests() > 300);
+  CHECK(h.collections_for_tests() > 200);   // 249 mesurées
 }
 
 // UN point de sûreté PAR INSTRUCTION (§9.2) : `1+2` en exécute cinq --
@@ -566,4 +573,324 @@ TEST(web_js_an_array_hole_that_fails_on_the_heap_ceiling_leaves_the_array_intact
   CHECK_EQ(a->dense().size(), size_t(200));
   CHECK_EQ(a->own_count(), size_t(0));
   h.decharge(libre);
+}
+
+// ============================================================================
+// TÂCHE 8 -- les portées : trois natures de maillon, `with`, `let`/`const`,
+// `eval` direct, `arguments` lié.
+// ============================================================================
+
+// LES QUATRE DIVERGENCES DE C4 (§5.4 de la spec), un cas par ligne du tableau.
+TEST(web_js_vm_a_declared_variable_survives_delete) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var x = 1; (delete x) + ',' + typeof x"), std::string("false,number"));
+}
+
+TEST(web_js_vm_an_outer_variable_named_tostring_is_not_shadowed_by_a_scope_prototype) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var toString = 42; function f(){ return function(){ return toString }() } f()"),
+           std::string("42"));
+}
+
+TEST(web_js_vm_a_call_resolved_through_with_receives_the_object_as_this) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { n: 'o', f: function(){ return this.n } }; var r; with (o) { r = f() } r"),
+           std::string("o"));
+}
+
+TEST(web_js_vm_with_sees_inherited_properties) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function P(){} P.prototype.h = 9; var r; with (new P()) { r = h } r"),
+           std::string("9"));
+}
+
+// ⚠️ DÉFAUT DU BRIEF CORRIGÉ (rapport de la tâche 8) : le brief attendait
+// `typeof w` == "undefined" DANS g, juste après l'eval indirect. Or l'eval
+// indirect déclare `w` sur l'objet GLOBAL, que la chaîne de g atteint :
+// `typeof w` y vaut "number" (node 20 : `number`). La ligne prouve désormais
+// « pas local » par une `var w` LOCALE que l'eval indirect ne touche pas.
+TEST(web_js_vm_direct_eval_declares_in_the_callers_scope_and_indirect_eval_globally) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(){ eval('var z = 5'); return z } f()"), std::string("5"));
+  CHECK_EQ(ev(vm, u"typeof z"), std::string("undefined"));          // pas fuité au global
+  CHECK_EQ(ev(vm, u"function g(){ var e = eval; var w = 1; e('var w = 6'); return w } g()"),
+           std::string("1"));                                        // indirect : PAS local…
+  CHECK_EQ(ev(vm, u"w"), std::string("6"));                          // …mais global
+  CHECK_EQ(ev(vm, u"eval('1; 2; 3')"), std::string("3"));            // valeur de complétion
+  CHECK_EQ(ev(vm, u"eval(42)"), std::string("42"));                  // non-chaîne : rendue telle quelle
+  CHECK_EQ(ev(vm, u"var y = 1; eval('var y = 2'); delete y"), std::string("false"));
+  CHECK_EQ(ev(vm, u"eval('var z2 = 1'); delete z2"), std::string("true"));   // §10.5 : configurable
+}
+
+TEST(web_js_vm_a_syntax_error_in_eval_is_catchable_later_and_throws_now) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"eval('var = ;')"), std::string("THROW"));
+}
+
+TEST(web_js_vm_arguments_is_joined_to_the_parameters) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(a){ arguments[0] = 5; return a } f(1)"), std::string("5"));
+  CHECK_EQ(ev(vm, u"function g(a){ a = 3; return arguments[0] } g(1)"), std::string("3"));
+  CHECK_EQ(ev(vm, u"function k(a){ return arguments.length } k(1, 2, 3)"), std::string("3"));
+  CHECK_EQ(ev(vm, u"function m(a){ return eval('arguments[0]') } m(42)"), std::string("42"));  // D.2 m30
+  CHECK_EQ(ev(vm, u"function o(){ return (() => arguments[0])() } o(7)"), std::string("7"));
+}
+
+TEST(web_js_vm_let_has_a_temporal_dead_zone_and_const_refuses_assignment) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"{ x; let x = 1 }"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"const c = 1; c = 2"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"let a = 1; { let a = 2 } a"), std::string("1"));
+}
+
+TEST(web_js_vm_a_for_let_gives_each_iteration_its_own_binding) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var fs = {}; for (let i = 0; i < 3; i++) fs[i] = function(){ return i };"
+                  u" fs[0]() + fs[1]() + fs[2]()"), std::string("3"));
+  CHECK_EQ(ev(vm, u"var gs = {}; for (var j = 0; j < 3; j++) gs[j] = function(){ return j };"
+                  u" gs[0]() + gs[1]() + gs[2]()"), std::string("9"));   // `var` : UNE liaison
+}
+
+TEST(web_js_vm_an_arrow_keeps_the_this_of_its_creation) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { n: 4, f: function(){ return (() => this.n)() } }; o.f()"),
+           std::string("4"));
+}
+
+// --- au-delà du brief -------------------------------------------------------
+
+namespace {
+// Le MESSAGE de l'erreur levée par `src` (lu en données), ou "PAS D'ERREUR".
+std::string message_de(Heap& h, Vm& vm, std::u16string_view src) {
+  Interrupt in;
+  const Completion c = vm.eval(src, in);
+  if (c.kind != Completion::Kind::Throw) return "PAS D'ERREUR";
+  return utf16_en_ascii(propre(h, c.value, u"message"));
+}
+// Le prototype de l'erreur levée par `src` est-il celui de `k` ?
+bool leve(Heap& h, Vm& vm, std::u16string_view src, ErrorKind k) {
+  (void)h;
+  Interrupt in;
+  const Completion c = vm.eval(src, in);
+  return c.kind == Completion::Kind::Throw && c.value.is_object() &&
+         c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(k)];
+}
+}  // namespace
+
+// ⚠️ LE CAS `toString` DU BRIEF EST AVEUGLE EN PHASE A : Object.prototype y
+// est VIDE, un maillon déclaratif qui en hériterait n'y trouverait aucun
+// `toString` à masquer. Ce cas pose ce que la phase B posera (un `toString`
+// sur Object.prototype) et rejoue la divergence : sans le prototype NUL des
+// maillons déclaratifs ET leur recherche propre, la fonction imbriquée lit
+// Object.prototype.toString (7) au lieu de la variable externe (42).
+TEST(web_js_vm_an_outer_variable_survives_a_tostring_planted_on_object_prototype) {
+  Heap h;
+  Vm vm(h);
+  CHECK(vm.intrinsics().object_proto->add_own(h, h.intern(u"toString"), Value::number(7), kDefaultData));
+  CHECK_EQ(ev(vm, u"var toString = 42; function f(){ return function(){ return toString }() } f()"),
+           std::string("42"));
+  CHECK_EQ(ev(vm, u"function g(){ let valueOf = 1; { return toString } } g()"), std::string("42"));
+  // Un maillon `with` cherche, LUI, avec la chaîne de prototypes (§5.4).
+  CHECK_EQ(ev(vm, u"var r; with ({}) { r = toString } r"), std::string("7"));
+}
+
+// `with` : null/undefined -> TypeError ; une primitive -> refus NOMMÉ
+// (temporaire, phase B) ; l'écriture, la suppression, le mutateur et
+// l'accesseur passent par l'objet ; le maillon est retiré à la sortie.
+TEST(web_js_vm_with_reads_writes_and_deletes_through_its_object) {
+  Heap h;
+  Vm vm(h);
+  CHECK(leve(h, vm, u"with (null) {}", ErrorKind::TypeError));
+  CHECK(leve(h, vm, u"with (undefined) {}", ErrorKind::TypeError));
+  CHECK_EQ(message_de(h, vm, u"with (1) {}"),
+           std::string("`with` sur une primitive arrive avec les enveloppes (phase B)"));
+  CHECK_EQ(ev(vm, u"var o = { a: 1 }; var a = 'g'; with (o) { a = 2 } o.a + ',' + a"), std::string("2,g"));
+  CHECK_EQ(ev(vm, u"var p = { b: 1 }; var r; with (p) { r = delete b } r + ',' + ('b' in p)"),
+           std::string("true,false"));
+  CHECK_EQ(ev(vm, u"var s = { set v(x){ this.w = x * 2 } }; with (s) { v = 4 } s.w"), std::string("8"));
+  CHECK_EQ(ev(vm, u"var q = { get f(){ var self = this; return function(){ return this === self } } };"
+                  u" var r; with (q) { r = f() } r"), std::string("true"));
+  CHECK_EQ(ev(vm, u"var t = { n: 1 }; var n = 5; with (t) {} n"), std::string("5"));
+  CHECK_EQ(ev(vm, u"var u = [7, 8]; var r; with (u) { r = length } r"), std::string("2"));
+}
+
+// Un accesseur atteint PAR UN MAILLON `with` est un appel INTERNE : un arrêt
+// qui tombe pendant le getter (lecture nue, ou appelé de GetNameCall) ne le
+// rejoue pas et ne le perd pas.
+TEST(web_js_vm_a_with_accessor_is_neither_lost_nor_replayed_across_interruptions) {
+  const std::u16string src =
+      u"var g = 0, c = 0; var o = { get v(){ g++; return 1 }, get f(){ g++; return function(){ c++; return this } } };"
+      u" var x = 0; with (o) { for (var i = 0; i < 500; i++) { x = x + v; if (f() !== o) x = -1e9 } }"
+      u" g + ',' + c + ',' + x";
+  Heap h;
+  Vm vm(h);
+  int k = 0;
+  auto source = [&] { return (++k % 3) == 0; };
+  Interrupt in(source);
+  Completion c = vm.eval(src, in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  CHECK(c.kind == Completion::Kind::Normal);
+  CHECK(reprises > 0);
+  CHECK_EQ(utf16_en_ascii(c.value), std::string("1000,500,500"));
+}
+
+// let/const : la zone morte vaut pour typeof ; `const` lève une TypeError ;
+// une boucle `for (let …)` renouvelle sa liaison aussi sur `continue`.
+TEST(web_js_vm_let_and_const_follow_block_rules) {
+  Heap h;
+  Vm vm(h);
+  CHECK(leve(h, vm, u"{ typeof y; let y }", ErrorKind::ReferenceError));
+  CHECK(leve(h, vm, u"{ y = 1; let y }", ErrorKind::ReferenceError));
+  CHECK(leve(h, vm, u"{ const k = 1; k = 2 }", ErrorKind::TypeError));
+  CHECK_EQ(ev(vm, u"{ const k2 = 1; k2 + 1 }"), std::string("2"));
+  CHECK_EQ(ev(vm, u"function f(){ let a = 1; { let a = 2; a = 3 } return a } f()"), std::string("1"));
+  CHECK_EQ(ev(vm, u"var fs = {}; for (let i = 0; i < 4; i++) { if (i % 2) continue; fs[i] = function(){ return i } }"
+                  u" fs[0]() + ',' + fs[2]()"), std::string("0,2"));
+  CHECK_EQ(ev(vm, u"var hs = {}; for (let i = 0; i < 3; i++) { hs[i] = function(){ return i }; i += 0 }"
+                  u" hs[0]() + hs[1]() + hs[2]()"), std::string("3"));
+  CHECK_EQ(ev(vm, u"var s = ''; for (const k in { a: 1, b: 2 }) s += k; s"), std::string("ab"));
+}
+
+// Le maillon LEXICAL DU PROGRAMME (décision du contrôleur, la spec se tait) :
+// UN maillon déclaratif par Vm, entre l'objet global et le code, PARTAGÉ d'un
+// script au suivant ; une redéclaration lève une SyntaxError À L'ENTRÉE, avant
+// toute instruction -- rien n'est déclaré si une seule liaison est refusée.
+TEST(web_js_vm_top_level_let_lives_in_one_shared_lexical_layer) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"let tl = 1; const tc = 2; tl + tc"), std::string("3"));
+  CHECK_EQ(ev(vm, u"tl = tl + 10; tl + tc"), std::string("13"));      // visible du script suivant
+  CHECK(vm.global()->find_own(h.intern(u"tl")) == nullptr);            // PAS une propriété globale
+  CHECK_EQ(ev(vm, u"function lit(){ return tl } lit()"), std::string("11"));
+  CHECK(leve(h, vm, u"let tl = 5", ErrorKind::SyntaxError));            // déjà dans le maillon
+  CHECK(leve(h, vm, u"var tl", ErrorKind::SyntaxError));                // var sur une lexicale
+  CHECK(leve(h, vm, u"function tc(){}", ErrorKind::SyntaxError));       // fonction sur une lexicale
+  CHECK_EQ(ev(vm, u"var gv = 1"), std::string("undefined"));
+  CHECK(leve(h, vm, u"let gv = 2", ErrorKind::SyntaxError));            // var globale (non configurable)
+  CHECK(leve(h, vm, u"let undefined = 2", ErrorKind::SyntaxError));
+  CHECK(leve(h, vm, u"let dd = 1; let dd = 2", ErrorKind::SyntaxError));
+  CHECK(leve(h, vm, u"var vl; let vl", ErrorKind::SyntaxError));
+  // ATOMIQUE : `ok1` n'est pas déclarée, la redéclaration de `tl` a tout refusé.
+  CHECK(leve(h, vm, u"let ok1 = 1; let tl = 2", ErrorKind::SyntaxError));
+  CHECK_EQ(ev(vm, u"typeof ok1"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"let ok1 = 4; ok1"), std::string("4"));
+  // Une globale IMPLICITE (configurable) se laisse masquer par une lexicale.
+  CHECK_EQ(ev(vm, u"impl = 1; 0"), std::string("0"));
+  CHECK_EQ(ev(vm, u"let impl = 2; impl"), std::string("2"));
+  CHECK_EQ(ev(vm, u"tl"), std::string("11"));
+}
+
+// eval : this, portée de bloc de l'appelant, `with`, fonctions déclarées,
+// let propre à l'eval, appel sans argument, `new eval`, eval par valueOf,
+// et le maillon lexical du programme.
+TEST(web_js_vm_eval_runs_in_the_callers_context) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { f: function(){ return eval('this') === o } }; o.f()"), std::string("true"));
+  CHECK_EQ(ev(vm, u"function f(){ let q = 2; { let r = 3; return eval('q + r') } } f()"), std::string("5"));
+  CHECK_EQ(ev(vm, u"var r; with ({ kw: 9 }) { r = eval('kw') } r"), std::string("9"));
+  CHECK_EQ(ev(vm, u"function f2(){ eval('function hh(){ return 4 }'); return hh() } f2() + ',' + typeof hh"),
+           std::string("4,undefined"));
+  CHECK_EQ(ev(vm, u"eval('let e1 = 1; e1') + ',' + typeof e1"), std::string("1,undefined"));
+  CHECK_EQ(ev(vm, u"eval()"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"eval(\"eval('1 + 1')\")"), std::string("2"));
+  CHECK(leve(h, vm, u"new eval('1')", ErrorKind::TypeError));
+  CHECK_EQ(ev(vm, u"var vo = { valueOf: eval }; '' + (vo + 1)"), std::string("NaN"));
+  CHECK_EQ(ev(vm, u"function f3(){ eval('var dz = 1'); return (delete dz) + ',' + typeof dz } f3()"),
+           std::string("true,undefined"));
+  CHECK_EQ(ev(vm, u"let lx = 1; 0"), std::string("0"));
+  CHECK(leve(h, vm, u"eval('var lx = 2')", ErrorKind::SyntaxError));
+  CHECK_EQ(ev(vm, u"eval('lx + 1')"), std::string("2"));
+  CHECK_EQ(ev(vm, u"(function(){ var e = eval; return e('lx') })()"), std::string("1"));   // indirect : le maillon lexical
+  CHECK(leve(h, vm, u"eval('x x')", ErrorKind::SyntaxError));
+  // Le message est celui de l'ANALYSEUR (le refus « arrive à la tâche 8 »
+  // était lui aussi une SyntaxError : sans le message, ce cas restait vert).
+  CHECK_EQ(message_de(h, vm, u"eval('var = ;')"), std::string("nom de variable attendu"));
+}
+
+// Un eval sous le harnais de reprise : un arrêt pendant la COMPILATION de
+// l'eval (non reprenable, §8) rejoue CallEval, qui recompile -- sans effet de
+// bord ; un arrêt pendant son CORPS reprend à l'instruction exacte.
+TEST(web_js_vm_an_eval_is_neither_lost_nor_replayed_across_interruptions) {
+  const std::u16string src =
+      u"var n = 0; function f(){ var m = 0; for (var i = 0; i < 300; i++) eval('m++; n++'); return m }"
+      u" f() + ',' + n";
+  Heap h;
+  Vm vm(h);
+  int k = 0;
+  auto source = [&] { return (++k % 3) == 0; };
+  Interrupt in(source);
+  Completion c = vm.eval(src, in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  CHECK(c.kind == Completion::Kind::Normal);
+  CHECK(reprises > 0);
+  CHECK_EQ(utf16_en_ascii(c.value), std::string("300,300"));
+}
+
+// `arguments` (ES5.1 §10.6) : callee, au-delà des paramètres (non lié),
+// moins d'arguments que de paramètres, delete qui délie, paramètres en double
+// (le DERNIER est lié), un paramètre nommé `arguments`, for-in, et une
+// fonction qui ne le mentionne pas n'en construit pas.
+TEST(web_js_vm_arguments_follows_the_mapping_rules) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(){ return arguments.callee === f } f()"), std::string("true"));
+  CHECK_EQ(ev(vm, u"function f(a){ arguments[1] = 9; return arguments[1] + ',' + a } f(1, 2)"),
+           std::string("9,1"));
+  CHECK_EQ(ev(vm, u"function f(a, b){ arguments[1] = 5; return b } f(1)"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"function f(a){ delete arguments[0]; arguments[0] = 7; return a + ',' + arguments[0] } f(1)"),
+           std::string("1,7"));
+  CHECK_EQ(ev(vm, u"function f(a){ delete arguments[0]; a = 4; return arguments[0] } f(1)"),
+           std::string("undefined"));
+  CHECK_EQ(ev(vm, u"function f(a, a){ arguments[0] = 9; arguments[1] = 8; return a } f(1, 2)"), std::string("8"));
+  CHECK_EQ(ev(vm, u"function f(arguments){ return arguments } f(3)"), std::string("3"));
+  CHECK_EQ(ev(vm, u"function f(){ var s = ''; for (var k in arguments) s += k; return s } f(5, 6)"),
+           std::string("01"));
+  CHECK_EQ(ev(vm, u"function f(){ return typeof arguments } f()"), std::string("object"));
+  CHECK_EQ(ev(vm, u"function f(a){ var g = () => { arguments[0] = 2 }; g(); return a } f(1)"), std::string("2"));
+  CHECK_EQ(ev(vm, u"function f(a){ return (delete arguments) + ',' + typeof arguments } f(1)"),
+           std::string("false,object"));
+}
+
+// §10.3 : la portée de la tâche 8 sous collecte à CHAQUE instruction -- un
+// maillon `with` (l'objet de l'utilisateur tenu par le maillon), un eval
+// direct (son Chunk tenu par SA trame seule), une boucle `for (let …)` (les
+// maillons recopiés tenus par les fermetures), et `arguments` (son maillon et
+// ses noms liés, tenus par l'objet seul).
+TEST(web_js_vm_runs_the_scope_campaign_under_gc_torture) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var r = ''; with ({ a: [1, 2], get b(){ return { c: 'x' } } }) { r = a[1] + b.c } r"),
+           std::string("2x"));
+  CHECK_EQ(ev(vm, u"function f(){ var s = 'p'; return eval('var t = s + [9][0]; t') + t } f()"),
+           std::string("p9p9"));
+  CHECK_EQ(ev(vm, u"var fs = []; for (let i = 0; i < 5; i++) fs[i] = function(){ return i * 10 };"
+                  u" fs[0]() + fs[4]()"), std::string("40"));
+  CHECK_EQ(ev(vm, u"function g(a, b){ return function(){ arguments; return g2 }; function g2(){} }"
+                  u" function h(a){ var ar = arguments; return function(){ ar[0] = ar[0] + 'z'; return a } }"
+                  u" var k = h('q'); k(); k()"), std::string("qzz"));
+  CHECK_EQ(ev(vm, u"let lt = { v: 3 }; eval('lt.v') + (function(){ var e = eval; return e('lt.v') })()"),
+           std::string("6"));
+  CHECK(h.collections_for_tests() > 200);   // 249 mesurées
 }

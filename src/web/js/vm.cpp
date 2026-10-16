@@ -23,6 +23,7 @@
 // relit `f` après un appel qui a pu pousser.
 #include "web/js/vm.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -227,7 +228,7 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   const char16_t* const noms[kAtomes] = {
       u"length", u"prototype", u"constructor", u"message", u"name", u"valueOf",
       u"toString", u"lineNumber", u"undefined", u"null", u"true", u"false", u"object",
-      u"boolean", u"number", u"string", u"function"};
+      u"boolean", u"number", u"string", u"function", u"arguments", u"callee", u"eval"};
   for (size_t i = 0; i < kAtomes; ++i) {
     atomes_[i] = heap_.intern(noms[i]);
     if (atomes_[i] == nullptr) naufrage_ = true;
@@ -244,6 +245,15 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   }
   env_global_ = heap_.new_env(EnvKind::Global, global_, nullptr);
   if (env_global_ == nullptr) { naufrage_ = true; return; }
+  env_lexical_ = heap_.new_env(EnvKind::Declarative, nullptr, env_global_);
+  if (env_lexical_ == nullptr) { naufrage_ = true; return; }
+  // `eval` (ES5.1 §15.1.2.1) : inscriptible, configurable, NON énumérable.
+  intr_.eval = heap_.new_intrinsic(intr_.function_proto, IntrinsicId::Eval);
+  if (intr_.eval == nullptr ||
+      !global_->add_own(heap_, atomes_[kEval], Value::function(intr_.eval), kWritable | kConfigurable)) {
+    naufrage_ = true;
+    return;
+  }
   // LES TROIS VALEURS DE L'OBJET GLOBAL (ES5.1 §15.1.1) : sans elles,
   // `undefined.x` lèverait une ReferenceError au lieu d'une TypeError, et
   // `x == undefined` ne se compilerait pas en ce qu'il veut dire. Ni
@@ -291,6 +301,8 @@ void Vm::trace_roots(Tracer& t) {
   t.trace(resultat_);
   t.trace(global_);
   t.trace(env_global_);
+  t.trace(env_lexical_);
+  t.trace(intr_.eval);
   t.trace(intr_.object_proto);
   t.trace(intr_.function_proto);
   t.trace(intr_.array_proto);
@@ -345,16 +357,22 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   }
   programme_ = c;   // ENRACINÉ avant toute instruction (compiler.hpp)
   {
-    const Step st = remonter_programme(c);
+    // Les refus de redéclaration d'abord, TOUS, avant de rien poser : un
+    // script refusé ne laisse aucune liaison derrière lui.
+    Step st = verifier_couche_lexicale(c, true);
+    if (st == Step::Next) st = remonter(c, env_global_, env_lexical_, false);
     if (st != Step::Next) {
       programme_ = nullptr;
-      return conclure(st);   // Threw (étape 5.e) ou Aborted (tas)
+      return conclure(st);   // Threw (SyntaxError, étape 5.e) ou Aborted (tas)
     }
   }
   Frame f;
   f.chunk = c;
   f.pc = c->gabarits[0].entree;
-  f.env = env_global_;
+  // Le code du programme tourne DANS le maillon lexical partagé : ses
+  // let/const de tête y sont posés par DeclLexical ; ses `var` sont sur le
+  // global (env_variables).
+  f.env = env_lexical_;
   f.env_variables = env_global_;
   f.this_v = Value::object(global_);
   f.retour = RetourVers::Fin;
@@ -397,44 +415,100 @@ Completion Vm::conclure(Step st) {
   return Completion{Completion::Kind::Abort, Value(), AbortCause::None};
 }
 
-// LA REMONTÉE DU PROGRAMME (ES5.1 §10.5) dans l'objet GLOBAL : fonctions
-// d'abord, puis les `var` absentes (chaîne de prototypes comprise : une
-// propriété héritée n'est pas redéclarée). Liaisons NON configurables.
-// Rend Next, Aborted (tas) ou Threw (TypeError de l'étape 5.e).
-Step Vm::remonter_programme(Chunk* c) {
+// LA REMONTÉE (ES5.1 §10.5) d'un code global ou d'eval : fonctions d'abord,
+// puis les `var` absentes. Dans l'objet GLOBAL, une `var` héritée n'est pas
+// redéclarée (chaîne de prototypes comprise) ; dans un maillon DÉCLARATIF
+// (l'appelant d'un eval direct dans une fonction), seule la liaison propre
+// compte. Liaisons NON configurables, sauf pour le code d'eval (étape 2 :
+// `eval("var z"); delete z` rend vrai).
+Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
   const FunctionTemplate& g = c->gabarits[0];
-  const uint8_t liaison = kWritable | kEnumerable;   // non configurable : code global
+  const uint8_t donnee = kWritable | kEnumerable;
+  const uint8_t liaison = static_cast<uint8_t>(donnee | (configurable ? kConfigurable : 0));
+  Obj* cible = variables->object();
+  // Le maillon variable n'est jamais un `with` : c'est le global ou celui d'une fonction.
+  const bool objet = variables->env_kind() == EnvKind::Global;
   for (uint32_t gi : g.fonctions) {
-    Fun* fn = creer_fonction(c, gi, env_global_, Value());
+    Fun* fn = creer_fonction(c, gi, portee, Value());
     if (fn == nullptr) return tas_epuise();
     Str* nom = c->gabarits[gi].nom;
-    const Trouve t = trouver(global_, nom, true);   // [[GetProperty]] : prototypes compris
+    if (!objet) {
+      if (Property* p = cible->find_own(nom)) {
+        if (p->flags & kWritable) p->value = Value::function(fn);   // SetMutableBinding
+      } else if (!cible->add_own(heap_, nom, Value::function(fn), liaison)) {
+        return tas_epuise();
+      }
+      continue;
+    }
+    const Trouve t = trouver(cible, nom, true);   // [[GetProperty]] : prototypes compris
     if (t.present && t.prop != nullptr && !(t.prop->flags & kConfigurable)) {
       // ÉTAPE 5.e : non configurable -- seule une donnée inscriptible ET
       // énumérable se laisse redéclarer (sa valeur change, ses attributs non).
       // `function undefined(){}` lève ici : undefined n'a aucun attribut.
-      if ((t.prop->flags & kAccessor) || (t.prop->flags & liaison) != liaison)
+      if ((t.prop->flags & kAccessor) || (t.prop->flags & donnee) != donnee)
         return lever(ErrorKind::TypeError, u"la fonction " + std::u16string(nom->view()) +
                                                u" ne peut pas remplacer une propriété globale non configurable");
-      if (t.porteur == global_) {
+      if (t.porteur == cible) {
         t.prop->value = Value::function(fn);
         continue;
       }
     }
     // Absente, configurable (propre ou héritée), ou héritée inscriptible : la
-    // propriété PROPRE devient {inscriptible, énumérable, NON configurable}.
-    if (t.present && t.porteur == global_ && t.prop != nullptr) {
+    // propriété PROPRE devient {inscriptible, énumérable, configurable selon
+    // le code} -- NON configurable pour un script.
+    if (t.present && t.porteur == cible && t.prop != nullptr) {
       t.prop->value = Value::function(fn);
       t.prop->getter = t.prop->setter = Value();
       t.prop->flags = liaison;
-    } else if (!global_->add_own(heap_, nom, Value::function(fn), liaison)) {
+    } else if (!cible->add_own(heap_, nom, Value::function(fn), liaison)) {
       return tas_epuise();
     }
   }
   for (Str* nom : g.vars) {
-    if (trouver(global_, nom, true).present) continue;
-    if (!global_->add_own(heap_, nom, Value(), liaison)) return tas_epuise();
+    if (objet ? trouver(cible, nom, true).present : cible->find_own(nom) != nullptr) continue;
+    if (!cible->add_own(heap_, nom, Value(), liaison)) return tas_epuise();
   }
+  return Step::Next;
+}
+
+// LE MAILLON LEXICAL DU PROGRAMME, ses refus (décision du contrôleur ; c'est
+// aussi ES2015 §15.1.11, GlobalDeclarationInstantiation) -- TOUS vérifiés
+// AVANT que rien ne soit posé :
+//   - un let/const de tête déjà présent dans le maillon lexical, ou propriété
+//     globale NON configurable (une `var`, une fonction, `undefined`…), ou
+//     homonyme d'une `var`/fonction du même script, ou en double ;
+//   - une `var`/fonction homonyme d'une lexicale du maillon.
+// Une globale IMPLICITE (configurable) se laisse masquer, comme ailleurs.
+// Les let/const de tête se lisent dans le CODE : le compilateur émet leurs
+// DeclLexical en tête, avant toute autre instruction (compiler.cpp).
+Step Vm::verifier_couche_lexicale(Chunk* c, bool programme) {
+  const FunctionTemplate& g = c->gabarits[0];
+  Obj* couche = env_lexical_->object();
+  auto refus = [this](const Str* nom) {
+    return lever(ErrorKind::SyntaxError, u"`" + std::u16string(nom->view()) + u"` est déjà déclaré");
+  };
+  if (programme) {
+    std::vector<Str*> tete;
+    for (uint32_t pc = g.entree; pc < c->code.size() && static_cast<Op>(c->code[pc]) == Op::DeclLexical;
+         pc += static_cast<uint32_t>(op_length(Op::DeclLexical)))
+      tete.push_back(c->constantes[lire_u32(c, pc + 1)].as_str());
+    for (size_t i = 0; i < tete.size(); ++i) {
+      Str* x = tete[i];
+      for (size_t j = 0; j < i; ++j)
+        if (tete[j] == x) return refus(x);   // internés : le pointeur suffit
+      if (couche->find_own(x) != nullptr) return refus(x);
+      const Property* p = global_->find_own(x);
+      if (p != nullptr && !(p->flags & kConfigurable)) return refus(x);
+      for (Str* v : g.vars)
+        if (v == x) return refus(x);
+      for (uint32_t gi : g.fonctions)
+        if (c->gabarits[gi].nom == x) return refus(x);
+    }
+  }
+  for (Str* v : g.vars)
+    if (couche->find_own(v) != nullptr) return refus(v);
+  for (uint32_t gi : g.fonctions)
+    if (couche->find_own(c->gabarits[gi].nom) != nullptr) return refus(c->gabarits[gi].nom);
   return Step::Next;
 }
 
@@ -443,6 +517,7 @@ Step Vm::remonter_programme(Chunk* c) {
 // LE POINT DE SÛRETÉ -- LE SEUL DE L'EXÉCUTION (§9.2).
 Step Vm::dispatch(Interrupt& in) {
   Heap::Execution ex(heap_);       // collect_when_idle() refuse pendant ce temps
+  interruption_ = &in;             // la compilation d'un eval la consulte
   for (;;) {
     in.poll();
     ++safepoints_;
@@ -511,6 +586,18 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
     if (Property* p = liaisons->find_own(nom)) p->value = Value::function(fn);   // l'emporte sur un paramètre
     else if (!liaisons->add_own(heap_, nom, Value::function(fn), drapeaux)) return Empile::Tas;
   }
+  // `arguments` (ES5.1 §10.5 étapes 6-7), APRÈS les fonctions et AVANT les
+  // var : un paramètre ou une fonction nommés `arguments` l'emportent, une
+  // `var arguments` non. Construit SI ET SEULEMENT SI le corps le mentionne
+  // OU contient un eval direct (D.2 m30 : l'occurrence peut vivre dans une
+  // chaîne). Une FLÉCHÉE n'en a jamais : le sien se résout dans l'englobante,
+  // que l'analyseur a marquée (ast_parser.cpp, marquer()).
+  if (!(g.flags & kFunArrow) && (g.flags & (kFunUsesArguments | kFunHasDirectEval)) &&
+      liaisons->find_own(atomes_[kArguments]) == nullptr) {
+    Args* a = creer_arguments(f, env, argv, argc);
+    if (a == nullptr || !liaisons->add_own(heap_, atomes_[kArguments], Value::object(a), drapeaux))
+      return Empile::Tas;
+  }
   for (Str* nom : g.vars)
     if (liaisons->find_own(nom) == nullptr && !liaisons->add_own(heap_, nom, Value(), drapeaux))
       return Empile::Tas;
@@ -531,8 +618,11 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
 }
 
 // LE RETOUR (opcode Return) -- l'autre moitié du §9.4.
-Step Vm::op_return() {
-  const Value v = pile_[--sp_];
+Step Vm::op_return() { return rendre(pile_[--sp_]); }
+
+// RENDRE `v` à qui la trame courante la doit : Return d'une fonction, et End
+// de la trame d'un eval (sa valeur de complétion).
+Step Vm::rendre(Value v) {
   const Frame fini = trames_.back();
   trames_.pop_back();
   sp_ = fini.base_pile;
@@ -592,11 +682,135 @@ Step Vm::lever(ErrorKind k, std::u16string_view message) {
 
 // UN APPEL INTERNE (§9.4) : l'étape est posée AVANT de pousser (`f` pendrait
 // après), l'appelé ne prend RIEN sur la pile de l'appelant (base_pile = sp_).
+// ⚠️ Un échec SANS trame poussée (l'eval d'une source interrompue pendant
+// sa compilation, une erreur) rend l'étape d'AVANT : l'instruction rejouée ne
+// doit pas croire un appel en vol.
 Step Vm::appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc, uint32_t etape) {
+  const uint32_t avant = trames_.back().etape;
   trames_.back().etape = etape;
-  const Empile e = push_frame(static_cast<Fun*>(fn.as_obj()), this_v, argv, argc, RetourVers::Recu, 0);
-  if (e != Empile::Ok) return echec_empile(e);
-  return Step::Pushed;
+  const Step st = appeler(static_cast<Fun*>(fn.as_obj()), this_v, argv, argc, RetourVers::Recu, 0);
+  if (st != Step::Pushed && st != Step::Returned) trames_.back().etape = avant;
+  return st;
+}
+
+Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers retour, uint32_t dest) {
+  // SWITCH EXHAUSTIF : une forme de Fun neuve (phases B, C) ne compile pas
+  // sans qu'on décide comment elle s'appelle.
+  switch (f->form()) {
+    case FunForm::Script: {
+      const Empile e = push_frame(f, this_v, argv, argc, retour, dest);
+      if (e != Empile::Ok) return echec_empile(e);
+      return retour == RetourVers::Recu ? Step::Pushed : Step::Next;
+    }
+    case FunForm::Intrinsic:
+      switch (f->intrinsic()) {
+        // Appelé AUTREMENT que par `eval(…)` nu : un eval INDIRECT (§12.1).
+        case IntrinsicId::Eval: return entrer_eval(argv, argc, false, retour, dest);
+      }
+      break;
+  }
+  assert(false && "forme de fonction inconnue");
+  return tas_epuise();
+}
+
+// L'EVAL, DIRECT OU INDIRECT (ES5.1 §15.1.2.1, §10.4.2). Une non-chaîne est
+// rendue telle quelle ; une chaîne est COMPILÉE ICI, au milieu de
+// l'instruction -- une compilation interrompue rend Interrupted et
+// l'instruction est REJOUÉE en entier (la compilation n'a aucun effet
+// observable : seulement des déchets pour la collecte suivante). Puis la
+// trame : son maillon est NEUF (les let/const de l'eval n'en sortent pas),
+// au-dessus de celui de l'appelant (direct) ou du maillon lexical du
+// programme (indirect) ; ses `var` et fonctions vont dans le maillon VARIABLE
+// de l'appelant (direct) ou le global (indirect), CONFIGURABLES.
+Step Vm::entrer_eval(uint32_t argv, uint32_t argc, bool direct, RetourVers retour, uint32_t dest) {
+  const Value x = argc > 0 ? pile_[argv] : Value();
+  if (!x.is_string()) {
+    if (retour == RetourVers::Recu) {
+      // Un appel INTERNE rendu sans trame : comme un retour Recu, l'appelant
+      // RÉEXÉCUTE son instruction (pc rembobiné ici, étape intacte) et lit `recu`.
+      trames_.back().recu = x;
+      trames_.back().pc = ip_;
+      return Step::Returned;
+    }
+    assert(retour == RetourVers::Pile);   // `new eval` est refusé par op_appel
+    pile_[dest] = x;
+    sp_ = dest + 1;
+    return Step::Next;
+  }
+  if (trames_.size() >= kMaxStack / 2 || sp_ + 64 >= kMaxStack) return echec_empile(Empile::Profondeur);
+  CompileError err;
+  Chunk* c = Compiler::compile(heap_, x.as_str()->view(), CompileMode::Eval, *interruption_, err);
+  if (c == nullptr) {
+    if (err.interrupted) return Step::Interrupted;
+    if (err.heap) return tas_epuise();
+    return lever(ErrorKind::SyntaxError, err.message);   // RATTRAPABLE (tâche 9)
+  }
+  // ⚠️ `c` n'est tenu par RIEN jusqu'à la trame poussée ci-dessous : aucune
+  // collecte ne tombe dans une instruction (§9.2), c'est ce qui le rend sûr.
+  const Frame& appelant = trames_.back();
+  Env* variables = direct ? appelant.env_variables : env_global_;
+  Env* parent = direct ? appelant.env : env_lexical_;
+  const Value this_v = direct ? appelant.this_v : Value::object(global_);
+  if (variables == env_global_) {
+    const Step st = verifier_couche_lexicale(c, false);
+    if (st != Step::Next) return st;
+  }
+  Env* env = heap_.new_env(EnvKind::Declarative, nullptr, parent);
+  if (env == nullptr) return tas_epuise();
+  {
+    const Step st = remonter(c, variables, env, true);
+    if (st != Step::Next) return st;
+  }
+  Frame nf;
+  nf.chunk = c;
+  nf.pc = c->gabarits[0].entree;
+  nf.env = env;
+  nf.env_variables = variables;
+  nf.this_v = this_v;
+  nf.callee = nullptr;
+  nf.retour = retour;
+  nf.dest = dest;
+  nf.base_pile = sp_;
+  trames_.push_back(nf);   // `appelant` pend désormais
+  return retour == RetourVers::Recu ? Step::Pushed : Step::Next;
+}
+
+// L'OBJET `arguments` d'un appel (ES5.1 §10.6) : les indices 0…argc-1 en
+// propriétés propres, `length` et `callee` (inscriptibles, configurables, non
+// énumérables), et la TABLE DES LIAISONS -- l'indice i < min(argc, nombre de
+// paramètres) est lié au paramètre i, sauf si un paramètre de MÊME NOM plus à
+// droite l'est déjà (étape 11 : on parcourt de droite à gauche, le dernier
+// homonyme gagne).
+Args* Vm::creer_arguments(Fun* f, Env* env, uint32_t argv, uint32_t argc) {
+  const FunctionTemplate& g = f->chunk()->gabarits[f->gabarit()];
+  const size_t n = std::min<size_t>(argc, g.parametres.size());
+  std::vector<Str*> lies(n, nullptr);
+  for (size_t i = n; i-- > 0;) {
+    bool deja = false;
+    for (size_t j = i + 1; j < n && !deja; ++j) deja = lies[j] == g.parametres[i];
+    if (!deja) lies[i] = g.parametres[i];
+  }
+  Args* a = heap_.new_arguments(intr_.object_proto, env, lies);
+  if (a == nullptr) return nullptr;
+  for (uint32_t i = 0; i < argc; ++i) {
+    Str* cle = heap_.new_string(large(std::to_string(i)));
+    if (cle == nullptr || !a->add_own(heap_, cle, pile_[argv + i], kDefaultData)) return nullptr;
+  }
+  if (!a->add_own(heap_, atomes_[kLength], Value::number(argc), kWritable | kConfigurable) ||
+      !a->add_own(heap_, atomes_[kCallee], Value::function(f), kWritable | kConfigurable))
+    return nullptr;
+  return a;
+}
+
+// La liaison qu'un indice LIÉ d'un `arguments` désigne : la propriété du
+// paramètre dans le maillon de la fonction. nullptr si `o` n'est pas un
+// `arguments`, si la clé n'est pas un indice lié, ou s'il a été délié.
+Property* Vm::liaison_liee(Obj* o, const Str* cle) {
+  if (o->cell_kind() != CellKind::Args) return nullptr;
+  const Args* a = static_cast<const Args*>(o);
+  uint32_t i = 0;
+  if (!indice_de_tableau(cle, i) || i >= a->mapped().size() || a->mapped()[i] == nullptr) return nullptr;
+  return a->env()->object()->find_own(a->mapped()[i]);
 }
 
 // UNE FERMETURE. Une expression de fonction NOMMÉE lie son nom dans un
@@ -634,7 +848,12 @@ Vm::Trouve Vm::trouver(Obj* o, const Str* cle, bool chaine) {
       uint32_t i = 0;
       if (indice_de_tableau(cle, i) && i < a->dense().size()) return Trouve{true, a->dense()[i], nullptr, x};
     }
-    if (Property* p = x->find_own(cle)) return Trouve{true, p->value, p, x};
+    if (Property* p = x->find_own(cle)) {
+      // `arguments` LIÉ : la liaison du paramètre fait foi, la valeur de la
+      // propriété est périmée (object.hpp, Args).
+      if (const Property* l = liaison_liee(x, cle)) return Trouve{true, l->value, p, x};
+      return Trouve{true, p->value, p, x};
+    }
   }
   return Trouve{};
 }
@@ -716,7 +935,11 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
     }
     if (p->flags & kUninit)
       return lever(ErrorKind::ReferenceError, std::u16string(cle->view()) + u" n'est pas initialisé");
-    if (p->flags & kWritable) p->value = v;
+    if (p->flags & kWritable) {
+      p->value = v;
+      // `arguments[0] = 5` change `a` : l'écriture passe AUSSI par la liaison.
+      if (Property* l = liaison_liee(o, cle)) l->value = v;
+    }
     return Step::Next;
   }
   const Trouve t = trouver(o->prototype(), cle, true);
@@ -749,7 +972,18 @@ int Vm::supprimer(Obj* o, Str* cle) {
     }
   }
   if (o->find_own(cle) == nullptr) return 1;
-  return o->remove_own(cle) ? 1 : 0;
+  const bool lie = liaison_liee(o, cle) != nullptr;
+  if (!o->remove_own(cle)) return 0;
+  if (lie) {
+    // `delete arguments[i]` DÉLIE l'indice (ES5.1 §10.6, [[Delete]]) : une
+    // écriture ultérieure ne touche plus le paramètre.
+    uint32_t i = 0;
+    const bool indice = indice_de_tableau(cle, i);
+    assert(indice);
+    (void)indice;
+    static_cast<Args*>(o)->unmap(i);
+  }
+  return 1;
 }
 
 Str* Vm::en_chaine(const Value& v) {
@@ -878,7 +1112,8 @@ Step Vm::op_nom(Op op, Str* nom) {
     pile_[sp_++] = typeof_de(v);
   } else if (op == Op::GetNameCall) {
     pile_[sp_++] = v;
-    // `with (o) { f() }` : `this` = o (le maillon `with` arrive à la tâche 8).
+    // `with (o) { f() }` : `this` = o (§5.4, troisième colonne) ; un appel
+    // résolu ailleurs reçoit undefined, que push_frame fait global.
     pile_[sp_++] = (ou != nullptr && ou->env_kind() == EnvKind::With) ? objet(ou->object()) : Value();
   } else {
     assert(op == Op::GetName);
@@ -900,6 +1135,8 @@ Step Vm::op_set_name(Str* nom) {
       if (Property* p = o->find_own(nom)) {
         if (p->flags & kUninit)
           return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
+        if (p->flags & kConst)
+          return lever(ErrorKind::TypeError, std::u16string(nom->view()) + u" est une constante");
         if (p->flags & kWritable) p->value = pile_[sp_ - 1];   // non inscriptible : ignoré (non strict)
         return Step::Next;
       }
@@ -1048,7 +1285,7 @@ Step Vm::op_binaire(Op op) {
       case Op::InitGetter: case Op::InitSetter: case Op::Closure: case Op::PushBlockScope:
       case Op::PushWith: case Op::PopScope: case Op::TryBegin: case Op::TryEnd:
       case Op::PushCatchScope: case Op::ForInPrepare: case Op::ForInNext: case Op::SetCompletion:
-      case Op::End: case Op::kCount:
+      case Op::End: case Op::RenewBlockScope: case Op::kCount:
         assert(false && "op_binaire : opcode inattendu");
         break;
     }
@@ -1112,8 +1349,12 @@ Step Vm::op_appel(Op op, uint32_t argc) {
   Fun* f = static_cast<Fun*>(fn.as_obj());
   Empile e;
   if (!nouveau) {
-    e = push_frame(f, pile_[base + 1], base + 2, argc, RetourVers::Pile, base);
+    return appeler(f, pile_[base + 1], base + 2, argc, RetourVers::Pile, base);
   } else {
+    // Une intrinsèque n'a pas de [[Construct]] (ES5.1 §15 : « sauf mention
+    // contraire »), et `eval` n'en a pas.
+    if (f->form() != FunForm::Script)
+      return lever(ErrorKind::TypeError, u"`eval` n'est pas un constructeur");
     if (f->chunk()->gabarits[f->gabarit()].flags & kFunArrow)
       return lever(ErrorKind::TypeError, u"une fonction fléchée n'est pas un constructeur");
     const Trouve t = trouver(f, atomes_[kPrototype], false);
@@ -1247,7 +1488,10 @@ Step Vm::executer(Op op) {
         Obj* o = e->object();
         if (e->env_kind() == EnvKind::Declarative) {
           if (o->find_own(x) == nullptr) continue;
-          r = false;   // liaison déclarative : NON configurable (§5.4)
+          // Liaison déclarative : NON configurable (§5.4) -- `delete` rend faux
+          // et elle survit ; SAUF la `var` posée par un eval (§10.5 étape 2),
+          // configurable : supprimée, vrai.
+          r = o->remove_own(x);
           break;
         }
         const Trouve t = trouver(o, x, true);
@@ -1262,12 +1506,53 @@ Step Vm::executer(Op op) {
       pile_[sp_++] = Value::boolean(r);
       return Step::Next;
     }
-    // ⚠️ RETIRÉS PAR LA TÂCHE 8 : refus NOMMÉS et temporaires, jamais un `default:`.
-    case Op::DeclLexical:
-    case Op::InitLexical:
-      return lever(ErrorKind::SyntaxError, u"les liaisons `let`/`const` arrivent à la tâche 8");
-    case Op::PushWith: return lever(ErrorKind::SyntaxError, u"`with` arrive à la tâche 8");
-    case Op::CallEval: return lever(ErrorKind::SyntaxError, u"l'appel direct à `eval` arrive à la tâche 8");
+    case Op::DeclLexical: {
+      // Une liaison en ZONE MORTE dans le maillon courant : la lire ou
+      // l'écrire avant InitLexical lève une ReferenceError. Le maillon
+      // lexical du programme a été vérifié À L'ENTRÉE (verifier_couche_lexicale) ;
+      // ailleurs (un bloc, un corps de fonction, un eval), une liaison déjà
+      // présente est une redéclaration.
+      Str* x = nom();
+      const bool constante = ch->code[ip + 5] != 0;
+      Obj* o = f.env->object();
+      if (o->find_own(x) != nullptr)
+        return lever(ErrorKind::SyntaxError, u"`" + std::u16string(x->view()) + u"` est déjà déclaré");
+      if (!o->add_own(heap_, x, Value(), static_cast<uint8_t>(kUninit | (constante ? kConst : kWritable))))
+        return tas_epuise();
+      return Step::Next;
+    }
+    case Op::InitLexical: {
+      // v -> : initialise la liaison du maillon COURANT (le compilateur émet
+      // l'InitLexical dans le maillon même de son DeclLexical).
+      Property* p = f.env->object()->find_own(nom());
+      assert(p != nullptr);
+      if (p == nullptr) return lever(ErrorKind::SyntaxError, u"liaison lexicale introuvable (défaut interne)");
+      p->value = pile_[--sp_];
+      p->flags = static_cast<uint8_t>(p->flags & ~kUninit);
+      return Step::Next;
+    }
+    case Op::PushWith: {
+      // o -> : un maillon de nature OBJET au-dessus du courant (§5.4).
+      const Value o = pile_[sp_ - 1];
+      if (o.is_nullish()) return lever(ErrorKind::TypeError, u"`with` sur " + decrire(o));
+      // ⚠️ RETIRÉ PAR LA PHASE B : ToObject d'une primitive exige ses
+      // enveloppes (String, Number, Boolean) ; refus NOMMÉ et temporaire.
+      if (!o.is_object()) return lever(ErrorKind::TypeError, u"`with` sur une primitive arrive avec les enveloppes (phase B)");
+      Env* e = heap_.new_env(EnvKind::With, o.as_obj(), f.env);
+      if (e == nullptr) return tas_epuise();
+      f.env = e;
+      --sp_;
+      return Step::Next;
+    }
+    case Op::CallEval: {
+      // f this a1…an -> r. L'appelé EST l'eval intrinsèque : eval DIRECT. Tout
+      // autre appelé (un `eval` redéfini par le script) : un appel ordinaire.
+      const uint32_t argc = ch->code[ip + 1];
+      const uint32_t base = sp_ - argc - 2;
+      const Value fn = pile_[base];
+      if (!(est_fonction(fn) && fn.as_obj() == intr_.eval)) return op_appel(Op::Call, argc);
+      return entrer_eval(base + 2, argc, true, RetourVers::Pile, base);
+    }
     // ⚠️ RETIRÉS PAR LA TÂCHE 9.
     case Op::TryBegin:
     case Op::TryEnd:
@@ -1501,7 +1786,25 @@ Step Vm::executer(Op op) {
     case Op::ForInPrepare: return op_for_in_prepare();
     case Op::ForInNext: return op_for_in_next(u32());
     case Op::SetCompletion: f.completion = pile_[--sp_]; return Step::Next;
+    case Op::RenewBlockScope: {
+      // LA LIAISON PAR ITÉRATION de `for (let i…)` : le maillon courant est
+      // REMPLACÉ par une copie (mêmes noms, valeurs, attributs ; même parent).
+      // Une fermeture créée au tour précédent garde l'ancien maillon.
+      Env* ancien = f.env;
+      assert(ancien->env_kind() == EnvKind::Declarative);
+      Env* neuf = heap_.new_env(EnvKind::Declarative, nullptr, ancien->parent());
+      if (neuf == nullptr) return tas_epuise();
+      const Obj* src = ancien->object();
+      for (size_t i = 0; i < src->own_count(); ++i) {
+        const Property& p = src->own_at(i);
+        if (!neuf->object()->add_own(heap_, p.key, p.value, p.flags)) return tas_epuise();
+      }
+      f.env = neuf;
+      return Step::Next;
+    }
     case Op::End:
+      // La trame d'un EVAL rend sa complétion comme un Return la sienne.
+      if (f.retour != RetourVers::Fin) return rendre(f.completion);
       resultat_ = f.completion;
       trames_.pop_back();   // `f` pend désormais
       sp_ = 0;

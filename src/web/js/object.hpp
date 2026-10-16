@@ -10,8 +10,11 @@ namespace sshos::web::js {
 
 // LES ATTRIBUTS D'UNE PROPRIÉTÉ (ES5.1 §8.6.1). `Accessor` : getter/setter au
 // lieu de value. `Uninit` : liaison let/const dans sa zone morte temporelle.
+// `Const` : liaison `const` -- l'écrire lève une TypeError, là où une liaison
+// simplement non inscriptible (le nom d'une expression de fonction) ignore
+// l'écriture en silence (non strict) : les deux ne se confondent pas.
 enum PropFlag : uint8_t {
-  kWritable = 1, kEnumerable = 2, kConfigurable = 4, kAccessor = 8, kUninit = 16,
+  kWritable = 1, kEnumerable = 2, kConfigurable = 4, kAccessor = 8, kUninit = 16, kConst = 32,
 };
 inline constexpr uint8_t kDefaultData = kWritable | kEnumerable | kConfigurable;
 
@@ -140,9 +143,11 @@ class Env final : public Cell {
 // LES FORMES DE FONCTION. Une forme entre avec SON producteur.
 enum class FunForm : uint8_t {
   Script,        // gabarit d'un Chunk + chaîne de portée
-  // Intrinsic (eval) arrive à la tâche 8 ; Native, Bound, ForeignMethod en
-  // phases B et C -- chacune AVEC son producteur.
+  Intrinsic,     // reconnue par le RÉPARTITEUR, qui pousse lui-même la trame (§12.1) ;
+                 // ni chunk, ni gabarit, ni portée
+  // Native, Bound, ForeignMethod en phases B et C -- chacune AVEC son producteur.
 };
+enum class IntrinsicId : uint8_t { Eval };   // Function, call, apply : phase B (§12.1)
 
 class Chunk;
 
@@ -151,6 +156,8 @@ class Chunk;
 class Fun final : public Obj {
  public:
   [[nodiscard]] FunForm form() const { return form_; }
+  // PRÉCONDITION : form() == FunForm::Intrinsic.
+  [[nodiscard]] IntrinsicId intrinsic() const { return intrinsic_; }
   [[nodiscard]] Chunk* chunk() const { return chunk_; }
   [[nodiscard]] uint32_t gabarit() const { return gabarit_; }
   [[nodiscard]] Env* scope() const { return scope_; }
@@ -162,12 +169,42 @@ class Fun final : public Obj {
   Fun(Obj* proto, Chunk* c, uint32_t g, Env* scope, Value this_lex)
       : Obj(CellKind::Fun, proto), form_(FunForm::Script), chunk_(c), gabarit_(g),
         scope_(scope), this_lexical_(this_lex) {}
+  Fun(Obj* proto, IntrinsicId id)
+      : Obj(CellKind::Fun, proto), form_(FunForm::Intrinsic), intrinsic_(id), chunk_(nullptr),
+        gabarit_(0), scope_(nullptr) {}
   ~Fun() = default;   // privé : seul Heap détruit
   FunForm form_;
+  IntrinsicId intrinsic_ = IntrinsicId::Eval;
   Chunk* chunk_;
   uint32_t gabarit_;
   Env* scope_;
   Value this_lexical_;
+};
+
+// L'OBJET `arguments` LIÉ (ES5.1 §10.6, non strict ; précision du 6 septembre
+// au §20.2 de la spec). Un objet EXOTIQUE : GetProp/SetProp/DeleteProp le
+// consultent EN PREMIER. Pour un indice i < mapped.size() dont le nom n'a pas
+// été délié (delete, ou défini par defineProperty -- phase B), lire et écrire
+// passent par la liaison `mapped[i]` du maillon `env` : `arguments[0] = 5`
+// change `a`, et `a = 3` change `arguments[0]`. Le descripteur reste de
+// DONNÉES, comme la norme l'exige.
+//
+// Ses propriétés propres sont celles d'un objet ordinaire ("0", "1"…,
+// `length`, `callee`) ; pour un indice lié, la valeur de la propriété est
+// PÉRIMÉE et la liaison fait foi (Vm::trouver, Vm::ecrire). `mapped_` est
+// CHARGÉ au tas à sa capacité (Heap::new_arguments) et déchargé à la
+// destruction ; unmap() ne change pas la capacité : la décharge reste juste.
+class Args final : public Obj {
+ public:
+  [[nodiscard]] Env* env() const { return env_; }
+  [[nodiscard]] const std::vector<Str*>& mapped() const { return mapped_; }
+  void unmap(size_t i) { if (i < mapped_.size()) mapped_[i] = nullptr; }
+ private:
+  friend class Heap;
+  Args(Obj* proto, Env* env) : Obj(CellKind::Args, proto), env_(env) {}
+  ~Args() = default;   // privé : seul Heap détruit
+  Env* env_;
+  std::vector<Str*> mapped_;   // nullptr = délié
 };
 
 }  // namespace sshos::web::js

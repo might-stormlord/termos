@@ -787,8 +787,12 @@ void Compilation::instr(uint32_t id) {
     case AstKind::VarDecl: declaration(id); return;
     case AstKind::FunctionDecl: {
       // REMONTÉE : rien n'est émis ici, la fonction est liée à l'entrée de
-      // l'englobante (ES5.1 §10.5). Une déclaration DANS un bloc remonte de
-      // même (le comportement historique des navigateurs, non normé en ES5).
+      // l'englobante (ES5.1 §10.5). ⚠️ UNE DÉCLARATION DANS UN BLOC remonte de
+      // même dans la fonction englobante : ES5.1 ne la permet pas, c'est un
+      // CHOIX DE COMPATIBILITÉ avec le comportement des navigateurs. Sa portée
+      // est celle de l'englobante, PAS celle du bloc : elle ne voit pas un
+      // `let` du bloc (l'annexe B d'ES2015 la lierait au bloc -- écart dit au
+      // rapport de la tâche 8).
       const uint32_t g = nouveau_gabarit(id);
       gabarits_[g_].fonctions.push_back(g);
       return;
@@ -929,12 +933,17 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
       return;
     }
     case AstKind::For: {
-      // ⚠️ UN SEUL maillon pour toute la boucle `for (let …)` : la liaison
-      // PAR ITÉRATION d'ES2015 (une fermeture par tour) n'est pas faite --
-      // aucun opcode ne copie un maillon. Le correctif a sa place : un opcode
-      // `RenewBlockScope` (tâche 8), émis avant la mise à jour, qui recopie
-      // le maillon courant dans un neuf. Consigné au rapport de la tâche 6.
+      // `for (let i = …; …; …)` : UN maillon poussé pour la boucle, puis
+      // RECOPIÉ (RenewBlockScope) après l'initialisation et AVANT CHAQUE mise
+      // à jour -- la liaison PAR ITÉRATION d'ES2015 (§13.7.4.8,
+      // CreatePerIterationEnvironment) : une fermeture créée dans le corps
+      // garde le maillon de SON tour, et la mise à jour écrit dans la copie.
+      // C'est la raison même pour laquelle on écrit `let` dans une boucle. Un
+      // `continue` saute à la mise à jour, donc passe par la copie lui aussi.
+      // `const` n'a pas de liaison par itération (la norme non plus : rien ne
+      // peut la changer d'un tour à l'autre).
       bool lexical = false;
+      bool par_iteration = false;
       if (n.a != kNone && N(n.a).kind == AstKind::VarDecl) {
         const std::vector<uint32_t> tete{n.a};
         lexical = declarer_lexicales(tete, true);
@@ -944,6 +953,11 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
           declarer_lexicales(tete, false);
         }
         declaration(n.a);
+        par_iteration = lexical && N(n.a).op == AstOp::Let;
+        if (par_iteration) {
+          situer(n);
+          emettre(Op::RenewBlockScope);
+        }
       } else if (n.a != kNone) {
         expr(n.a);
         situer(n);
@@ -959,6 +973,10 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
       ouvrir_boucle(0);
       instr(n.d);
       const uint32_t suite_cible = ici();
+      if (par_iteration) {
+        situer(n);
+        emettre(Op::RenewBlockScope);
+      }
       if (n.c != kNone) {
         expr(n.c);
         situer(n);
@@ -1271,7 +1289,20 @@ Chunk* Compilation::compiler() {
   gabarits_.push_back(std::move(p));
   g_ = 0;
   programme_ = true;   // Program comme Eval : la complétion est le résultat
-  (void)mode_;         // la différence de remontée est celle de la machine (tâche 8)
+  // PROGRAM ET EVAL PRODUISENT LE MÊME CODE (décision de la tâche 8, au
+  // rapport). Le gabarit [0] porte les `var` et les fonctions remontées du
+  // code ; ce n'est PAS le compilateur qui les pose, c'est l'ENTRÉE DE TRAME :
+  //   - Program : Vm::eval les pose sur l'objet GLOBAL, NON configurables ;
+  //   - Eval    : la machine (CallEval, ou l'eval indirect) les pose dans le
+  //     maillon VARIABLE de l'appelant (env_variables) -- ou le global pour
+  //     l'indirect --, CONFIGURABLES (ES5.1 §10.5 étape 2) ; jamais dans le
+  //     global pour un eval direct.
+  // Les let/const de tête vont dans le maillon COURANT de la trame : le
+  // maillon lexical partagé du programme, ou le maillon NEUF que la machine
+  // pousse pour chaque eval (ils ne fuient pas). Leurs DeclLexical sont émis
+  // EN TÊTE du code, avant toute autre instruction : la machine les y lit
+  // pour refuser une redéclaration AVANT d'exécuter quoi que ce soit.
+  (void)mode_;
   declarer_lexicales(prog.list, false);
   suite(prog.list);
   situer(prog);

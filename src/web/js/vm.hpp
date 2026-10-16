@@ -40,6 +40,10 @@ struct Intrinsics {
   Obj* function_proto = nullptr;
   Obj* array_proto = nullptr;
   std::array<Obj*, static_cast<size_t>(ErrorKind::kCount)> error_proto{};
+  // L'`eval` INTRINSÈQUE (tâche 8), aussi posé sur le global. `CallEval` le
+  // reconnaît PAR IDENTITÉ : appelé sous ce nom nu, c'est un eval DIRECT ;
+  // appelé autrement (`var e = eval; e(s)`, ou par Call), un eval INDIRECT.
+  Fun* eval = nullptr;
 };
 
 // ⚠️ ORPHELINE DÉCLARÉE (la classe entière : eval, resume, abandon, in_flight,
@@ -114,7 +118,32 @@ class Vm final : public RootSource {
   [[nodiscard]] Step appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc,
                                    uint32_t etape);
   [[nodiscard]] Fun* creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v);
-  [[nodiscard]] Step remonter_programme(Chunk* c);
+  // LA REMONTÉE D'UN CODE GLOBAL OU D'EVAL (ES5.1 §10.5) dans le maillon
+  // `variables` (le global, ou le maillon variable de l'appelant d'un eval
+  // direct) ; les fonctions ferment sur `portee`. `configurable` : vrai pour
+  // le code d'eval (étape 2). Rend Next, Aborted (tas) ou Threw (TypeError de
+  // l'étape 5.e).
+  [[nodiscard]] Step remonter(Chunk* c, Env* variables, Env* portee, bool configurable);
+  // LE MAILLON LEXICAL DU PROGRAMME (décision du contrôleur, tâche 8) : les
+  // refus de redéclaration À L'ENTRÉE, avant toute instruction. `programme` :
+  // aussi les let/const de tête du script ; sinon (un eval qui déclare dans
+  // le global) seulement ses var et fonctions.
+  [[nodiscard]] Step verifier_couche_lexicale(Chunk* c, bool programme);
+  // TOUT APPEL D'UN Fun passe ici : la forme Script pousse sa trame ; la
+  // forme Intrinsic est reconnue par le répartiteur (§12.1). Rend Next
+  // (Pile), Pushed (Recu), Returned (Recu rendu sans trame : l'eval d'une
+  // non-chaîne), ou l'échec.
+  [[nodiscard]] Step appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers retour,
+                             uint32_t dest);
+  // L'EVAL (§20.2) : `direct` -- le maillon, le maillon variable et le `this`
+  // de l'appelant ; sinon le global. Compile, pose les déclarations, pousse
+  // la trame (rendue par End).
+  [[nodiscard]] Step entrer_eval(uint32_t argv, uint32_t argc, bool direct, RetourVers retour,
+                                 uint32_t dest);
+  [[nodiscard]] Step rendre(Value v);                // le retour d'une trame : Return, et End d'un eval
+  [[nodiscard]] Args* creer_arguments(Fun* f, Env* env, uint32_t argv, uint32_t argc);
+  // La liaison qu'un indice LIÉ d'un `arguments` désigne, ou nullptr.
+  [[nodiscard]] Property* liaison_liee(Obj* o, const Str* cle);
   [[nodiscard]] Trouve trouver(Obj* o, const Str* cle, bool chaine);
   [[nodiscard]] Step lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out);
   [[nodiscard]] Step ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur,
@@ -135,6 +164,13 @@ class Vm final : public RootSource {
   Heap& heap_;
   Obj* global_ = nullptr;
   Env* env_global_ = nullptr;
+  // LE MAILLON LEXICAL DU PROGRAMME : déclaratif, parent env_global_, PARTAGÉ
+  // d'un eval() au suivant -- les let/const de tête d'un script y vivent, pas
+  // sur l'objet global (le comportement des navigateurs ; la spec se tait).
+  Env* env_lexical_ = nullptr;
+  // L'Interrupt du dispatch en cours : un eval COMPILE au milieu d'une
+  // instruction, et la compilation se consulte comme le reste (§15.1).
+  Interrupt* interruption_ = nullptr;
   Intrinsics intr_;
   // ⚠️ TAILLE FIXE, JAMAIS UN std::vector (§9.1) : les natifs recevront des
   // `const Value* argv` POINTANT DANS CETTE PILE, et un push_back qui réalloue
@@ -151,7 +187,8 @@ class Vm final : public RootSource {
   // (la table d'internement est FAIBLE : non tracés, ils seraient purgés).
   enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
                          kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
-                         kBoolean, kNumber, kString, kFunction, kAtomes };
+                         kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
+                         kAtomes };
   std::array<Str*, kAtomes> atomes_{};
   Value resultat_;                 // la complétion d'un programme fini, entre End et eval()
   AbortCause cause_ = AbortCause::None;
