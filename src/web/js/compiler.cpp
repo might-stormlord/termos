@@ -111,7 +111,10 @@ class Compilation {
   Str* nom(std::u16string_view s);
 
   // --- fonctions ------------------------------------------------------------
-  uint32_t nouveau_gabarit(uint32_t fnoeud);
+  // LE GABARIT d'un nœud de fonction : créé (et son corps mis en file) la
+  // PREMIÈRE fois, rendu tel quel ensuite -- une copie de `finally` recompile
+  // le bloc, pas les fonctions qu'il contient. `neuf` dit si c'est la première.
+  uint32_t nouveau_gabarit(uint32_t fnoeud, bool* neuf = nullptr);
   void corps_de_fonction(const EnAttente& f);
   void ajouter_var(uint32_t chaine);
   bool declarer_lexicales(const std::vector<uint32_t>& instrs, bool tester_seulement);
@@ -184,6 +187,8 @@ class Compilation {
   // Les déclarations de fonction LIÉES À LEUR BLOC (instanciées à l'entrée du
   // bloc) : instr() ne les remonte pas.
   std::unordered_set<uint32_t> lies_au_bloc_;
+  // nœud de fonction -> son gabarit (nouveau_gabarit).
+  std::unordered_map<uint32_t, uint32_t> gabarit_du_noeud_;
 };
 
 // Fait de la place pour `n` éléments de plus en CHARGEANT le tas AVANT
@@ -302,7 +307,14 @@ uint32_t Compilation::cst_nom(std::u16string_view s) {
 
 // --- fonctions ----------------------------------------------------------------
 
-uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud) {
+uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud, bool* neuf) {
+  // Un même nœud n'appartient qu'à UNE fonction englobante : toutes ses
+  // copies (celles d'un `finally`) désignent le même gabarit.
+  if (const auto it = gabarit_du_noeud_.find(fnoeud); it != gabarit_du_noeud_.end()) {
+    if (neuf != nullptr) *neuf = false;
+    return it->second;
+  }
+  if (neuf != nullptr) *neuf = true;
   const AstNode& f = N(fnoeud);
   FunctionTemplate g;
   if (f.str != kNone) g.nom = nom(S(f.str));
@@ -312,6 +324,7 @@ uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud) {
   const uint32_t i = static_cast<uint32_t>(gabarits_.size());
   gabarits_.push_back(std::move(g));
   file_.push_back({i, fnoeud});
+  gabarit_du_noeud_.emplace(fnoeud, i);
   return i;
 }
 
@@ -862,8 +875,10 @@ void Compilation::instr(uint32_t id) {
       // le corps (annexe B.3.3) : alors bloc() l'a liée DANS SON BLOC, et elle
       // n'est pas remontée.
       if (lies_au_bloc_.count(id) != 0) return;
-      const uint32_t g = nouveau_gabarit(id);
-      gabarits_[g_].fonctions.push_back(g);
+      // Remontée UNE fois, même si une copie de `finally` repasse ici.
+      bool neuf = false;
+      const uint32_t g = nouveau_gabarit(id, &neuf);
+      if (neuf) gabarits_[g_].fonctions.push_back(g);
       return;
     }
     case AstKind::Block: bloc(n.list); return;
@@ -1198,8 +1213,13 @@ void Compilation::aiguillage(uint32_t id, std::vector<std::u16string_view> etiqu
 //     TryBegin Lfh ; <try/catch> ; TryEnd ; C ; Jump Lfin
 //   Lfh: (exception sur la pile) C ; Throw
 //   Lfin:
-// ⚠️ La sémantique fine (un `return` dans le finally qui écrase l'exception,
-// l'état de complétion) est celle de la tâche 9, qui exécute ces opcodes.
+// Un `return` (ou un saut) DANS le finally l'emporte sur l'exception ou le
+// `return` en cours : la copie le compile comme tout autre, et la machine
+// (tâche 9) n'a aucun état de complétion à reprendre. Le coût -- du code
+// dupliqué, exponentiel pour des finally imbriqués DANS des finally -- est
+// borné par le PLAFOND DU TAS : le bytecode y est chargé pendant la
+// compilation (reserver()), et le dépasser est une erreur nommée. Les
+// fonctions du bloc, elles, ne sont compilées qu'une fois (nouveau_gabarit).
 void Compilation::essai(uint32_t id) {
   const AstNode& n = N(id);
   if (n.c == kNone) {

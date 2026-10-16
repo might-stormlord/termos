@@ -298,6 +298,7 @@ void Vm::trace_roots(Tracer& t) {
     t.trace(f.completion);
   }
   t.trace(exception_);
+  for (const Gestionnaire& g : gestionnaires_) t.trace(g.env);
   t.trace(resultat_);
   t.trace(global_);
   t.trace(env_global_);
@@ -314,8 +315,8 @@ void Vm::trace_roots(Tracer& t) {
 void Vm::abandon() {
   trames_.clear();
   sp_ = 0;
+  gestionnaires_.clear();
   exception_ = Value();
-  exception_en_vol_ = false;
   programme_ = nullptr;
 }
 
@@ -549,8 +550,10 @@ Step Vm::dispatch(Interrupt& in) {
         if (trames_.empty()) return Step::Returned;  // la trame Fin est partie
         break;
       case Step::Threw:
-        // Tâche 9 : chercher un gestionnaire. En tâche 7 : pas de try, donc on rend.
-        return Step::Threw;
+        // Rattrapée : la boucle CONTINUE au catch (ou à la copie
+        // exceptionnelle d'un finally) ; sinon elle remonte à eval().
+        if (!rattraper()) return Step::Threw;
+        break;
       case Step::Interrupted:
       case Step::Aborted:
         if (!trames_.empty()) trames_.back().pc = pc_instr;   // reprendre ICI
@@ -614,6 +617,7 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   nf.retour = retour;
   nf.dest = dest;
   nf.base_pile = sp_;
+  nf.base_gestionnaires = static_cast<uint32_t>(gestionnaires_.size());
   nf.env_variables = env;
   trames_.push_back(nf);
   return Empile::Ok;
@@ -628,6 +632,9 @@ Step Vm::rendre(Value v) {
   const Frame fini = trames_.back();
   trames_.pop_back();
   sp_ = fini.base_pile;
+  // Ses gestionnaires partent avec elle : un `return` qui sort d'un try SANS
+  // finally n'émet aucun TryEnd (compiler.cpp, retour()).
+  gestionnaires_.resize(fini.base_gestionnaires);
   switch (fini.retour) {
     case RetourVers::Pile:
       pile_[fini.dest] = v;
@@ -678,8 +685,79 @@ Step Vm::lever(ErrorKind k, std::u16string_view message) {
       return tas_epuise();
   }
   exception_ = e;
-  exception_en_vol_ = true;
   return Step::Threw;
+}
+
+// RATTRAPER (tâche 9). Le gestionnaire le plus récent est dépilé ; les
+// trames AU-DESSUS de la sienne sont abandonnées -- une trame RetourVers::Recu
+// dépilée ainsi n'écrit RIEN dans le `recu` de son appelant : l'instruction
+// appelante est abandonnée avec elle. Puis, dans la trame qui rattrape :
+//   - sp et le maillon reviennent à leur état du TryBegin (ce que
+//     l'instruction abandonnée avait poussé -- arguments, base d'un appel par
+//     `with`, valeur tenue d'une coercition -- disparaît avec sp) ;
+//   - son instruction en cours est ABANDONNÉE : étape 0, `recu` vidé (sans
+//     quoi la première instruction du catch ou de la copie de finally se
+//     croirait au retour d'un appel interne) ;
+//   - l'exception est poussée, et le pc va à la cible.
+// Les gestionnaires des trames abandonnées sont déjà partis : chacun est plus
+// récent que celui qu'on dépile, qui est le plus récent de tous.
+bool Vm::rattraper() {
+  if (gestionnaires_.empty()) return false;
+  const Gestionnaire g = gestionnaires_.back();
+  gestionnaires_.pop_back();
+  assert(g.trame < trames_.size());
+  trames_.resize(g.trame + 1);
+  Frame& f = trames_.back();
+  assert(f.base_gestionnaires <= gestionnaires_.size());
+  sp_ = g.sp;
+  f.env = g.env;
+  f.etape = 0;
+  f.recu = Value();
+  f.pc = g.cible;
+  pile_[sp_++] = exception_;
+  exception_ = Value();
+  return true;
+}
+
+// LIRE `nom` EN DONNÉES sur `o` et ses prototypes, sans appeler de JS :
+// le texte d'une chaîne, ou un repli nommé.
+namespace {
+enum class Lu : uint8_t { Absent, Chaine, Accesseur, PasUneChaine };
+Lu lire_en_donnees(const Obj* o, const Str* nom, std::u16string& out) {
+  for (const Obj* x = o; x != nullptr; x = x->prototype()) {
+    const Property* p = x->find_own(nom);
+    if (p == nullptr) continue;
+    if (p->flags & kAccessor) return Lu::Accesseur;
+    if (p->value.is_undefined()) return Lu::Absent;
+    if (!p->value.is_string()) return Lu::PasUneChaine;
+    out = std::u16string(p->value.as_str()->view());
+    return Lu::Chaine;
+  }
+  return Lu::Absent;
+}
+}  // namespace
+
+// ES5.1 §15.11.4.4 (Error.prototype.toString), lu en DONNÉES : `name` absent
+// ou illisible -> "Error" ; `message` absent -> "" ; l'un vide -> l'autre
+// seul. Une primitive est décrite telle quelle (une chaîne SANS guillemets).
+// ⚠️ Pas de `lineNumber` ici : la rangée le lira à part (phase C).
+std::u16string Vm::describe_exception(const Value& exc) const {
+  if (!exc.is_object()) {
+    if (exc.is_string()) return std::u16string(exc.as_str()->view());
+    return decrire(exc);
+  }
+  const Obj* o = exc.as_obj();
+  std::u16string nom, message;
+  if (lire_en_donnees(o, atomes_[kName], nom) != Lu::Chaine) nom = u"Error";
+  switch (lire_en_donnees(o, atomes_[kMessage], message)) {
+    case Lu::Chaine: break;
+    case Lu::Absent: message.clear(); break;
+    case Lu::Accesseur: message = u"(message illisible : accesseur non appelé)"; break;
+    case Lu::PasUneChaine: message = u"(message illisible : pas une chaîne)"; break;
+  }
+  if (nom.empty()) return message;
+  if (message.empty()) return nom;
+  return nom + u": " + message;
 }
 
 // UN APPEL INTERNE (§9.4) : l'étape est posée AVANT de pousser (`f` pendrait
@@ -773,6 +851,7 @@ Step Vm::entrer_eval(uint32_t argv, uint32_t argc, bool direct, RetourVers retou
   nf.retour = retour;
   nf.dest = dest;
   nf.base_pile = sp_;
+  nf.base_gestionnaires = static_cast<uint32_t>(gestionnaires_.size());
   trames_.push_back(nf);   // `appelant` pend désormais
   return retour == RetourVers::Recu ? Step::Pushed : Step::Next;
 }
@@ -1576,10 +1655,30 @@ Step Vm::executer(Op op) {
       if (!(est_fonction(fn) && fn.as_obj() == intr_.eval)) return op_appel(Op::Call, argc);
       return entrer_eval(base + 2, argc, true, RetourVers::Pile, base);
     }
-    // ⚠️ RETIRÉS PAR LA TÂCHE 9.
     case Op::TryBegin:
+      // -> : ouvre un gestionnaire ; la cible reçoit l'exception sur une pile
+      // ramenée à son niveau d'ICI, dans le maillon d'ICI.
+      gestionnaires_.push_back(Gestionnaire{static_cast<uint32_t>(trames_.size() - 1), sp_, u32(), f.env});
+      return Step::Next;
     case Op::TryEnd:
-    case Op::PushCatchScope: return lever(ErrorKind::SyntaxError, u"`try` arrive à la tâche 9");
+      // -> : le try se ferme sans exception (fin, ou saut sortant qui le
+      // traverse) : son gestionnaire, le plus récent, est celui de CETTE trame.
+      assert(!gestionnaires_.empty() && gestionnaires_.back().trame == trames_.size() - 1);
+      if (gestionnaires_.empty() || gestionnaires_.back().trame != trames_.size() - 1)
+        return lever(ErrorKind::SyntaxError, u"TryEnd sans TryBegin (défaut interne du compilateur)");
+      gestionnaires_.pop_back();
+      return Step::Next;
+    case Op::PushCatchScope: {
+      // e -> : un maillon déclaratif qui lie le paramètre du catch (ES5.1
+      // §12.14) ; liaison inscriptible, non configurable comme toute liaison
+      // déclarative (delete rend faux).
+      Env* e = heap_.new_env(EnvKind::Declarative, nullptr, f.env);
+      if (e == nullptr || !e->object()->add_own(heap_, nom(), pile_[sp_ - 1], kWritable | kEnumerable))
+        return tas_epuise();
+      f.env = e;
+      --sp_;
+      return Step::Next;
+    }
     case Op::GetProp: {
       if (f.etape == 1) {   // retour de l'accesseur
         pile_[sp_ - 1] = f.recu;
@@ -1730,9 +1829,8 @@ Step Vm::executer(Op op) {
     case Op::New: return op_appel(op, ch->code[ip + 1]);
     case Op::Return: return op_return();
     case Op::Throw:
-      // Tâche 9 : un gestionnaire. En tâche 7 : l'exception remonte à eval().
+      // v -> : l'exception en vol ; dispatch() cherche son gestionnaire.
       exception_ = pile_[--sp_];
-      exception_en_vol_ = true;
       return Step::Threw;
     case Op::This: pile_[sp_++] = f.this_v; return Step::Next;
     case Op::NewObject: {
@@ -1831,6 +1929,7 @@ Step Vm::executer(Op op) {
       resultat_ = f.completion;
       trames_.pop_back();   // `f` pend désormais
       sp_ = 0;
+      gestionnaires_.clear();
       return Step::Returned;
     case Op::kCount: break;
   }

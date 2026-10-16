@@ -630,6 +630,30 @@ TEST(web_js_compile_nested_finally_duplication_ends_in_a_named_error_within_the_
   CHECK(in.polls_for_tests() < (4u * 1024u * 1024u) / Interrupt::kPollInterval);
 }
 
+// Tâche 9 (décision du contrôleur, le mineur reporté de la tâche 6) : une
+// fonction dans un `finally` est compilée UNE fois, quel que soit le nombre de
+// copies du bloc -- un gabarit par nœud de fonction, réutilisé d'une copie à
+// l'autre, et une seule remontée. Ici deux copies (fin normale, exception)
+// plus une par `break` : avant, 1 + 3 × 2 gabarits et trois remontées de `h`.
+TEST(web_js_compile_a_function_in_a_finally_gets_one_template_for_all_copies) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, u"for (;;) { try { break } finally { function hf(){ return 1 } var q = function(){}; } }",
+                               CompileMode::Program, in, err);
+  REQUIRE(c != nullptr);
+  CHECK_EQ(c->gabarits.size(), size_t(3));            // le programme, hf, l'expression
+  CHECK_EQ(c->gabarits[0].fonctions.size(), size_t(1));
+  // Et dix finally imbriqués (1 024 copies du plus intérieur) : toujours deux gabarits.
+  std::u16string src;
+  for (int i = 0; i < 10; ++i) src += u"try { a; } finally { ";
+  src += u"var g = function(){ return 2 };";
+  for (int i = 0; i < 10; ++i) src += u" }";
+  Chunk* c2 = Compiler::compile(h, src, CompileMode::Program, in, err);
+  REQUIRE(c2 != nullptr);
+  CHECK_EQ(c2->gabarits.size(), size_t(2));
+}
+
 TEST(web_js_compile_does_not_charge_its_bytecode_twice_when_sealing_the_chunk) {
   // Le bytecode est chargé PENDANT la compilation, puis new_chunk() charge le
   // montant final des mêmes vecteurs : sans rendre la première charge avant,

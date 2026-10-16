@@ -164,6 +164,13 @@ TEST(web_js_vm_runs_its_campaign_under_gc_torture) {
            std::string("7"));
   CHECK_EQ(ev(vm, u"var fs = []; for (let i = 0; i < 4; i++) fs[i] = function(){ return [i][0] };"
                   u" fs[1]() + fs[3]()"), std::string("4"));
+  // Tâche 9 (étape 4 de son brief) : un try/finally -- l'exception tenue sur
+  // la pile pendant la copie du finally, le maillon du catch --, et une
+  // exception levée DEPUIS un valueOf, qui dépile la trame Recu en vol.
+  CHECK_EQ(ev(vm, u"var t = ''; for (var i = 0; i < 5; i++) { try { if (i % 2) throw { v: [i] }; t += 'n' }"
+                  u" catch (e) { t += e.v[0] } finally { t += [','][0] } } t"), std::string("n,1,n,3,n,"));
+  CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ throw { m: ['v'] } } }; var r;"
+                  u" try { r = a + 1 } catch (e) { r = e.m[0] + 'x' } r"), std::string("vx"));
   CHECK(h.collections_for_tests() > 100);
 }
 
@@ -348,15 +355,6 @@ TEST(web_js_vm_names_its_errors_and_carries_their_line) {
   const Obj* te = vm.intrinsics().error_proto[size_t(ErrorKind::TypeError)];
   CHECK(te->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::Error)]);
   CHECK(vm.intrinsics().error_proto[size_t(ErrorKind::Error)]->prototype() == vm.intrinsics().object_proto);
-}
-
-// Les opcodes de la tâche 9 lèvent un refus NOMMÉ, temporaire (ceux de la
-// tâche 8 -- let/const, with, eval direct -- sont arrivés).
-TEST(web_js_vm_refuses_the_opcodes_of_later_tasks_by_name) {
-  Heap h;
-  Vm vm(h);
-  CHECK_EQ(ev(vm, u"try { 1 } catch (e) {}"), std::string("THROW"));
-  CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));
 }
 
 // Les globales d'un script sont celles du suivant : la phase C lira global().
@@ -948,4 +946,188 @@ TEST(web_js_vm_a_block_function_is_not_hoisted_over_a_lexical_of_the_same_name) 
   // La remontée ORDINAIRE d'une fonction de bloc tient toujours.
   CHECK_EQ(ev(vm, u"function f3(){ { function g(){ return 2 } } return g() } f3()"), std::string("2"));
   CHECK_EQ(ev(vm, u"{ function bh(){ return 3 } } bh()"), std::string("3"));
+}
+
+// --- tâche 9 : les exceptions -------------------------------------------------
+
+TEST(web_js_vm_catches_what_it_throws_and_runs_finally_on_every_exit) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"try { throw 1 } catch (e) { e + 1 }"), std::string("2"));
+  CHECK_EQ(ev(vm, u"var l = ''; try { l += 'a' } finally { l += 'b' } l"), std::string("ab"));
+  CHECK_EQ(ev(vm, u"function f(){ try { return 'r' } finally { log = 'f' } } var log; f() + log"),
+           std::string("rf"));
+  CHECK_EQ(ev(vm, u"var n = 0; for (var i = 0; i < 3; i++) { try { if (i == 1) break } finally { n++ } } n"),
+           std::string("2"));
+  CHECK_EQ(ev(vm, u"function g(){ try { throw 1 } finally { return 'gagne' } } g()"),
+           std::string("gagne"));          // un return dans finally l'emporte
+}
+
+TEST(web_js_vm_catches_its_own_type_errors_and_range_errors) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"try { undefined.x } catch (e) { 'attrape' }"), std::string("attrape"));
+  CHECK_EQ(ev(vm, u"function f(){ return f() } try { f() } catch (e) { 'pile' }"), std::string("pile"));
+  CHECK_EQ(ev(vm, u"try { inconnu } catch (e) { e.message.length > 0 }"), std::string("true"));
+}
+
+TEST(web_js_vm_an_exception_unwinds_through_a_pending_coercion) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ throw 'v' } };"
+                  u" try { a + 1 } catch (e) { e }"), std::string("v"));
+  CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));   // la pile et les trames sont propres après
+  // La mutation (b) du brief : une SECONDE coercition, dans le même script
+  // puis au script suivant -- un `recu` écrit par la trame dépilée, ou une
+  // étape restée en vol, fausserait celle-ci (node 20 : v5, puis 5).
+  CHECK_EQ(ev(vm, u"var c = { valueOf: function(){ return 4 } }; var r;"
+                  u" try { a + 1 } catch (e) { r = e } r + (c + 1)"), std::string("v5"));
+  CHECK_EQ(ev(vm, u"c + 1"), std::string("5"));
+}
+
+TEST(web_js_vm_describes_an_uncaught_exception_without_calling_javascript) {
+  Heap h;
+  Vm vm(h);
+  Interrupt in;
+  Completion c = vm.eval(u"throw { name: 'X', message: 'm' }", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK(vm.describe_exception(c.value) == u"X: m");
+  c = vm.eval(u"var calls = 0; throw { get message(){ calls++; return 'piege' } }", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  (void)vm.describe_exception(c.value);
+  CHECK_EQ(ev(vm, u"calls"), std::string("0"));       // AUCUN accesseur appelé
+  c = vm.eval(u"undefined.x", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK(vm.describe_exception(c.value).find(u"TypeError") == 0);
+}
+
+// --- au-delà du brief ---------------------------------------------------------
+
+// Les replis de describe_exception, chacun nommé : le nom HÉRITÉ (d'un
+// prototype d'erreur) est lu ; un accesseur ou une non-chaîne ne l'est pas ;
+// une primitive est décrite en données ; ES5.1 §15.11.4.4 pour les vides.
+TEST(web_js_vm_describe_exception_falls_back_on_what_it_cannot_read_as_data) {
+  Heap h;
+  Vm vm(h);
+  Interrupt in;
+  auto decrire = [&](std::u16string_view src) {
+    const Completion c = vm.eval(src, in);
+    if (c.kind != Completion::Kind::Throw) return std::u16string(u"PAS LEVÉ");
+    return vm.describe_exception(c.value);
+  };
+  CHECK(decrire(u"inconnu") == u"ReferenceError: inconnu n'est pas défini");
+  CHECK(decrire(u"throw { message: 'seul' }") == u"Error: seul");
+  CHECK(decrire(u"throw { name: 'Seul' }") == u"Seul");
+  CHECK(decrire(u"throw { name: '', message: 'm' }") == u"m");
+  CHECK(decrire(u"throw { name: 7, message: 'm' }") == u"Error: m");
+  CHECK(decrire(u"throw { get name(){ return 'N' }, message: 'm' }") == u"Error: m");
+  CHECK(decrire(u"throw { name: 'X', message: 3 }") == u"X: (message illisible : pas une chaîne)");
+  CHECK(decrire(u"throw { name: 'X', get message(){ return 'p' } }") ==
+        u"X: (message illisible : accesseur non appelé)");
+  CHECK(decrire(u"var p = { name: 'Herite', message: 'h' }; function E(){} E.prototype = p; throw new E()") ==
+        u"Herite: h");
+  CHECK(decrire(u"throw 'brut'") == u"brut");
+  CHECK(decrire(u"throw 1.5") == u"1.5");
+  CHECK(decrire(u"throw null") == u"null");
+  CHECK(decrire(u"throw undefined") == u"undefined");
+  CHECK(decrire(u"throw false") == u"false");
+}
+
+// DÉCISION DU CONTRÔLEUR (règle 4, la réserve de la tâche 8) : un accesseur
+// qui récurse jusqu'à ce que push_frame rende Profondeur lève une RangeError,
+// rattrapée DANS LA TRAME même qui n'a pas pu pousser ; la récursion remonte
+// ensuite par des retours ordinaires, et une instruction à étapes (`a + b`,
+// deux valueOf) tourne juste après. Node 20 : fond,5,true.
+TEST(web_js_vm_an_accessor_that_exhausts_the_stack_is_caught_in_its_own_frame) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ return 2 } }, b = { valueOf: function(){ return 3 } };"
+                  u" var prof = 0; var o = { get x(){ prof++; try { return this.x } catch (e) { return 'fond' } } };"
+                  u" var r = o.x; r + ',' + (a + b) + ',' + (prof > 1000)"), std::string("fond,5,true"));
+  CHECK_EQ(ev(vm, u"a + b"), std::string("5"));
+}
+
+// RÈGLE 3 : la trame qui rattrape ABANDONNE son instruction en cours -- son
+// étape revient à 0. Ici `f` attend le getter (GetProp à l'étape 1) quand il
+// lève ; la copie exceptionnelle du finally commence par `GetName a`, qui, à
+// une étape restée à 1, prendrait `recu` pour la valeur d'un accesseur.
+// Node 20 : 5.
+TEST(web_js_vm_the_catching_frame_abandons_its_pending_instruction) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ return 2 } }, b = { valueOf: function(){ return 3 } };"
+                  u" var o = { get x(){ throw 'g' } }; var r;"
+                  u" function f(){ try { o.x } finally { r = a + b } } try { f() } catch (e) {} r"),
+           std::string("5"));
+  // La base qu'un appel par `with` pose sur la pile avant son getter
+  // disparaît avec la restauration de sp (node 20 : 7, puis 3).
+  CHECK_EQ(ev(vm, u"var o2 = { get f(){ throw [7] } }; var r2; with (o2) { try { f() } catch (e) { r2 = e[0] } } r2"),
+           std::string("7"));
+  CHECK_EQ(ev(vm, u"var s = 0; for (var i = 0; i < 3; i++) with (o2) { try { f() } catch (e) { s++ } } s"),
+           std::string("3"));
+}
+
+// Un `return` qui sort d'un try SANS finally n'émet aucun TryEnd : la trame
+// rendue emporte ses gestionnaires (Frame::base_gestionnaires). Sans cela,
+// celui de `f` resterait le plus récent, et l'erreur de `g` y sauterait --
+// dans une trame morte. Node 20 : bon.
+TEST(web_js_vm_a_returning_frame_takes_its_handlers_with_it) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(){ try { return 1 } catch(e) { return 'faux' } } function g(){ f(); null.x }"
+                  u" var r = 'debut'; try { g() } catch(e) { r = 'bon' } r"), std::string("bon"));
+  CHECK_EQ(ev(vm, u"function f2(){ try { return 1 } catch(e) {} } f2(); null.x"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"function f3(){ try { return eval('try { 1 } catch(e) {}') } catch(e) {} } f3(); null.x"),
+           std::string("THROW"));
+  CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));
+}
+
+// Les sorties à travers des finally imbriqués, dans l'ordre de la pile des
+// contrôles ; le catch et son maillon ; une exception qui traverse un `with`
+// et un bloc `let` rend leurs maillons. Valeurs de node 20.
+TEST(web_js_vm_finally_runs_in_order_on_break_continue_return_and_throw) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var l = ''; a: for (var i = 0; i < 3; i++) { try { try { if (i == 1) break a; l += i }"
+                  u" finally { l += 'f' } } finally { l += 'F' } } l"), std::string("0fFfF"));
+  CHECK_EQ(ev(vm, u"var l = ''; for (var i = 0; i < 3; i++) { try { if (i == 1) continue; l += i } finally { l += 'f' } } l"),
+           std::string("0ff2f"));
+  CHECK_EQ(ev(vm, u"var l = ''; try { try { throw 'x' } catch (e) { l += 'c' + e; throw 'y' } finally { l += 'f' } }"
+                  u" catch (e2) { l += e2 } l"), std::string("cxfy"));
+  CHECK_EQ(ev(vm, u"function h(){ try { try { return 'a' } finally { throw 'b' } } catch (e) { return e } } h()"),
+           std::string("b"));
+  CHECK_EQ(ev(vm, u"function k(){ for (var p in {a:1}) { try { return p } finally { continue } } return 'fin' } k()"),
+           std::string("fin"));
+  CHECK_EQ(ev(vm, u"var e = 'dehors'; try { throw 'dedans' } catch (e) { e } e"), std::string("dehors"));
+  CHECK_EQ(ev(vm, u"var x = 'g'; var r; try { with ({x:'w'}) { throw 1 } } catch(e) { r = x } r"), std::string("g"));
+  CHECK_EQ(ev(vm, u"try { let y = 1; throw 2 } catch(e) {} typeof y"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"function t(x){ try { if (x) throw 0 } catch(e){} finally { var q = function(){ return 'ok' + x };"
+                  u" function hh(){ return 'h' } } return q() + hh() } t(0) + t(1)"), std::string("ok0hok1h"));
+}
+
+// Un arrêt qui tombe pendant qu'une exception est rattrapée ou qu'un valueOf
+// qui lève est en vol : les gestionnaires sont un état de la machine, repris
+// tel quel. Ni exception perdue, ni rattrapée deux fois (node 20 : 300,45150).
+TEST(web_js_vm_handlers_survive_interruptions) {
+  const std::u16string src =
+      u"var n = 0; var a = { valueOf: function(){ n++; throw n } }; var s = 0;"
+      u" for (var i = 0; i < 300; i++) { try { a + 1 } catch (e) { s += e } finally { s += 0 } } n + ',' + s";
+  Heap h;
+  Vm vm(h);
+  int k = 0;
+  auto source = [&] { return (++k % 3) == 0; };
+  Interrupt in(source);
+  Completion c = vm.eval(src, in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK(reprises > 0);
+  std::string s;
+  if (c.value.is_string())
+    for (char16_t u : c.value.as_str()->view()) s += char(u);
+  CHECK_EQ(s, std::string("300,45150"));
 }

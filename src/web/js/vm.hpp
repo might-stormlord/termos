@@ -83,6 +83,17 @@ class Vm final : public RootSource {
   // l'appelant interne en fait un Abort(Heap).
   [[nodiscard]] Value make_error(ErrorKind k, std::u16string_view message);
 
+  // LE MESSAGE D'UNE EXCEPTION NON RATTRAPÉE, POUR LA RANGÉE DE DIAGNOSTIC
+  // (§19.1 de la spec, D.2 m23). ⚠️ IL N'APPELLE JAMAIS DE JAVASCRIPT : il lit
+  // `name` et `message` comme propriétés de DONNÉES (propres ou héritées) ; un
+  // accesseur, ou une valeur qui n'est pas une chaîne, est remplacé par une
+  // chaîne de repli. Appeler toString() ici serait la récursion C++ que la
+  // décision 2 condamne, et un toString hostile pourrait boucler.
+  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est le pont des
+  // <script> (phase C), qui en fera la rangée d'un Threw ; retirer cette
+  // mention à son arrivée.
+  [[nodiscard]] std::u16string describe_exception(const Value& exc) const;
+
   void trace_roots(Tracer& t) override;
 
   [[nodiscard]] size_t safepoints_for_tests() const { return safepoints_; }
@@ -104,6 +115,9 @@ class Vm final : public RootSource {
                                   RetourVers retour, uint32_t dest);
   [[nodiscard]] Step op_return();                    // l'autre moitié du §9.4
   [[nodiscard]] Step lever(ErrorKind k, std::u16string_view message);   // pose exception_, rend Threw
+  // L'EXCEPTION EN VOL (exception_) RATTRAPÉE par le gestionnaire le plus
+  // récent : rend faux s'il n'y en a aucun (elle remonte à eval()).
+  [[nodiscard]] bool rattraper();
   // ToPrimitive de la case `slot` (§9.4), avec indication de type : rend Next
   // quand la case contient une primitive, Pushed quand un valueOf/toString (ou
   // l'accesseur qui le porte) est en vol, Threw sur TypeError.
@@ -179,7 +193,17 @@ class Vm final : public RootSource {
   uint32_t sp_ = 0;
   std::vector<Frame> trames_;
   Value exception_;
-  bool exception_en_vol_ = false;
+  // UN `try` OUVERT (TryBegin) : où reprendre quand une exception tombe.
+  // Empilés par TryBegin, dépilés par TryEnd, par l'exception qu'ils
+  // rattrapent, et EN BLOC avec leur trame quand elle rend (un `return` qui
+  // sort d'un try sans finally n'émet aucun TryEnd : Frame::base_gestionnaires).
+  struct Gestionnaire {
+    uint32_t trame;      // indice dans trames_
+    uint32_t sp;         // pile à restaurer
+    uint32_t cible;      // pc du catch
+    Env* env;            // maillon à restaurer -- TRACÉ
+  };
+  std::vector<Gestionnaire> gestionnaires_;
   size_t steps_ = 0, max_steps_ = kMaxSteps, safepoints_ = 0;
   Chunk* programme_ = nullptr;     // le Chunk en cours, enraciné
 
