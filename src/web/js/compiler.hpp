@@ -1,0 +1,46 @@
+// src/web/js/compiler.hpp -- DE LA SOURCE AU BYTECODE : analyse (AstParser),
+// puis descente de l'arbre jetable vers un Chunk.
+//
+// ⚠️ LA DESCENTE NE RÉCURSE QUE SUR L'IMBRICATION RÉELLE, celle que
+// l'analyseur borne à kMaxNestingDepth. Les chaînes qu'il lit par une BOUCLE
+// sans les compter -- épines gauches (binaire et logique ; membre, indexation
+// et appel mêlés) et épines droites (sinon de `?:`, `else if`) -- sont
+// descendues ici par une boucle aussi : cent mille maillons compilent en Debug.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include "web/engine/interrupt.hpp"
+#include "web/js/chunk.hpp"
+#include "web/js/heap.hpp"
+
+namespace sshos::web::js {
+
+struct CompileError {
+  std::u16string message;          // NOMMÉ : il devient une rangée visible
+  uint32_t line = 0, col = 0;
+  bool interrupted = false;
+};
+
+enum class CompileMode : uint8_t {
+  Program,      // un <script> : `var` et fonctions remontés dans l'objet GLOBAL
+  Eval,         // eval direct : `var` remontés dans le maillon VARIABLE de l'appelant (tâche 8)
+};
+
+// ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est la machine (tâche 7)
+// et le pont des <script> (phase C) ; retirer cette mention à l'arrivée du
+// premier.
+class Compiler {
+ public:
+  // nullptr sur erreur ; `err` est alors TOUJOURS renseignée. Consulte `in`
+  // (lexeur et analyseur à chaque jeton/nœud ; le compilateur à chaque
+  // instruction). La compilation n'est PAS reprenable (§8 de la spec).
+  //
+  // ⚠️ Rendre un Chunk* NU est LÉGAL parce qu'aucune Vm ne tourne pendant
+  // compile() : aucune collecte ne peut survenir (§9.2). L'appelant doit
+  // l'enraciner AVANT toute exécution.
+  [[nodiscard]] static Chunk* compile(Heap& h, std::u16string_view source, CompileMode mode,
+                                      Interrupt& in, CompileError& err);
+};
+
+}  // namespace sshos::web::js

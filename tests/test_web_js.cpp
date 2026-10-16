@@ -255,3 +255,285 @@ TEST(web_js_the_ceiling_still_refuses_once_live_bytes_exceed_it) {
   CHECK(h.new_object(nullptr) == nullptr);
   h.decharge(2048);   // l'assert de ~Heap exige la symétrie
 }
+
+// --- LE COMPILATEUR (tâche 6) ------------------------------------------------
+
+using sshos::web::Interrupt;
+
+namespace {
+std::string dis(Heap& h, std::u16string_view src) {
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, src, CompileMode::Program, in, err);
+  if (c == nullptr) return "ERREUR";
+  return disassemble_for_tests(*c);
+}
+CompileError erreur_de_compilation(Heap& h, std::u16string_view src) {   // PAS de REQUIRE
+  Interrupt in;
+  CompileError err;
+  if (Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr)
+    throw std::runtime_error("compilation reussie la ou une erreur etait attendue");
+  return err;
+}
+bool contient16(const std::u16string& s, std::u16string_view m) { return s.find(m) != std::u16string::npos; }
+}  // namespace
+
+TEST(web_js_compile_an_addition_is_two_constants_and_an_add) {
+  Heap h;
+  CHECK_EQ(dis(h, u"1+2"), std::string("Const 1\nConst 2\nAdd\nSetCompletion\nEnd\n"));
+}
+
+TEST(web_js_compile_a_method_call_keeps_its_receiver_as_this) {
+  Heap h;
+  CHECK_EQ(dis(h, u"o.m(1)"),
+           std::string("GetName o\nDup\nGetProp m\nInsert 1\nConst 1\nCall 1\nSetCompletion\nEnd\n"));
+}
+
+TEST(web_js_compile_a_postfix_increment_leaves_the_old_converted_value) {
+  Heap h;
+  CHECK_EQ(dis(h, u"o.p++"),
+           std::string("GetName o\nDup\nGetProp p\nToNumber\nDup\nInsert 2\nInc\nSetProp p\nPop\n"
+                       "SetCompletion\nEnd\n"));
+}
+
+TEST(web_js_compile_a_template_converts_each_substitution_with_tostring) {
+  Heap h;
+  CHECK_EQ(dis(h, u"`a${x}b`"),
+           std::string("Const \"a\"\nGetName x\nToStringOp\nAdd\nConst \"b\"\nAdd\nSetCompletion\nEnd\n"));
+}
+
+TEST(web_js_compile_a_regexp_literal_is_refused_by_name_until_the_satellite) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, u"var r = /a/g;", CompileMode::Program, in, err) == nullptr);
+  CHECK(err.message.find(u"satellite") != std::u16string::npos);
+  CHECK_EQ(err.line, 1u);
+  CHECK_EQ(err.col, 9u);
+}
+
+TEST(web_js_compile_hoists_vars_but_not_lets_and_not_inner_functions_vars) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, u"var a; { var b; let c; } function f(){ var d; }",
+                               CompileMode::Program, in, err);
+  REQUIRE(c != nullptr);
+  const FunctionTemplate& prog = c->gabarits[0];
+  REQUIRE_EQ(prog.vars.size(), size_t(2));
+  CHECK(prog.vars[0]->view() == u"a");
+  CHECK(prog.vars[1]->view() == u"b");
+  REQUIRE_EQ(prog.fonctions.size(), size_t(1));
+  const FunctionTemplate& f = c->gabarits[prog.fonctions[0]];
+  REQUIRE_EQ(f.vars.size(), size_t(1));
+  CHECK(f.vars[0]->view() == u"d");
+}
+
+TEST(web_js_compile_a_hundred_thousand_term_concatenation_without_recursing) {
+  // L'épine gauche que l'analyseur produit par une boucle : le compilateur la
+  // descend par une boucle aussi. EN DEBUG, une descente récursive meurt ici.
+  Heap h;
+  std::u16string src = u"a";
+  for (int i = 0; i < 100000; ++i) src += u"+a";
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+}
+
+TEST(web_js_compile_a_hundred_thousand_link_conditional_chain_without_recursing) {
+  // L'épine DROITE de `?:` (terser y compile ses tables) : l'analyseur la lit
+  // sans la compter dans la borne, le compilateur doit la descendre en boucle.
+  Heap h;
+  // La forme du cas jumeau de l'analyseur : en Debug, l'ANALYSE de cent
+  // mille maillons coûte déjà l'essentiel des 30 s du délai par cas.
+  std::u16string src = u"function f(x){ return ";
+  for (int i = 0; i < 100000; ++i) src += u"1===x?a:";
+  src += u"b }";
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+}
+
+TEST(web_js_compile_a_hundred_thousand_branch_else_if_chain_without_recursing) {
+  Heap h;
+  std::u16string src = u"if (x) a;";
+  for (int i = 0; i < 100000; ++i) src += u" else if (x) a;";
+  src += u" else b";
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+}
+
+TEST(web_js_compile_a_hundred_thousand_link_mixed_member_call_chain_without_recursing) {
+  // `.`, `[]` et `()` alternés : UNE SEULE épine pour l'analyseur (gauche()),
+  // donc une seule famille pour le compilateur.
+  Heap h;
+  std::u16string src = u"a";
+  for (int i = 0; i < 33334; ++i) src += u".b[0](1)";
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
+}
+
+TEST(web_js_compile_a_break_out_of_a_let_block_pops_its_scope) {
+  Heap h;
+  const std::string d = dis(h, u"while (x) { let y = 1; break; }");
+  // UN PushBlockScope, et le break émet son PopScope AVANT le Jump de sortie.
+  const size_t push = d.find("PushBlockScope");
+  const size_t pop = d.find("PopScope", push);
+  const size_t saut = d.find("Jump ", pop);
+  CHECK(push != std::string::npos);
+  CHECK(pop != std::string::npos);
+  CHECK(saut != std::string::npos);
+}
+
+TEST(web_js_compile_a_break_out_of_a_let_block_pops_its_scope_before_its_jump_exactly) {
+  // ⚠️ Le cas précédent (celui du plan) est AVEUGLE : sans le PopScope du
+  // break, il trouve celui de la FIN du bloc, puis le `Jump` de retour de la
+  // boucle. Celui-ci fixe la séquence entière.
+  Heap h;
+  CHECK_EQ(dis(h, u"while (x) { let y = 1; break; }"),
+           std::string("GetName x\nJumpIfFalse 39\nPushBlockScope\nDeclLexical y let\nConst 1\n"
+                       "InitLexical y\nPopScope\nJump 39\nPopScope\nJump 0\nEnd\n"));
+}
+
+TEST(web_js_compile_a_labelled_break_across_a_for_in_drops_its_three_values) {
+  // La boucle for-in tient `o clés i` sur la pile : un saut qui la TRAVERSE
+  // les retire, sinon la pile de la boucle extérieure dérive.
+  Heap h;
+  CHECK_EQ(dis(h, u"a: while (1) { for (k in o) break a; }"),
+           std::string("Const 1\nJumpIfFalse 48\nGetName o\nForInPrepare\nForInNext 40\nSetName k\n"
+                       "Pop\nPop\nPop\nPop\nJump 48\nJump 16\nPop\nPop\nPop\nJump 0\nEnd\n"));
+}
+
+TEST(web_js_compile_calls_by_name_and_eval) {
+  Heap h;
+  CHECK_EQ(dis(h, u"f(x)"), std::string("GetNameCall f\nGetName x\nCall 1\nSetCompletion\nEnd\n"));
+  CHECK_EQ(dis(h, u"eval(\"1\")"),
+           std::string("GetNameCall eval\nConst \"1\"\nCallEval 1\nSetCompletion\nEnd\n"));
+}
+
+TEST(web_js_compile_try_catch_and_with_emit_their_scope_opcodes) {
+  Heap h;
+  CHECK_EQ(dis(h, u"try { a } catch (e) { b }"),
+           std::string("TryBegin 17\nGetName a\nSetCompletion\nTryEnd\nJump 29\nPushCatchScope e\n"
+                       "GetName b\nSetCompletion\nPopScope\nEnd\n"));
+  CHECK_EQ(dis(h, u"with (o) x"),
+           std::string("GetName o\nPushWith\nGetName x\nSetCompletion\nPopScope\nEnd\n"));
+}
+
+TEST(web_js_compile_a_function_body_follows_the_program_with_its_template) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, u"function f(a, b) { return a }", CompileMode::Program, in, err);
+  REQUIRE(c != nullptr);
+  CHECK_EQ(disassemble_for_tests(*c), std::string("End\nGetName a\nReturn\nUndef\nReturn\n"));
+  REQUIRE_EQ(c->gabarits.size(), size_t(2));
+  const FunctionTemplate& f = c->gabarits[1];
+  CHECK_EQ(f.entree, 1u);
+  REQUIRE(f.nom != nullptr);
+  CHECK(f.nom->view() == u"f");
+  REQUIRE_EQ(f.parametres.size(), size_t(2));
+  CHECK(f.parametres[1]->view() == u"b");
+}
+
+TEST(web_js_compile_line_of_maps_a_pc_to_its_source_line) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, u"a;\n\nb;", CompileMode::Program, in, err);
+  REQUIRE(c != nullptr);
+  CHECK_EQ(c->line_of(0), 1u);    // GetName a
+  CHECK_EQ(c->line_of(6), 3u);    // GetName b (après GetName a + SetCompletion)
+}
+
+TEST(web_js_compile_refuses_break_and_continue_without_a_target_by_name) {
+  Heap h;
+  CompileError e = erreur_de_compilation(h, u"x;\n  break;");
+  CHECK(contient16(e.message, u"break"));
+  CHECK_EQ(e.line, 2u);
+  CHECK_EQ(e.col, 3u);
+  e = erreur_de_compilation(h, u"switch (x) { case 1: continue; }");
+  CHECK(contient16(e.message, u"continue"));
+  e = erreur_de_compilation(h, u"while (x) { break nulle; }");
+  CHECK(contient16(e.message, u"nulle"));
+  CHECK_EQ(e.col, 13u);
+  e = erreur_de_compilation(h, u"a: { while (x) continue a; }");
+  CHECK(contient16(e.message, u"a"));
+  // Une fonction est une frontière : la boucle extérieure n'est pas une cible.
+  e = erreur_de_compilation(h, u"while (x) { (function () { break; }); }");
+  CHECK(contient16(e.message, u"break"));
+  CHECK(dis(h, u"a: { break a; }") != "ERREUR");
+  CHECK(dis(h, u"a: b: while (x) { continue a; }") != "ERREUR");
+}
+
+TEST(web_js_compile_refuses_more_than_255_arguments_by_name) {
+  Heap h;
+  std::u16string src = u"f(0";
+  for (int i = 1; i < 256; ++i) src += u",0";
+  src += u")";
+  const CompileError e = erreur_de_compilation(h, src);
+  CHECK(contient16(e.message, u"255"));
+}
+
+TEST(web_js_compile_is_interrupted_by_its_own_poll_after_the_parse) {
+  // La source compte ses consultations : l'analyse seule en fait P ; arrêter
+  // à la P+1-ième tombe DANS le compilateur, qui doit l'entendre.
+  std::u16string src = u"a";
+  for (int i = 0; i < 20000; ++i) src += u"+a";
+  size_t p = 0;
+  {
+    Interrupt in([&] { return false; });
+    AstParser parser(src);
+    Ast ast;
+    ParseError perr;
+    REQUIRE(parser.parse_program(ast, in, perr));
+    p = in.polls_for_tests();
+  }
+  Heap h;
+  size_t n = 0;
+  Interrupt in([&] { return ++n > p; });
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) == nullptr);
+  CHECK(err.interrupted);
+  CHECK(n > p);
+}
+
+TEST(web_js_compile_reports_a_syntax_error_with_its_line) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, u"var a = 1;\nvar = 2;", CompileMode::Program, in, err) == nullptr);
+  CHECK_EQ(err.line, 2u);
+  CHECK(!err.message.empty());
+}
+
+namespace {
+struct RacineDeChunk final : RootSource {
+  Cell* tenue = nullptr;
+  void trace_roots(Tracer& t) override { t.trace(tenue); }
+};
+}  // namespace
+
+TEST(web_js_a_rooted_chunk_keeps_its_constants_and_template_names_alive) {
+  Heap h;
+  RacineDeChunk r;
+  h.add_root_source(&r);
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, u"var v = \"texte\"; function f(p) { var w; }", CompileMode::Program,
+                               in, err);
+  REQUIRE(c != nullptr);
+  r.tenue = c;
+  const size_t avant = h.cells_for_tests();
+  REQUIRE(h.collect_when_idle());
+  CHECK_EQ(h.cells_for_tests(), avant);           // RIEN n'a été balayé
+  CHECK(c->gabarits[1].nom->view() == u"f");      // sous ASan : un UAF si le nom a été balayé
+  CHECK(c->gabarits[1].parametres[0]->view() == u"p");
+  CHECK(c->gabarits[1].vars[0]->view() == u"w");
+  r.tenue = nullptr;
+  REQUIRE(h.collect_when_idle());
+  CHECK_EQ(h.cells_for_tests(), size_t(0));       // le Chunk et tout ce qu'il tenait
+  h.remove_root_source(&r);
+}

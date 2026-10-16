@@ -1,0 +1,90 @@
+// src/web/js/opcode.hpp -- LE JEU D'INSTRUCTIONS DE LA PHASE A, liste CLOSE.
+// La pile avant → après de chaque opcode est documentée dans le plan de la
+// tâche 6 ; un opérande u32 est en PETIT-BOUTIEN sur quatre octets, u8 sur
+// un ; une CIBLE de saut est un décalage ABSOLU dans le code du Chunk.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <string_view>
+
+namespace sshos::web::js {
+
+enum class Op : uint8_t {
+  Undef, Null, True, False, Const, Pop, Dup, Dup2, Insert,
+  GetName, GetNameCall, TypeofName, SetName, DeleteName, DeclLexical, InitLexical,
+  GetProp, SetProp, GetElem, SetElem, DeleteProp, DeleteElem, In, InstanceOf,
+  Add, Sub, Mul, Div, Mod, Shl, Shr, Ushr, BitAnd, BitOr, BitXor,
+  Neg, ToNumber, BitNot, Not, Typeof, Inc, Dec, ToStringOp,
+  Eq, Ne, StrictEq, StrictNe, Lt, Gt, Le, Ge,
+  Jump, JumpIfFalse, JumpIfTrue, JumpIfFalseKeep, JumpIfTrueKeep,
+  Call, CallEval, New, Return, Throw, This,
+  NewObject, NewArray, InitElem, SetArrayLength, InitProp, InitGetter, InitSetter,
+  Closure, PushBlockScope, PushWith, PopScope,
+  TryBegin, TryEnd, PushCatchScope, ForInPrepare, ForInNext,
+  SetCompletion, End,
+  kCount
+};
+
+// ⚠️ U32U8 : DÉFAUT DU PLAN CORRIGÉ. `DeclLexical` porte DEUX opérandes (u32
+// nom, u8 const) et la table n'avait qu'une forme par opcode : avec U32 seul,
+// op_length rendait 5 et le décodeur lisait l'octet `const` comme l'opcode
+// suivant -- exactement le défaut que la taille déduite ci-dessous existe pour
+// fermer, rouvert par une autre porte.
+enum class Operande : uint8_t { Aucun, U8, U32, U32U8 };
+struct OpInfo { std::string_view nom; Operande operande; };
+
+// ⚠️ TABLEAU C À TAILLE DÉDUITE DE L'INITIALISATEUR (§6.3 de la spec) : avec
+// std::array<OpInfo, Op::kCount> l'assertion ci-dessous serait TAUTOLOGIQUE --
+// mesuré : trois opcodes, deux lignes, elle passait, et l'opcode surnuméraire
+// recevait operande == Aucun, donc le décodeur lisait son opérande comme
+// l'opcode suivant.
+inline constexpr OpInfo kOpInfo[] = {
+  {"Undef", Operande::Aucun}, {"Null", Operande::Aucun}, {"True", Operande::Aucun},
+  {"False", Operande::Aucun}, {"Const", Operande::U32}, {"Pop", Operande::Aucun},
+  {"Dup", Operande::Aucun}, {"Dup2", Operande::Aucun}, {"Insert", Operande::U8},
+  {"GetName", Operande::U32}, {"GetNameCall", Operande::U32}, {"TypeofName", Operande::U32},
+  {"SetName", Operande::U32}, {"DeleteName", Operande::U32}, {"DeclLexical", Operande::U32U8},
+  {"InitLexical", Operande::U32},
+  {"GetProp", Operande::U32}, {"SetProp", Operande::U32}, {"GetElem", Operande::Aucun},
+  {"SetElem", Operande::Aucun}, {"DeleteProp", Operande::U32}, {"DeleteElem", Operande::Aucun},
+  {"In", Operande::Aucun}, {"InstanceOf", Operande::Aucun},
+  {"Add", Operande::Aucun}, {"Sub", Operande::Aucun}, {"Mul", Operande::Aucun},
+  {"Div", Operande::Aucun}, {"Mod", Operande::Aucun}, {"Shl", Operande::Aucun},
+  {"Shr", Operande::Aucun}, {"Ushr", Operande::Aucun}, {"BitAnd", Operande::Aucun},
+  {"BitOr", Operande::Aucun}, {"BitXor", Operande::Aucun},
+  {"Neg", Operande::Aucun}, {"ToNumber", Operande::Aucun}, {"BitNot", Operande::Aucun},
+  {"Not", Operande::Aucun}, {"Typeof", Operande::Aucun}, {"Inc", Operande::Aucun},
+  {"Dec", Operande::Aucun}, {"ToStringOp", Operande::Aucun},
+  {"Eq", Operande::Aucun}, {"Ne", Operande::Aucun}, {"StrictEq", Operande::Aucun},
+  {"StrictNe", Operande::Aucun}, {"Lt", Operande::Aucun}, {"Gt", Operande::Aucun},
+  {"Le", Operande::Aucun}, {"Ge", Operande::Aucun},
+  {"Jump", Operande::U32}, {"JumpIfFalse", Operande::U32}, {"JumpIfTrue", Operande::U32},
+  {"JumpIfFalseKeep", Operande::U32}, {"JumpIfTrueKeep", Operande::U32},
+  {"Call", Operande::U8}, {"CallEval", Operande::U8}, {"New", Operande::U8},
+  {"Return", Operande::Aucun}, {"Throw", Operande::Aucun}, {"This", Operande::Aucun},
+  {"NewObject", Operande::Aucun}, {"NewArray", Operande::Aucun}, {"InitElem", Operande::U32},
+  {"SetArrayLength", Operande::U32}, {"InitProp", Operande::U32}, {"InitGetter", Operande::U32},
+  {"InitSetter", Operande::U32},
+  {"Closure", Operande::U32}, {"PushBlockScope", Operande::Aucun}, {"PushWith", Operande::Aucun},
+  {"PopScope", Operande::Aucun},
+  {"TryBegin", Operande::U32}, {"TryEnd", Operande::Aucun}, {"PushCatchScope", Operande::U32},
+  {"ForInPrepare", Operande::Aucun}, {"ForInNext", Operande::U32},
+  {"SetCompletion", Operande::Aucun}, {"End", Operande::Aucun},
+};
+static_assert(std::size(kOpInfo) == static_cast<size_t>(Op::kCount),
+              "un opcode neuf sans sa ligne de table NE COMPILE PAS");
+inline constexpr size_t kOpCount = static_cast<size_t>(Op::kCount);
+
+// La longueur totale d'une instruction (opcode + opérande).
+[[nodiscard]] constexpr size_t op_length(Op op) {
+  switch (kOpInfo[static_cast<size_t>(op)].operande) {
+    case Operande::Aucun: return 1;
+    case Operande::U8: return 2;
+    case Operande::U32: return 5;
+    case Operande::U32U8: return 6;
+  }
+  return 1;
+}
+
+}  // namespace sshos::web::js

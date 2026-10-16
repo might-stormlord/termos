@@ -1,0 +1,1261 @@
+// src/web/js/compiler.cpp -- l'arbre jetable vers le bytecode.
+//
+// LA FORME DE LA DESCENTE. `expr()` et `instr()` récursent sur l'IMBRICATION
+// RÉELLE -- celle que l'analyseur compte et borne à kMaxNestingDepth. Tout ce
+// qu'il lit par une boucle SANS le compter est descendu ici par une boucle :
+//   - l'épine GAUCHE binaire/logique (une seule famille : la pile d'opérateurs
+//     de l'analyseur les mêle) ;
+//   - l'épine GAUCHE membre/indexation/appel (une seule famille : gauche()
+//     les mêle) ;
+//   - l'épine DROITE du sinon de `?:` et celle des `else if`.
+// Les corps de fonctions ne récursent pas non plus : une FILE, compilée après
+// le programme, dans l'ordre de rencontre.
+#include "web/js/compiler.hpp"
+
+#include <cstddef>
+#include <cstring>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "web/js/ast.hpp"
+#include "web/js/ast_parser.hpp"
+#include "web/js/opcode.hpp"
+
+namespace sshos::web::js {
+
+namespace {
+
+// UNE ENTRÉE DE LA PILE DES CONTRÔLES : ce qu'un saut sortant (break,
+// continue, return) TRAVERSE, et ce qu'il doit défaire en le traversant.
+struct Controle {
+  enum class Genre : uint8_t {
+    Boucle,       // cible de break et de continue
+    Aiguillage,   // switch : cible de break
+    Etiquette,    // instruction étiquetée qui n'est pas une boucle : cible de break étiqueté
+    Portee,       // un maillon poussé (bloc let/const, with, catch) : PopScope en traversant
+    Essai,        // région d'un `catch` : TryEnd en traversant
+    Finale,       // région d'un `finally` : TryEnd PUIS une copie du bloc en traversant
+    Tenue,        // des valeurs sur la pile d'opérandes (l'exception d'un finally relancé)
+  };
+  Genre genre;
+  uint32_t tenues = 0;                         // valeurs retirées (Pop) en traversant
+  uint32_t finale = kNone;                     // Finale : le bloc à recopier
+  std::vector<std::u16string_view> etiquettes;
+  std::vector<uint32_t> sorties;               // opérandes des sauts `break` à recoudre
+  std::vector<uint32_t> suites;                // opérandes des sauts `continue` à recoudre
+};
+
+// Recherche HÉTÉROGÈNE (C++20) : un nom cherché par sa vue, sans fabriquer
+// une std::u16string par opcode émis.
+struct HachageVue {
+  using is_transparent = void;
+  size_t operator()(std::u16string_view s) const { return std::hash<std::u16string_view>{}(s); }
+};
+using TableDeTextes = std::unordered_map<std::u16string, uint32_t, HachageVue, std::equal_to<>>;
+
+struct EnAttente {
+  uint32_t gabarit;
+  uint32_t noeud;
+};
+
+class Compilation {
+ public:
+  Compilation(Heap& h, const Ast& ast, CompileMode mode, Interrupt& in, CompileError& err)
+      : h_(h), ast_(ast), mode_(mode), in_(in), err_(err) {}
+
+  [[nodiscard]] Chunk* compiler();
+
+ private:
+  // --- outillage ------------------------------------------------------------
+  const AstNode& N(uint32_t i) const { return ast_.nodes[i]; }
+  std::u16string_view S(uint32_t i) const { return ast_.strings[i]; }
+  void echouer(std::u16string msg, uint32_t line, uint32_t col);
+  void epuise() { echouer(u"mémoire du moteur épuisée pendant la compilation", ligne_, col_); }
+  void situer(const AstNode& n) {
+    ligne_ = n.line;
+    col_ = n.col;
+  }
+
+  uint32_t ici() const { return static_cast<uint32_t>(code_.size()); }
+  uint32_t emettre(Op op);                     // rend le pc de l'instruction
+  void emettre_u8(Op op, uint32_t x);
+  void emettre_u32(Op op, uint32_t x);
+  uint32_t saut(Op op);                        // rend la position de l'opérande à recoudre
+  void recoudre(uint32_t pos, uint32_t cible);
+  void ecrire_u32(uint32_t pos, uint32_t x);
+
+  uint32_t cst_nombre(double d);
+  uint32_t cst_chaine(std::u16string_view s);  // CONTENU : new_string, jamais interné
+  uint32_t cst_nom(std::u16string_view s);     // NOM : interné (§7.1)
+  Str* nom(std::u16string_view s);
+
+  // --- fonctions ------------------------------------------------------------
+  uint32_t nouveau_gabarit(uint32_t fnoeud);
+  void corps_de_fonction(const EnAttente& f);
+  void ajouter_var(uint32_t chaine);
+  bool declarer_lexicales(const std::vector<uint32_t>& instrs, bool tester_seulement);
+
+  // --- expressions ----------------------------------------------------------
+  void expr(uint32_t id);
+  void binaire(uint32_t id);
+  void chaine_gauche(uint32_t id);
+  void conditionnelle(uint32_t id);
+  void unaire(uint32_t id);
+  void mise_a_jour(uint32_t id);
+  void affectation(uint32_t id);
+  void arguments(const AstNode& appel, Op op);
+
+  // --- instructions ---------------------------------------------------------
+  void instr(uint32_t id);
+  void suite(const std::vector<uint32_t>& instrs);
+  void bloc(const std::vector<uint32_t>& instrs);
+  void declaration(uint32_t id);
+  void si(uint32_t id);
+  void etiquetee(uint32_t id);
+  void boucle(uint32_t id, std::vector<std::u16string_view> etiquettes);
+  void aiguillage(uint32_t id, std::vector<std::u16string_view> etiquettes);
+  void essai(uint32_t id);
+  void corps_d_essai(uint32_t a, uint32_t param, uint32_t b);
+  void rupture(uint32_t id);
+  void retour(uint32_t id);
+  void traverser(size_t jusqu_a);              // défait les contrôles au-dessus de `jusqu_a`
+  void traverser_un(size_t i);
+  void ouvrir(Controle::Genre g, uint32_t tenues = 0) {
+    Controle c;
+    c.genre = g;
+    c.tenues = tenues;
+    controles_.push_back(std::move(c));
+  }
+  void fermer_cible(uint32_t sortie, uint32_t suite_cible);
+
+  Heap& h_;
+  const Ast& ast_;
+  CompileMode mode_;
+  Interrupt& in_;
+  CompileError& err_;
+  bool echec_ = false;
+  uint32_t ligne_ = 1, col_ = 1;
+
+  std::vector<uint8_t> code_;
+  std::vector<Value> constantes_;
+  std::vector<FunctionTemplate> gabarits_;
+  std::vector<std::pair<uint32_t, uint32_t>> lignes_;
+  std::unordered_map<uint64_t, uint32_t> nombres_;
+  TableDeTextes chaines_;
+  TableDeTextes noms_;
+  std::vector<EnAttente> file_;
+
+  // État de la fonction en cours.
+  uint32_t g_ = 0;                             // son gabarit
+  bool programme_ = true;                      // une instruction-expression fixe la complétion
+  std::vector<Controle> controles_;
+  std::unordered_set<Str*> vars_vues_;
+};
+
+// ⚠️ NON MESURÉE (§16.1) : le code d'un Chunk n'est chargé au tas qu'au
+// scellement ; cette borne l'empêche de grossir sans limite d'ici là.
+constexpr size_t kMaxCode = Heap::kHardBytes;
+
+void Compilation::echouer(std::u16string msg, uint32_t line, uint32_t col) {
+  if (echec_) return;
+  echec_ = true;
+  err_.message = std::move(msg);
+  err_.line = line;
+  err_.col = col;
+  err_.interrupted = false;
+}
+
+// LE POLL DU COMPILATEUR : un par instruction émise (§15.1).
+uint32_t Compilation::emettre(Op op) {
+  in_.poll();
+  if (in_.stopped()) {
+    if (!echec_) {
+      echouer(u"compilation interrompue", ligne_, col_);
+      err_.interrupted = true;
+    }
+  }
+  if (code_.size() > kMaxCode) echouer(u"script trop volumineux : son bytecode dépasse le plafond du tas", ligne_, col_);
+  const uint32_t pc = ici();
+  if (echec_) return pc;
+  if (lignes_.empty() || lignes_.back().second != ligne_) {
+    if (!lignes_.empty() && lignes_.back().first == pc) lignes_.back().second = ligne_;
+    else lignes_.emplace_back(pc, ligne_);
+  }
+  code_.resize(code_.size() + op_length(op), 0);
+  code_[pc] = static_cast<uint8_t>(op);
+  return pc;
+}
+
+void Compilation::ecrire_u32(uint32_t pos, uint32_t x) {
+  if (echec_ || pos + 4 > code_.size()) return;
+  code_[pos] = static_cast<uint8_t>(x);
+  code_[pos + 1] = static_cast<uint8_t>(x >> 8);
+  code_[pos + 2] = static_cast<uint8_t>(x >> 16);
+  code_[pos + 3] = static_cast<uint8_t>(x >> 24);
+}
+
+void Compilation::emettre_u8(Op op, uint32_t x) {
+  const uint32_t pc = emettre(op);
+  if (!echec_) code_[pc + 1] = static_cast<uint8_t>(x);
+}
+
+void Compilation::emettre_u32(Op op, uint32_t x) {
+  const uint32_t pc = emettre(op);
+  ecrire_u32(pc + 1, x);
+}
+
+uint32_t Compilation::saut(Op op) { return emettre(op) + 1; }
+
+void Compilation::recoudre(uint32_t pos, uint32_t cible) { ecrire_u32(pos, cible); }
+
+uint32_t Compilation::cst_nombre(double d) {
+  uint64_t bits;
+  std::memcpy(&bits, &d, sizeof bits);
+  auto it = nombres_.find(bits);
+  if (it != nombres_.end()) return it->second;
+  const uint32_t i = static_cast<uint32_t>(constantes_.size());
+  constantes_.push_back(Value::number(d));
+  nombres_.emplace(bits, i);
+  return i;
+}
+
+uint32_t Compilation::cst_chaine(std::u16string_view s) {
+  auto it = chaines_.find(s);
+  if (it != chaines_.end()) return it->second;
+  Str* x = h_.new_string(s);
+  if (x == nullptr) {
+    epuise();
+    return 0;
+  }
+  const uint32_t i = static_cast<uint32_t>(constantes_.size());
+  constantes_.push_back(Value::string(x));
+  chaines_.emplace(std::u16string(s), i);
+  return i;
+}
+
+Str* Compilation::nom(std::u16string_view s) {
+  Str* x = h_.intern(s);
+  if (x == nullptr) epuise();
+  return x;
+}
+
+uint32_t Compilation::cst_nom(std::u16string_view s) {
+  auto it = noms_.find(s);
+  if (it != noms_.end()) return it->second;
+  Str* x = nom(s);
+  if (x == nullptr) return 0;
+  const uint32_t i = static_cast<uint32_t>(constantes_.size());
+  constantes_.push_back(Value::string(x));
+  noms_.emplace(std::u16string(s), i);
+  return i;
+}
+
+// --- fonctions ----------------------------------------------------------------
+
+uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud) {
+  const AstNode& f = N(fnoeud);
+  FunctionTemplate g;
+  if (f.str != kNone) g.nom = nom(S(f.str));
+  for (uint32_t p : f.list) g.parametres.push_back(nom(S(p)));
+  g.flags = f.flags;
+  g.ligne = f.line;
+  const uint32_t i = static_cast<uint32_t>(gabarits_.size());
+  gabarits_.push_back(std::move(g));
+  file_.push_back({i, fnoeud});
+  return i;
+}
+
+void Compilation::ajouter_var(uint32_t chaine) {
+  Str* s = nom(S(chaine));
+  if (s == nullptr) return;
+  if (vars_vues_.insert(s).second) gabarits_[g_].vars.push_back(s);   // INTERNÉS : le pointeur suffit
+}
+
+// Les `let`/`const` DIRECTEMENT dans cette suite d'instructions : un
+// DeclLexical chacun (zone morte jusqu'à son InitLexical). Rend vrai s'il y en a.
+bool Compilation::declarer_lexicales(const std::vector<uint32_t>& instrs, bool tester_seulement) {
+  bool trouve = false;
+  for (uint32_t s : instrs) {
+    const AstNode& d = N(s);
+    if (d.kind != AstKind::VarDecl || d.op == AstOp::Var) continue;
+    trouve = true;
+    if (tester_seulement) return true;
+    for (uint32_t dc : d.list) {
+      situer(N(dc));
+      const uint32_t pc = emettre(Op::DeclLexical);
+      ecrire_u32(pc + 1, cst_nom(S(N(dc).str)));
+      if (!echec_) code_[pc + 5] = d.op == AstOp::Const ? 1 : 0;
+    }
+  }
+  return trouve;
+}
+
+void Compilation::corps_de_fonction(const EnAttente& f) {
+  const AstNode& fn = N(f.noeud);
+  g_ = f.gabarit;
+  programme_ = false;
+  controles_.clear();
+  vars_vues_.clear();
+  gabarits_[g_].entree = ici();
+  situer(fn);
+  if (fn.flags & kFunConciseBody) {
+    expr(fn.a);
+    emettre(Op::Return);
+    return;
+  }
+  const AstNode& corps = N(fn.a);
+  declarer_lexicales(corps.list, false);
+  suite(corps.list);
+  emettre(Op::Undef);
+  emettre(Op::Return);
+}
+
+// --- expressions --------------------------------------------------------------
+
+Op op_binaire(AstOp op) {
+  switch (op) {
+    case AstOp::Add: return Op::Add;
+    case AstOp::Sub: return Op::Sub;
+    case AstOp::Mul: return Op::Mul;
+    case AstOp::Div: return Op::Div;
+    case AstOp::Mod: return Op::Mod;
+    case AstOp::Shl: return Op::Shl;
+    case AstOp::Shr: return Op::Shr;
+    case AstOp::Ushr: return Op::Ushr;
+    case AstOp::BitAnd: return Op::BitAnd;
+    case AstOp::BitOr: return Op::BitOr;
+    case AstOp::BitXor: return Op::BitXor;
+    case AstOp::Eq: return Op::Eq;
+    case AstOp::Ne: return Op::Ne;
+    case AstOp::StrictEq: return Op::StrictEq;
+    case AstOp::StrictNe: return Op::StrictNe;
+    case AstOp::Lt: return Op::Lt;
+    case AstOp::Gt: return Op::Gt;
+    case AstOp::Le: return Op::Le;
+    case AstOp::Ge: return Op::Ge;
+    case AstOp::In: return Op::In;
+    case AstOp::InstanceOf: return Op::InstanceOf;
+    default: return Op::kCount;   // pas un opérateur binaire : l'appelant échoue
+  }
+}
+
+void Compilation::expr(uint32_t id) {
+  if (echec_) return;
+  const AstNode& n = N(id);
+  situer(n);
+  switch (n.kind) {
+    case AstKind::Number: emettre_u32(Op::Const, cst_nombre(n.num)); return;
+    case AstKind::String: emettre_u32(Op::Const, cst_chaine(S(n.str))); return;
+    case AstKind::Template: {
+      // ⚠️ ToStringOp, PAS l'Add seul : Add ferait ToPrimitive PAR DÉFAUT, et
+      // un objet dont valueOf diffère de toString (une Date) donnerait un
+      // résultat différent de la norme.
+      expr(n.list[0]);
+      for (size_t k = 1; k + 1 < n.list.size(); k += 2) {
+        expr(n.list[k]);
+        situer(n);
+        emettre(Op::ToStringOp);
+        emettre(Op::Add);
+        expr(n.list[k + 1]);
+        emettre(Op::Add);
+      }
+      return;
+    }
+    case AstKind::Regex:
+      // ⚠️ RETIRÉ PAR LE SATELLITE R4 : ce refus est TEMPORAIRE (orpheline de
+      // sens inverse) -- il disparaît quand RegExp arrive.
+      echouer(u"les expressions régulières (`/…/`) arrivent avec le satellite RegExp", n.line, n.col);
+      return;
+    case AstKind::Ident: emettre_u32(Op::GetName, cst_nom(S(n.str))); return;
+    case AstKind::This: emettre(Op::This); return;
+    case AstKind::Null: emettre(Op::Null); return;
+    case AstKind::True: emettre(Op::True); return;
+    case AstKind::False: emettre(Op::False); return;
+    case AstKind::ArrayLit: {
+      emettre(Op::NewArray);
+      for (size_t i = 0; i < n.list.size(); ++i) {
+        if (n.list[i] == kNone) continue;   // un trou : sauté
+        expr(n.list[i]);
+        emettre_u32(Op::InitElem, static_cast<uint32_t>(i));
+      }
+      // Trous de QUEUE : `[1,,]` a pour longueur 2, que nul InitElem ne donne.
+      if (!n.list.empty() && n.list.back() == kNone) {
+        situer(n);
+        emettre_u32(Op::SetArrayLength, static_cast<uint32_t>(n.list.size()));
+      }
+      return;
+    }
+    case AstKind::ObjectLit:
+      emettre(Op::NewObject);
+      for (uint32_t pid : n.list) {
+        const AstNode& p = N(pid);
+        expr(p.a);
+        situer(p);
+        const Op op = p.op == AstOp::Getter ? Op::InitGetter
+                      : p.op == AstOp::Setter ? Op::InitSetter
+                                              : Op::InitProp;
+        emettre_u32(op, cst_nom(S(p.str)));
+      }
+      return;
+    case AstKind::Function: emettre_u32(Op::Closure, nouveau_gabarit(id)); return;
+    case AstKind::Member:
+    case AstKind::Index:
+    case AstKind::Call: chaine_gauche(id); return;
+    case AstKind::New:
+      expr(n.a);
+      for (uint32_t a : n.list) expr(a);
+      situer(n);
+      arguments(n, Op::New);
+      return;
+    case AstKind::Unary: unaire(id); return;
+    case AstKind::Update: mise_a_jour(id); return;
+    case AstKind::Binary:
+    case AstKind::Logical: binaire(id); return;
+    case AstKind::Conditional: conditionnelle(id); return;
+    case AstKind::Assign: affectation(id); return;
+    case AstKind::Sequence:
+      if (n.list.empty()) {
+        emettre(Op::Undef);
+        return;
+      }
+      for (size_t i = 0; i < n.list.size(); ++i) {
+        if (i > 0) emettre(Op::Pop);
+        expr(n.list[i]);
+      }
+      return;
+    default:
+      echouer(u"nœud d'expression inattendu (défaut interne du compilateur)", n.line, n.col);
+      return;
+  }
+}
+
+// L'opérande u8 d'un appel : au-delà de 255 arguments, un refus NOMMÉ.
+void Compilation::arguments(const AstNode& appel, Op op) {
+  if (appel.list.size() > 255) {
+    echouer(u"un appel à plus de 255 arguments n'est pas pris en charge", appel.line, appel.col);
+    return;
+  }
+  emettre_u8(op, static_cast<uint32_t>(appel.list.size()));
+}
+
+// ÉPINE GAUCHE BINAIRE ET LOGIQUE, PAR UNE BOUCLE.
+void Compilation::binaire(uint32_t id) {
+  std::vector<uint32_t> epine;
+  uint32_t f = id;
+  while (N(f).kind == AstKind::Binary || N(f).kind == AstKind::Logical) {
+    epine.push_back(f);
+    f = N(f).a;
+  }
+  expr(f);
+  for (size_t i = epine.size(); i-- > 0;) {
+    if (echec_) return;
+    const AstNode& n = N(epine[i]);
+    situer(n);
+    if (n.kind == AstKind::Logical) {
+      const uint32_t pos = saut(n.op == AstOp::And ? Op::JumpIfFalseKeep : Op::JumpIfTrueKeep);
+      expr(n.b);
+      recoudre(pos, ici());
+    } else {
+      const Op op = op_binaire(n.op);
+      if (op == Op::kCount) {
+        echouer(u"opérateur binaire inattendu (défaut interne du compilateur)", n.line, n.col);
+        return;
+      }
+      expr(n.b);
+      situer(n);
+      emettre(op);
+    }
+  }
+}
+
+// ÉPINE GAUCHE MEMBRE / INDEXATION / APPEL, PAR UNE BOUCLE. Un maillon dont
+// l'englobant est un APPEL qui l'a pour appelé se compile en forme MÉTHODE
+// (`this` = l'objet) ; un appelé nom nu passe par GetNameCall.
+void Compilation::chaine_gauche(uint32_t id) {
+  std::vector<uint32_t> epine;   // [0] = le plus extérieur
+  uint32_t f = id;
+  while (N(f).kind == AstKind::Member || N(f).kind == AstKind::Index || N(f).kind == AstKind::Call) {
+    epine.push_back(f);
+    f = N(f).a;
+  }
+  const bool feuille_appelee = N(epine.back()).kind == AstKind::Call;
+  bool eval_direct = false;
+  if (feuille_appelee && N(f).kind == AstKind::Ident) {
+    situer(N(f));
+    emettre_u32(Op::GetNameCall, cst_nom(S(N(f).str)));
+    eval_direct = S(N(f).str) == u"eval";
+  } else {
+    expr(f);
+    if (feuille_appelee) emettre(Op::Undef);
+  }
+  for (size_t i = epine.size(); i-- > 0;) {
+    if (echec_) return;
+    const AstNode& n = N(epine[i]);
+    const bool appele = i > 0 && N(epine[i - 1]).kind == AstKind::Call;
+    situer(n);
+    switch (n.kind) {
+      case AstKind::Member:
+        if (appele) emettre(Op::Dup);
+        emettre_u32(Op::GetProp, cst_nom(S(n.str)));
+        if (appele) emettre_u8(Op::Insert, 1);   // pile : f o
+        break;
+      case AstKind::Index:
+        if (appele) emettre(Op::Dup);
+        expr(n.b);
+        situer(n);
+        emettre(Op::GetElem);
+        if (appele) emettre_u8(Op::Insert, 1);
+        break;
+      default: {   // Call
+        for (uint32_t a : n.list) expr(a);
+        situer(n);
+        // `eval(x)` : l'appelé est le NOM NU eval, au pied de l'épine.
+        const bool direct = eval_direct && i == epine.size() - 1;
+        arguments(n, direct ? Op::CallEval : Op::Call);
+        if (appele) emettre(Op::Undef);   // f()() : `this` indéfini
+        break;
+      }
+    }
+  }
+}
+
+// ÉPINE DROITE DU SINON, PAR UNE BOUCLE.
+void Compilation::conditionnelle(uint32_t id) {
+  std::vector<uint32_t> fins;
+  uint32_t q = id;
+  while (N(q).kind == AstKind::Conditional) {
+    if (echec_) return;
+    const AstNode& n = N(q);
+    expr(n.a);
+    situer(n);
+    const uint32_t sinon = saut(Op::JumpIfFalse);
+    expr(n.b);
+    fins.push_back(saut(Op::Jump));
+    recoudre(sinon, ici());
+    q = n.c;
+  }
+  expr(q);
+  for (uint32_t f : fins) recoudre(f, ici());
+}
+
+void Compilation::unaire(uint32_t id) {
+  const AstNode& n = N(id);
+  const AstNode& a = N(n.a);
+  switch (n.op) {
+    case AstOp::Neg: expr(n.a); situer(n); emettre(Op::Neg); return;
+    case AstOp::Plus: expr(n.a); situer(n); emettre(Op::ToNumber); return;
+    case AstOp::Not: expr(n.a); situer(n); emettre(Op::Not); return;
+    case AstOp::BitNot: expr(n.a); situer(n); emettre(Op::BitNot); return;
+    case AstOp::Typeof:
+      // `typeof x` sur un nom introuvable rend "undefined" sans lever.
+      if (a.kind == AstKind::Ident) {
+        emettre_u32(Op::TypeofName, cst_nom(S(a.str)));
+      } else {
+        expr(n.a);
+        situer(n);
+        emettre(Op::Typeof);
+      }
+      return;
+    case AstOp::Void: expr(n.a); situer(n); emettre(Op::Pop); emettre(Op::Undef); return;
+    case AstOp::Delete:
+      if (a.kind == AstKind::Ident) {
+        emettre_u32(Op::DeleteName, cst_nom(S(a.str)));
+      } else if (a.kind == AstKind::Member) {
+        expr(a.a);
+        situer(n);
+        emettre_u32(Op::DeleteProp, cst_nom(S(a.str)));
+      } else if (a.kind == AstKind::Index) {
+        expr(a.a);
+        expr(a.b);
+        situer(n);
+        emettre(Op::DeleteElem);
+      } else {
+        expr(n.a);   // `delete 1` : évalue, rend true
+        situer(n);
+        emettre(Op::Pop);
+        emettre(Op::True);
+      }
+      return;
+    default:
+      echouer(u"opérateur unaire inattendu (défaut interne du compilateur)", n.line, n.col);
+      return;
+  }
+}
+
+// `++`/`--`. Le SUFFIXE laisse l'ANCIENNE valeur CONVERTIE (ES5.1 §11.3.1).
+void Compilation::mise_a_jour(uint32_t id) {
+  const AstNode& n = N(id);
+  const AstNode& t = N(n.a);
+  const bool suffixe = n.op == AstOp::PostInc || n.op == AstOp::PostDec;
+  const Op pas = (n.op == AstOp::PreInc || n.op == AstOp::PostInc) ? Op::Inc : Op::Dec;
+  switch (t.kind) {
+    case AstKind::Ident: {
+      const uint32_t x = cst_nom(S(t.str));
+      emettre_u32(Op::GetName, x);
+      emettre(Op::ToNumber);
+      if (suffixe) emettre(Op::Dup);
+      emettre(pas);
+      emettre_u32(Op::SetName, x);
+      if (suffixe) emettre(Op::Pop);
+      return;
+    }
+    case AstKind::Member: {
+      expr(t.a);
+      situer(n);
+      const uint32_t p = cst_nom(S(t.str));
+      emettre(Op::Dup);
+      emettre_u32(Op::GetProp, p);
+      emettre(Op::ToNumber);
+      if (suffixe) {
+        emettre(Op::Dup);
+        emettre_u8(Op::Insert, 2);   // ancienne o nouvelle
+      }
+      emettre(pas);
+      emettre_u32(Op::SetProp, p);
+      if (suffixe) emettre(Op::Pop);
+      return;
+    }
+    case AstKind::Index:
+      expr(t.a);
+      expr(t.b);
+      situer(n);
+      emettre(Op::Dup2);
+      emettre(Op::GetElem);
+      emettre(Op::ToNumber);
+      if (suffixe) {
+        emettre(Op::Dup);
+        emettre_u8(Op::Insert, 3);   // ancienne o k nouvelle
+      }
+      emettre(pas);
+      emettre(Op::SetElem);
+      if (suffixe) emettre(Op::Pop);
+      return;
+    default:
+      echouer(u"cible de `++`/`--` invalide", n.line, n.col);
+      return;
+  }
+}
+
+void Compilation::affectation(uint32_t id) {
+  const AstNode& n = N(id);
+  const AstNode& t = N(n.a);
+  const bool simple = n.op == AstOp::Assign;
+  const Op op = simple ? Op::kCount : op_binaire(n.op);
+  if (!simple && op == Op::kCount) {
+    echouer(u"opérateur d'affectation inattendu (défaut interne du compilateur)", n.line, n.col);
+    return;
+  }
+  switch (t.kind) {
+    case AstKind::Ident: {
+      const uint32_t x = cst_nom(S(t.str));
+      if (!simple) emettre_u32(Op::GetName, x);
+      expr(n.b);
+      situer(n);
+      if (!simple) emettre(op);
+      emettre_u32(Op::SetName, x);
+      return;
+    }
+    case AstKind::Member: {
+      expr(t.a);
+      const uint32_t p = cst_nom(S(t.str));
+      if (!simple) {
+        situer(n);
+        emettre(Op::Dup);
+        emettre_u32(Op::GetProp, p);
+      }
+      expr(n.b);
+      situer(n);
+      if (!simple) emettre(op);
+      emettre_u32(Op::SetProp, p);
+      return;
+    }
+    case AstKind::Index:
+      expr(t.a);
+      expr(t.b);
+      if (!simple) {
+        situer(n);
+        emettre(Op::Dup2);
+        emettre(Op::GetElem);
+      }
+      expr(n.b);
+      situer(n);
+      if (!simple) emettre(op);
+      emettre(Op::SetElem);
+      return;
+    default:
+      echouer(u"cible d'affectation invalide", n.line, n.col);
+      return;
+  }
+}
+
+// --- instructions -------------------------------------------------------------
+
+void Compilation::suite(const std::vector<uint32_t>& instrs) {
+  for (uint32_t s : instrs) {
+    if (echec_) return;
+    instr(s);
+  }
+}
+
+// UN BLOC : s'il déclare un let/const, un maillon déclaratif le temps du bloc.
+void Compilation::bloc(const std::vector<uint32_t>& instrs) {
+  if (!declarer_lexicales(instrs, true)) {
+    suite(instrs);
+    return;
+  }
+  emettre(Op::PushBlockScope);
+  ouvrir(Controle::Genre::Portee);
+  declarer_lexicales(instrs, false);
+  suite(instrs);
+  controles_.pop_back();
+  emettre(Op::PopScope);
+}
+
+void Compilation::declaration(uint32_t id) {
+  const AstNode& d = N(id);
+  for (uint32_t dc : d.list) {
+    if (echec_) return;
+    const AstNode& x = N(dc);
+    situer(x);
+    if (d.op == AstOp::Var) {
+      ajouter_var(x.str);
+      if (x.a == kNone) continue;   // `var a;` : la remontée suffit
+      expr(x.a);
+      situer(x);
+      emettre_u32(Op::SetName, cst_nom(S(x.str)));
+      emettre(Op::Pop);
+    } else {
+      if (x.a == kNone) emettre(Op::Undef);
+      else expr(x.a);
+      situer(x);
+      emettre_u32(Op::InitLexical, cst_nom(S(x.str)));
+    }
+  }
+}
+
+void Compilation::instr(uint32_t id) {
+  if (echec_) return;
+  const AstNode& n = N(id);
+  situer(n);
+  switch (n.kind) {
+    case AstKind::ExprStmt:
+      expr(n.a);
+      situer(n);
+      emettre(programme_ ? Op::SetCompletion : Op::Pop);
+      return;
+    case AstKind::VarDecl: declaration(id); return;
+    case AstKind::FunctionDecl: {
+      // REMONTÉE : rien n'est émis ici, la fonction est liée à l'entrée de
+      // l'englobante (ES5.1 §10.5). Une déclaration DANS un bloc remonte de
+      // même (le comportement historique des navigateurs, non normé en ES5).
+      const uint32_t g = nouveau_gabarit(id);
+      gabarits_[g_].fonctions.push_back(g);
+      return;
+    }
+    case AstKind::Block: bloc(n.list); return;
+    case AstKind::Empty:
+    case AstKind::Debugger: return;
+    case AstKind::If: si(id); return;
+    case AstKind::For:
+    case AstKind::ForIn:
+    case AstKind::While:
+    case AstKind::DoWhile: boucle(id, {}); return;
+    case AstKind::Continue:
+    case AstKind::Break: rupture(id); return;
+    case AstKind::Return: retour(id); return;
+    case AstKind::With:
+      expr(n.a);
+      situer(n);
+      emettre(Op::PushWith);
+      ouvrir(Controle::Genre::Portee);
+      instr(n.b);
+      controles_.pop_back();
+      emettre(Op::PopScope);
+      return;
+    case AstKind::Switch: aiguillage(id, {}); return;
+    case AstKind::Labeled: etiquetee(id); return;
+    case AstKind::Throw:
+      expr(n.a);
+      situer(n);
+      emettre(Op::Throw);
+      return;
+    case AstKind::Try: essai(id); return;
+    default:
+      echouer(u"nœud d'instruction inattendu (défaut interne du compilateur)", n.line, n.col);
+      return;
+  }
+}
+
+// ÉPINE DROITE DES `else if`, PAR UNE BOUCLE.
+void Compilation::si(uint32_t id) {
+  std::vector<uint32_t> fins;
+  uint32_t s = id;
+  for (;;) {
+    if (echec_) return;
+    const AstNode& n = N(s);
+    situer(n);
+    expr(n.a);
+    situer(n);
+    const uint32_t sinon = saut(Op::JumpIfFalse);
+    instr(n.b);
+    if (n.c == kNone) {
+      recoudre(sinon, ici());
+      break;
+    }
+    situer(n);
+    fins.push_back(saut(Op::Jump));
+    recoudre(sinon, ici());
+    if (N(n.c).kind != AstKind::If) {
+      instr(n.c);
+      break;
+    }
+    s = n.c;
+  }
+  for (uint32_t f : fins) recoudre(f, ici());
+}
+
+void Compilation::etiquetee(uint32_t id) {
+  std::vector<std::u16string_view> etiquettes;
+  uint32_t s = id;
+  while (N(s).kind == AstKind::Labeled) {
+    const AstNode& n = N(s);
+    const std::u16string_view e = S(n.str);
+    for (const Controle& c : controles_)
+      for (std::u16string_view x : c.etiquettes)
+        if (x == e) {
+          echouer(u"étiquette `" + std::u16string(e) + u"` déjà ouverte", n.line, n.col);
+          return;
+        }
+    for (std::u16string_view x : etiquettes)
+      if (x == e) {
+        echouer(u"étiquette `" + std::u16string(e) + u"` déjà ouverte", n.line, n.col);
+        return;
+      }
+    etiquettes.push_back(e);
+    s = n.a;
+  }
+  switch (N(s).kind) {
+    case AstKind::For:
+    case AstKind::ForIn:
+    case AstKind::While:
+    case AstKind::DoWhile: boucle(s, std::move(etiquettes)); return;
+    case AstKind::Switch: aiguillage(s, std::move(etiquettes)); return;
+    default: break;
+  }
+  ouvrir(Controle::Genre::Etiquette);
+  controles_.back().etiquettes = std::move(etiquettes);
+  instr(s);
+  fermer_cible(ici(), 0);
+}
+
+// Retire la cible au sommet et recoud ses sauts.
+void Compilation::fermer_cible(uint32_t sortie, uint32_t suite_cible) {
+  const Controle c = std::move(controles_.back());
+  controles_.pop_back();
+  for (uint32_t p : c.sorties) recoudre(p, sortie);
+  for (uint32_t p : c.suites) recoudre(p, suite_cible);
+}
+
+void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquettes) {
+  const AstNode& n = N(id);
+  auto ouvrir_boucle = [&](uint32_t tenues) {
+    ouvrir(Controle::Genre::Boucle, tenues);
+    controles_.back().etiquettes = etiquettes;
+  };
+  switch (n.kind) {
+    case AstKind::While: {
+      const uint32_t debut = ici();
+      expr(n.a);
+      situer(n);
+      const uint32_t fin = saut(Op::JumpIfFalse);
+      ouvrir_boucle(0);
+      instr(n.b);
+      situer(n);
+      emettre_u32(Op::Jump, debut);
+      recoudre(fin, ici());
+      fermer_cible(ici(), debut);
+      return;
+    }
+    case AstKind::DoWhile: {
+      const uint32_t debut = ici();
+      ouvrir_boucle(0);
+      instr(n.b);
+      const uint32_t suite_cible = ici();
+      expr(n.a);
+      situer(n);
+      emettre_u32(Op::JumpIfTrue, debut);
+      fermer_cible(ici(), suite_cible);
+      return;
+    }
+    case AstKind::For: {
+      // ⚠️ UN SEUL maillon pour toute la boucle `for (let …)` : la liaison
+      // PAR ITÉRATION d'ES2015 (une fermeture par tour) n'est pas faite --
+      // aucun opcode ne copie un maillon. Défaut connu, consigné au rapport
+      // de la tâche 6.
+      bool lexical = false;
+      if (n.a != kNone && N(n.a).kind == AstKind::VarDecl) {
+        const std::vector<uint32_t> tete{n.a};
+        lexical = declarer_lexicales(tete, true);
+        if (lexical) {
+          emettre(Op::PushBlockScope);
+          ouvrir(Controle::Genre::Portee);
+          declarer_lexicales(tete, false);
+        }
+        declaration(n.a);
+      } else if (n.a != kNone) {
+        expr(n.a);
+        situer(n);
+        emettre(Op::Pop);
+      }
+      const uint32_t debut = ici();
+      uint32_t fin = kNone;
+      if (n.b != kNone) {
+        expr(n.b);
+        situer(n);
+        fin = saut(Op::JumpIfFalse);
+      }
+      ouvrir_boucle(0);
+      instr(n.d);
+      const uint32_t suite_cible = ici();
+      if (n.c != kNone) {
+        expr(n.c);
+        situer(n);
+        emettre(Op::Pop);
+      }
+      situer(n);
+      emettre_u32(Op::Jump, debut);
+      if (fin != kNone) recoudre(fin, ici());
+      fermer_cible(ici(), suite_cible);
+      if (lexical) {
+        controles_.pop_back();
+        emettre(Op::PopScope);
+      }
+      return;
+    }
+    case AstKind::ForIn: {
+      const AstNode& tete = N(n.a);
+      bool lexical = false;
+      uint32_t nom_lie = kNone;
+      if (tete.kind == AstKind::VarDecl) {
+        nom_lie = N(tete.list[0]).str;
+        lexical = tete.op != AstOp::Var;
+        if (!lexical) ajouter_var(nom_lie);
+      }
+      expr(n.b);
+      situer(n);
+      emettre(Op::ForInPrepare);                  // o clés 0
+      const uint32_t debut = ici();
+      const uint32_t sortie = saut(Op::ForInNext);   // o clés i+1 k
+      // La boucle TIENT `o clés i` : un saut qui la TRAVERSE les retire.
+      ouvrir_boucle(3);
+      if (lexical) {
+        // Un maillon PAR ITÉRATION : chaque tour lie une variable neuve.
+        emettre(Op::PushBlockScope);
+        ouvrir(Controle::Genre::Portee);
+        const uint32_t x = cst_nom(S(nom_lie));
+        const uint32_t pc = emettre(Op::DeclLexical);
+        ecrire_u32(pc + 1, x);
+        if (!echec_) code_[pc + 5] = tete.op == AstOp::Const ? 1 : 0;
+        emettre_u32(Op::InitLexical, x);
+      } else if (nom_lie != kNone || tete.kind == AstKind::Ident) {
+        emettre_u32(Op::SetName, cst_nom(S(nom_lie != kNone ? nom_lie : tete.str)));
+        emettre(Op::Pop);
+      } else if (tete.kind == AstKind::Member) {
+        expr(tete.a);                             // k o
+        situer(n);
+        emettre_u8(Op::Insert, 1);                // o k
+        emettre_u32(Op::SetProp, cst_nom(S(tete.str)));
+        emettre(Op::Pop);
+      } else if (tete.kind == AstKind::Index) {
+        expr(tete.a);
+        expr(tete.b);                             // k o c
+        situer(n);
+        emettre_u8(Op::Insert, 2);                // c k o
+        emettre_u8(Op::Insert, 2);                // o c k
+        emettre(Op::SetElem);
+        emettre(Op::Pop);
+      } else {
+        echouer(u"cible de `for (… in …)` invalide", tete.line, tete.col);
+        return;
+      }
+      instr(n.c);
+      if (lexical) {
+        controles_.pop_back();
+        emettre(Op::PopScope);
+      }
+      situer(n);
+      emettre_u32(Op::Jump, debut);
+      recoudre(sortie, ici());
+      fermer_cible(ici(), debut);
+      emettre(Op::Pop);
+      emettre(Op::Pop);
+      emettre(Op::Pop);
+      return;
+    }
+    default:
+      echouer(u"boucle inattendue (défaut interne du compilateur)", n.line, n.col);
+      return;
+  }
+}
+
+// `switch` : le discriminant est comparé (===) à chaque `case` DANS L'ORDRE DE
+// LA SOURCE, puis `default`. Il est retiré de la pile AVANT les corps, par des
+// trampolines : un corps (et un `break`) ne tient donc rien sur la pile.
+void Compilation::aiguillage(uint32_t id, std::vector<std::u16string_view> etiquettes) {
+  const AstNode& n = N(id);
+  expr(n.a);
+  situer(n);
+  // Les let/const de TOUS les cas partagent UN maillon, poussé AVANT les
+  // tests (ES2015 §13.12.11 : les `case` s'évaluent dans le bloc).
+  bool lexical = false;
+  for (uint32_t c : n.list) lexical = lexical || declarer_lexicales(N(c).list, true);
+  if (lexical) {
+    emettre(Op::PushBlockScope);
+    ouvrir(Controle::Genre::Portee);
+    for (uint32_t c : n.list) declarer_lexicales(N(c).list, false);
+  }
+  std::vector<uint32_t> egal(n.list.size(), kNone);
+  for (size_t i = 0; i < n.list.size(); ++i) {
+    const AstNode& c = N(n.list[i]);
+    if (c.a == kNone) continue;
+    emettre(Op::Dup);
+    expr(c.a);
+    situer(c);
+    emettre(Op::StrictEq);
+    egal[i] = saut(Op::JumpIfTrue);
+  }
+  situer(n);
+  emettre(Op::Pop);
+  const uint32_t vers_defaut = saut(Op::Jump);
+  std::vector<uint32_t> trampolines(n.list.size(), kNone);
+  for (size_t i = 0; i < n.list.size(); ++i) {
+    if (egal[i] == kNone) continue;
+    recoudre(egal[i], ici());
+    emettre(Op::Pop);
+    trampolines[i] = saut(Op::Jump);
+  }
+  ouvrir(Controle::Genre::Aiguillage);
+  controles_.back().etiquettes = std::move(etiquettes);
+  bool defaut = false;
+  for (size_t i = 0; i < n.list.size(); ++i) {
+    const AstNode& c = N(n.list[i]);
+    if (c.a == kNone) {
+      defaut = true;
+      recoudre(vers_defaut, ici());
+    } else {
+      recoudre(trampolines[i], ici());
+    }
+    suite(c.list);
+  }
+  if (!defaut) recoudre(vers_defaut, ici());
+  fermer_cible(ici(), 0);
+  if (lexical) {
+    controles_.pop_back();
+    emettre(Op::PopScope);
+  }
+}
+
+// try/catch/finally. Le `finally` est compilé DEUX fois sur les chemins
+// normaux et exceptionnels, et une fois de plus par saut sortant qui le
+// traverse (traverser_un) :
+//     TryBegin Lfh ; <try/catch> ; TryEnd ; C ; Jump Lfin
+//   Lfh: (exception sur la pile) C ; Throw
+//   Lfin:
+// ⚠️ La sémantique fine (un `return` dans le finally qui écrase l'exception,
+// l'état de complétion) est celle de la tâche 9, qui exécute ces opcodes.
+void Compilation::essai(uint32_t id) {
+  const AstNode& n = N(id);
+  if (n.c == kNone) {
+    corps_d_essai(n.a, n.str, n.b);
+    return;
+  }
+  const uint32_t lfh = saut(Op::TryBegin);
+  ouvrir(Controle::Genre::Finale);
+  controles_.back().finale = n.c;
+  corps_d_essai(n.a, n.str, n.b);
+  controles_.pop_back();
+  situer(n);
+  emettre(Op::TryEnd);
+  instr(n.c);
+  situer(n);
+  const uint32_t fin = saut(Op::Jump);
+  recoudre(lfh, ici());
+  ouvrir(Controle::Genre::Tenue, 1);   // l'exception, relancée après le bloc
+  instr(n.c);
+  controles_.pop_back();
+  situer(n);
+  emettre(Op::Throw);
+  recoudre(fin, ici());
+}
+
+void Compilation::corps_d_essai(uint32_t a, uint32_t param, uint32_t b) {
+  if (b == kNone) {
+    instr(a);
+    return;
+  }
+  const uint32_t lc = saut(Op::TryBegin);
+  ouvrir(Controle::Genre::Essai);
+  instr(a);
+  controles_.pop_back();
+  emettre(Op::TryEnd);
+  const uint32_t fin = saut(Op::Jump);
+  recoudre(lc, ici());
+  situer(N(b));
+  emettre_u32(Op::PushCatchScope, cst_nom(S(param)));
+  ouvrir(Controle::Genre::Portee);
+  instr(b);
+  controles_.pop_back();
+  emettre(Op::PopScope);
+  recoudre(fin, ici());
+}
+
+// Défait UN contrôle traversé par un saut sortant.
+void Compilation::traverser_un(size_t i) {
+  using G = Controle::Genre;
+  switch (controles_[i].genre) {
+    case G::Boucle:
+    case G::Aiguillage:
+    case G::Etiquette:
+    case G::Tenue:
+      for (uint32_t k = 0; k < controles_[i].tenues; ++k) emettre(Op::Pop);
+      return;
+    case G::Portee: emettre(Op::PopScope); return;
+    case G::Essai: emettre(Op::TryEnd); return;
+    case G::Finale: {
+      emettre(Op::TryEnd);
+      // La COPIE du bloc finally voit la pile des contrôles telle qu'à SON
+      // niveau : les entrées au-dessus sont mises de côté, puis remises --
+      // celles du dessous gardent les sauts que la copie leur ajoute.
+      const uint32_t bloc_finale = controles_[i].finale;
+      std::vector<Controle> dessus(std::make_move_iterator(controles_.begin() + static_cast<std::ptrdiff_t>(i)),
+                                   std::make_move_iterator(controles_.end()));
+      controles_.resize(i);
+      instr(bloc_finale);
+      for (Controle& c : dessus) controles_.push_back(std::move(c));
+      return;
+    }
+  }
+}
+
+void Compilation::traverser(size_t jusqu_a) {
+  for (size_t i = controles_.size(); i-- > jusqu_a + 1;) traverser_un(i);
+}
+
+// break / continue, avec ou sans étiquette. Les erreurs PRÉCOCES (ES5.1
+// §12.7, §12.8) que l'analyseur ne vérifie pas sont vérifiées ICI.
+void Compilation::rupture(uint32_t id) {
+  const AstNode& n = N(id);
+  const bool est_break = n.kind == AstKind::Break;
+  using G = Controle::Genre;
+  size_t cible = controles_.size();
+  if (n.str == kNone) {
+    for (size_t i = controles_.size(); i-- > 0;) {
+      const G g = controles_[i].genre;
+      if (g == G::Boucle || (est_break && g == G::Aiguillage)) {
+        cible = i;
+        break;
+      }
+    }
+    if (cible == controles_.size()) {
+      echouer(est_break ? u"`break` hors d'une boucle ou d'un `switch`" : u"`continue` hors d'une boucle",
+              n.line, n.col);
+      return;
+    }
+  } else {
+    const std::u16string_view e = S(n.str);
+    for (size_t i = controles_.size(); i-- > 0 && cible == controles_.size();)
+      for (std::u16string_view x : controles_[i].etiquettes)
+        if (x == e) {
+          cible = i;
+          break;
+        }
+    if (cible == controles_.size()) {
+      echouer(u"étiquette `" + std::u16string(e) + u"` inconnue", n.line, n.col);
+      return;
+    }
+    if (!est_break && controles_[cible].genre != G::Boucle) {
+      echouer(u"`continue " + std::u16string(e) + u"` : l'étiquette `" + std::u16string(e) +
+                  u"` ne désigne pas une boucle",
+              n.line, n.col);
+      return;
+    }
+  }
+  traverser(cible);
+  situer(n);
+  const uint32_t pos = saut(Op::Jump);
+  if (est_break) controles_[cible].sorties.push_back(pos);
+  else controles_[cible].suites.push_back(pos);
+}
+
+// return : la valeur reste au sommet pendant que les `finally` traversés
+// s'exécutent ; les maillons au-dessus du plus bas d'entre eux sont dépilés
+// pour que sa copie résolve ses noms dans SA portée. Sans `finally`, la
+// machine défait toute la trame : rien à émettre.
+void Compilation::retour(uint32_t id) {
+  const AstNode& n = N(id);
+  if (n.a == kNone) emettre(Op::Undef);
+  else expr(n.a);
+  using G = Controle::Genre;
+  size_t plus_bas = controles_.size();
+  for (size_t i = 0; i < controles_.size(); ++i)
+    if (controles_[i].genre == G::Finale) {
+      plus_bas = i;
+      break;
+    }
+  for (size_t i = controles_.size(); i-- > 0 && plus_bas < controles_.size() && i >= plus_bas;) {
+    const G g = controles_[i].genre;
+    if (g == G::Portee || g == G::Essai || g == G::Finale) traverser_un(i);
+  }
+  situer(n);
+  emettre(Op::Return);
+}
+
+Chunk* Compilation::compiler() {
+  const AstNode& prog = N(ast_.root);
+  FunctionTemplate p;
+  p.flags = prog.flags;
+  p.ligne = prog.line;
+  gabarits_.push_back(std::move(p));
+  g_ = 0;
+  programme_ = true;   // Program comme Eval : la complétion est le résultat
+  (void)mode_;         // la différence de remontée est celle de la machine (tâche 8)
+  declarer_lexicales(prog.list, false);
+  suite(prog.list);
+  situer(prog);
+  emettre(Op::End);
+  // LES CORPS DE FONCTIONS : une FILE, jamais une récursion. Elle grossit
+  // pendant qu'on la parcourt (fonctions imbriquées).
+  for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
+  if (echec_) return nullptr;
+  Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_));
+  if (c == nullptr) epuise();
+  return c;
+}
+
+}  // namespace
+
+Chunk* Compiler::compile(Heap& h, std::u16string_view source, CompileMode mode, Interrupt& in,
+                         CompileError& err) {
+  err = CompileError{};
+  Ast ast;
+  {
+    AstParser p(source);
+    ParseError perr;
+    if (!p.parse_program(ast, in, perr)) {
+      err.message = std::move(perr.message);
+      err.line = perr.line;
+      err.col = perr.col;
+      err.interrupted = perr.interrupted;
+      return nullptr;
+    }
+  }
+  Compilation c(h, ast, mode, in, err);
+  return c.compiler();
+}
+
+}  // namespace sshos::web::js

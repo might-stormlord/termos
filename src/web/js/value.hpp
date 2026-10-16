@@ -7,7 +7,7 @@ namespace sshos::web::js {
 // UNE FORME PAR PRODUCTEUR. Chunk (tâche 6), Fun (tâche 7), Box (phase B) et
 // Regex (satellite R4) entrent ICI avec la tâche qui les alloue : le switch
 // exhaustif de Heap::detruire() refuse alors de compiler sans leur branche.
-enum class CellKind : uint8_t { Str, Env, Obj, Arr };
+enum class CellKind : uint8_t { Str, Env, Obj, Arr, Chunk };
 
 class Heap;
 class Tracer;

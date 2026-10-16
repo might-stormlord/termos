@@ -3,8 +3,11 @@
 #pragma once
 #include "web/js/ast.hpp"
 #include "web/js/ast_parser.hpp"
+#include "web/js/chunk.hpp"
+#include "web/js/compiler.hpp"
 #include "web/js/heap.hpp"
 #include "web/js/lexer.hpp"
 #include "web/js/object.hpp"
+#include "web/js/opcode.hpp"
 #include "web/js/string.hpp"
 #include "web/js/value.hpp"

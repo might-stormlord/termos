@@ -3,7 +3,9 @@
 #pragma once
 #include <cstddef>
 #include <string_view>
+#include <utility>
 #include <vector>
+#include "web/js/chunk.hpp"
 #include "web/js/object.hpp"
 #include "web/js/string.hpp"
 
@@ -41,10 +43,11 @@ class WeakHolder {
 
 [[nodiscard]] bool is_marked(const Cell* c);
 
-// ⚠️ ORPHELINE DÉCLARÉE (new_*, intern, charge, decharge, pressure, add/remove_root_source,
-// add/remove_weak_holder, collect_when_idle, Execution, les *_for_tests) : leurs
-// appelants de production sont le compilateur (tâche 6) et la machine
-// (tâche 7) ; retirer cette mention à l'arrivée de chacun.
+// ⚠️ ORPHELINE DÉCLARÉE (new_object, new_array, new_env, charge, decharge, pressure,
+// add/remove_root_source, add/remove_weak_holder, collect_when_idle, Execution,
+// les *_for_tests) : leur appelant de production est la machine (tâche 7) ;
+// retirer cette mention à l'arrivée de chacun. new_string, intern et new_chunk
+// ont le leur depuis la tâche 6 : Compiler::compile().
 class Heap {
  public:
   // ⚠️ NON MESURÉES (§16.1). kHardBytes est le PLAFOND ; au-delà, les
@@ -63,6 +66,12 @@ class Heap {
   [[nodiscard]] Arr* new_array(Obj* prototype);
   // `objet` : pour Declarative, nullptr => le tas crée un PlainObj À PROTOTYPE NUL.
   [[nodiscard]] Env* new_env(EnvKind k, Obj* objet, Env* parent);
+  // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les quatre vecteurs
+  // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
+  // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.
+  [[nodiscard]] Chunk* new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
+                                 std::vector<FunctionTemplate> gabarits,
+                                 std::vector<std::pair<uint32_t, uint32_t>> lignes);
 
   // ⚠️ LA COMPTABILITÉ N'EST PAS SEULEMENT CELLE DES CELLULES : les vecteurs
   // derrière Obj (props_, index_) et Arr (dense_) vivent HORS des cellules et

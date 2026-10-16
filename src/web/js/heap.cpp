@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iterator>
 #include <new>
+#include <utility>
 
 namespace sshos::web::js {
 
@@ -15,6 +16,17 @@ namespace {
 // pointeur sentinelle, JAMAIS nullptr, pour ne pas casser les chaînes de
 // sondage. Fonction et non variable globale : aucun constructeur global.
 Str* tombe() { return reinterpret_cast<Str*>(static_cast<uintptr_t>(1)); }
+
+// CE QUE LES VECTEURS D'UN CHUNK TIENNENT HORS DE LA CELLULE, à leur capacité.
+size_t octets_hors_cellule(const Chunk& c) {
+  size_t n = c.code.capacity() * sizeof(uint8_t) + c.constantes.capacity() * sizeof(Value) +
+             c.gabarits.capacity() * sizeof(FunctionTemplate) +
+             c.lignes.capacity() * sizeof(std::pair<uint32_t, uint32_t>);
+  for (const FunctionTemplate& g : c.gabarits)
+    n += (g.parametres.capacity() + g.vars.capacity()) * sizeof(Str*) +
+         g.fonctions.capacity() * sizeof(uint32_t);
+  return n;
+}
 }  // namespace
 
 bool is_marked(const Cell* c) { return c != nullptr && c->marked_; }
@@ -95,6 +107,14 @@ void Heap::detruire(Cell* c) {
       delete a;
       break;
     }
+    case CellKind::Chunk: {
+      Chunk* k = static_cast<Chunk*>(c);
+      // Le montant RETENU au scellement, pas les capacités du moment : c'est
+      // lui, et lui seul, qui a été chargé (chunk.hpp : immuable après compile()).
+      octets += k->charge_;
+      delete k;
+      break;
+    }
   }
   assert(octets <= live_);   // idem : la décharge d'une cellule égale ce qu'elle a chargé
   live_ -= octets;
@@ -147,6 +167,18 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
         t.trace(p.setter);
       }
       for (const Value& v : a->dense_) t.trace(v);
+      break;
+    }
+    case CellKind::Chunk: {
+      // Les constantes ET les noms des gabarits : un nom de paramètre ou de
+      // `var` n'est tenu QUE par son gabarit (aucun opcode ne le cite).
+      Chunk* k = static_cast<Chunk*>(c);
+      for (const Value& v : k->constantes) t.trace(v);
+      for (const FunctionTemplate& g : k->gabarits) {
+        t.trace(g.nom);
+        for (Str* p : g.parametres) t.trace(p);
+        for (Str* v : g.vars) t.trace(v);
+      }
       break;
     }
   }
@@ -275,6 +307,28 @@ Env* Heap::new_env(EnvKind k, Obj* objet, Env* parent) {
   Env* e = new (mem) Env(k, objet, parent);
   enfiler(e, sizeof(Env));
   return e;
+}
+
+Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
+                       std::vector<FunctionTemplate> gabarits,
+                       std::vector<std::pair<uint32_t, uint32_t>> lignes) {
+  void* mem = allouer(sizeof(Chunk));
+  if (mem == nullptr) return nullptr;
+  Chunk* k = new (mem) Chunk();
+  k->code = std::move(code);
+  k->constantes = std::move(constantes);
+  k->gabarits = std::move(gabarits);
+  k->lignes = std::move(lignes);
+  const size_t octets = octets_hors_cellule(*k);
+  if (!charge(octets)) {
+    // Rien n'est enfilé : la cellule n'a jamais existé pour le tas.
+    delete k;
+    live_ -= sizeof(Chunk);
+    return nullptr;
+  }
+  k->charge_ = octets;
+  enfiler(k, sizeof(Chunk));
+  return k;
 }
 
 }  // namespace sshos::web::js
