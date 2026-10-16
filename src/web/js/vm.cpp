@@ -606,6 +606,14 @@ Step Vm::dispatch(Interrupt& in) {
 #ifndef NDEBUG
     const size_t trames_avant = trames_.size(), gestionnaires_avant = gestionnaires_.size();
     const uint32_t sp_avant = sp_;
+    const Value exception_avant = exception_;
+    const Env* env_avant = trames_.back().env;
+    // Identité : même type et même cellule (SameValue pour un nombre : NaN égal à lui-même).
+    const auto meme_valeur = [](const Value& x, const Value& y) {
+      if (x.js_type() != y.js_type()) return false;
+      if (x.as_cell() != nullptr) return x.as_cell() == y.as_cell();
+      return same_value(x, y);
+    };
 #endif
     const Step st = executer(op);
     if (st != Step::Retry) rejeu_ = false;   // une instruction neuve a droit à son rejeu
@@ -619,6 +627,8 @@ Step Vm::dispatch(Interrupt& in) {
         // EN PLACE dans ses cases, et to_primitive() a rendu `recu`).
         assert(trames_.size() == trames_avant && gestionnaires_.size() == gestionnaires_avant &&
                sp_ == sp_avant && "Retry après un effet visible");
+        assert(meme_valeur(exception_, exception_avant) && "Retry : exception_ modifiée");
+        assert(trames_.back().env == env_avant && "Retry : l'environnement de la trame a changé");
         trames_.back().pc = pc_instr;
         break;
       case Step::Next:
