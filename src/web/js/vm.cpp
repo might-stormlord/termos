@@ -25,8 +25,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -51,53 +51,57 @@ std::u16string large(const std::string& s) { return std::u16string(s.begin(), s.
 // 1 à 17, garder la première qui se relit » N'EST PAS la plus courte : `%.Pg`
 // rend le décimal à P chiffres le plus PROCHE, et l'intervalle d'arrondi d'un
 // double est asymétrique aux puissances de deux (2^-24 sortait sur 17
-// chiffres au lieu de 16). À chaque précision p, TROIS candidats : le mantisse
-// arrondi, puis ses voisins -1 et +1 sur le dernier chiffre ; l'arrondi passe
-// d'abord parce qu'il est le plus proche (celui que §9.8.1 désigne).
+// chiffres au lieu de 16).
+//
+// DEUX CHEMINS (revue finale de la phase A, I3 : la recherche par précisions
+// coûtait ~13 µs par appel, jusqu'à 17 × 3 snprintf/strtod) :
+//  - un ENTIER de valeur absolue < 2^53 s'écrit en décimal EXACT -- il a au
+//    plus 16 chiffres, donc n <= 21 : jamais d'exposant ;
+//  - le reste passe par std::to_chars au format scientifique SANS précision :
+//    la plus courte représentation qui se relit, et parmi les plus courtes la
+//    plus PROCHE (C++17 [charconv.to.chars]) -- exactement ce que §9.8.1
+//    désigne. Vérifié contre le repr de Python (même définition) sur les
+//    2 098 puissances de deux et 300 000 tirages : 0 différence (rapport du
+//    correctif de la revue finale).
+// Puis le reformatage de §9.8.1 : exponentiel si n > 21 ou n <= -6, exposant
+// sans zéro de remplissage.
 std::u16string nombre_en_texte(double d) {
   if (std::isnan(d)) return u"NaN";
   if (d == 0) return u"0";   // -0 aussi (§9.8.1 étape 2)
   if (std::isinf(d)) return d < 0 ? u"-Infinity" : u"Infinity";
+  char buf[64];
+  if (std::fabs(d) < 9007199254740992.0 && d == std::trunc(d)) {
+    const auto r = std::to_chars(buf, buf + sizeof buf, static_cast<long long>(d));
+    return std::u16string(buf, r.ptr);
+  }
   const double x = std::fabs(d);
+  const auto r = std::to_chars(buf, buf + sizeof buf, x, std::chars_format::scientific);
+  // « c[.ccc]e±XX » : les chiffres significatifs, puis l'exposant décimal.
   std::string chiffres;
-  int n = 0;   // 10^(n-1) <= x < 10^n
-  for (int p = 1; p <= 17 && chiffres.empty(); ++p) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%.*e", p - 1, x);
-    std::string m;
-    const char* q = buf;
-    for (; *q != '\0' && *q != 'e'; ++q)
-      if (*q != '.') m += *q;
-    const int e = std::atoi(q + 1);
-    const unsigned long long mantisse = std::strtoull(m.c_str(), nullptr, 10);
-    for (const int delta : {0, -1, 1}) {
-      const unsigned long long c = mantisse + static_cast<unsigned long long>(static_cast<long long>(delta));
-      if (c == 0) continue;
-      char cand[64];
-      std::snprintf(cand, sizeof cand, "%llue%d", c, e - (p - 1));
-      if (std::strtod(cand, nullptr) != x) continue;
-      std::string s = std::to_string(c);
-      n = static_cast<int>(s.size()) + e - (p - 1);
-      while (s.size() > 1 && s.back() == '0') s.pop_back();
-      chiffres = s;
-      break;
-    }
-  }
+  const char* q = buf;
+  for (; q < r.ptr && *q != 'e'; ++q)
+    if (*q != '.') chiffres += *q;
+  int e = 0;
+  const bool negatif = q + 1 < r.ptr && q[1] == '-';
+  for (const char* t = q + 2; t < r.ptr; ++t) e = e * 10 + (*t - '0');
+  if (negatif) e = -e;
+  while (chiffres.size() > 1 && chiffres.back() == '0') chiffres.pop_back();
+  const int n = e + 1;   // 10^(n-1) <= x < 10^n
   const int k = static_cast<int>(chiffres.size());
-  std::string r;
+  std::string s;
   if (k <= n && n <= 21) {
-    r = chiffres + std::string(static_cast<size_t>(n - k), '0');
+    s = chiffres + std::string(static_cast<size_t>(n - k), '0');
   } else if (0 < n && n <= 21) {
-    r = chiffres.substr(0, static_cast<size_t>(n)) + "." + chiffres.substr(static_cast<size_t>(n));
+    s = chiffres.substr(0, static_cast<size_t>(n)) + "." + chiffres.substr(static_cast<size_t>(n));
   } else if (-6 < n && n <= 0) {
-    r = "0." + std::string(static_cast<size_t>(-n), '0') + chiffres;
+    s = "0." + std::string(static_cast<size_t>(-n), '0') + chiffres;
   } else {
-    const int e = n - 1;
-    r = chiffres.substr(0, 1) + (k > 1 ? "." + chiffres.substr(1) : std::string()) + "e" +
-        (e >= 0 ? "+" : "-") + std::to_string(e >= 0 ? e : -e);
+    const int ex = n - 1;
+    s = chiffres.substr(0, 1) + (k > 1 ? "." + chiffres.substr(1) : std::string()) + "e" +
+        (ex >= 0 ? "+" : "-") + std::to_string(ex >= 0 ? ex : -ex);
   }
-  if (d < 0) r = "-" + r;
-  return large(r);
+  if (d < 0) s = "-" + s;
+  return large(s);
 }
 
 // ToNumber D'UNE CHAÎNE (ES5.1 §9.3.1) : blancs autour, vide -> 0, Infinity
@@ -1291,6 +1295,22 @@ Step Vm::op_elem(Op op) {
     if (i < a->dense().size() && op != Op::DeleteElem) {
       if (op == Op::GetElem) pile_[base] = a->dense()[i];
       else a->dense()[i] = pile_[sp_ - 1], pile_[base] = pile_[sp_ - 1];
+      sp_ = base + 1;
+      return Step::Next;
+    }
+    // L'AJOUT EN QUEUE (`a[a.length] = v`, `a[i] = v` en remplissage
+    // séquentiel) : put_index directement, SANS fabriquer la clé décimale
+    // (revue finale, I3). C'est le chemin qu'ecrire() prendrait -- un indice
+    // >= dense().size() sur un tableau extensible va à put_index, et un
+    // tableau non extensible ignore l'écriture --, et put_index retombe
+    // lui-même sur la propriété à clé décimale si un indice épars >= i
+    // existe déjà. ⚠️ ÉQUIVALENT À ecrire() TANT QUE les propriétés indicées
+    // propres d'un Arr sont des données ordinaires (en phase A, seuls
+    // put_index et remove_index en créent, kDefaultData) : la phase B
+    // (defineProperty) devra garder ce chemin.
+    if (op == Op::SetElem && i == a->dense().size()) {
+      if (a->extensible() && !a->put_index(heap_, i, pile_[sp_ - 1])) return tas_epuise();
+      pile_[base] = pile_[sp_ - 1];
       sp_ = base + 1;
       return Step::Next;
     }
