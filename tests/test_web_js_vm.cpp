@@ -1,0 +1,428 @@
+// LA MACHINE À PILE (tâche 7 de la phase A du J3). Ce fichier n'inclut QUE
+// harness.hpp, web/js/js.hpp et web/engine/interrupt.hpp (règle des tests de
+// couches.py).
+#include <cstdio>
+#include <string>
+#include "harness.hpp"
+#include "web/engine/interrupt.hpp"
+#include "web/js/js.hpp"
+
+using namespace sshos::web;
+using namespace sshos::web::js;
+
+namespace {
+// Évalue et rend la valeur en texte : nombres, chaînes, booléens, et le NOM
+// de l'erreur si l'évaluation lève (lu en données, sans appeler de JS).
+std::string ev(Vm& vm, std::u16string_view src) {
+  Interrupt in;
+  const Completion c = vm.eval(src, in);
+  auto texte = [](const Value& v) -> std::string {
+    switch (v.js_type()) {
+      case Type::Undefined: return "undefined";
+      case Type::Null: return "null";
+      case Type::Bool: return v.as_bool() ? "true" : "false";
+      case Type::Number: {
+        char b[64]; std::snprintf(b, sizeof b, "%.17g", v.as_number()); return b;
+      }
+      case Type::String: { std::string s; for (char16_t u : v.as_str()->view()) s += char(u); return s; }
+      case Type::Object: return "[object]";
+      case Type::Function: return "[function]";
+    }
+    return "?";
+  };
+  switch (c.kind) {
+    case Completion::Kind::Normal: return texte(c.value);
+    case Completion::Kind::Throw: return "THROW";
+    case Completion::Kind::Interrupted: return "INTERRUPTED";
+    case Completion::Kind::Abort: return "ABORT";
+  }
+  return "?";
+}
+}  // namespace
+
+TEST(web_js_vm_runs_closures_and_recursion) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function fib(n){ return n < 2 ? n : fib(n-1) + fib(n-2) } fib(20)"),
+           std::string("6765"));
+  CHECK_EQ(ev(vm, u"function mk(){ var c = 0; return function(){ return ++c } }"
+                  u" var f = mk(); f(); f(); f()"), std::string("3"));
+}
+
+TEST(web_js_vm_binds_this_for_a_method_call_and_global_for_a_plain_call) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { n: 7, m: function(){ return this.n } }; o.m()"), std::string("7"));
+  CHECK_EQ(ev(vm, u"var n = 9; function g(){ return this.n } g()"), std::string("9"));
+}
+
+TEST(web_js_vm_constructs_with_new_and_a_prototype) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function P(x){ this.x = x } P.prototype.dbl = function(){ return this.x*2 };"
+                  u" new P(21).dbl()"), std::string("42"));
+}
+
+TEST(web_js_vm_concatenates_when_either_side_is_a_string) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"1 + '2'"), std::string("12"));
+  CHECK_EQ(ev(vm, u"'a' + 1 + 2"), std::string("a12"));
+  CHECK_EQ(ev(vm, u"1 + 2 + 'a'"), std::string("3a"));
+}
+
+TEST(web_js_vm_coerces_left_then_right_in_source_order) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = ''; var a = { valueOf: function(){ log += 'A'; return 1 } };"
+                  u" var b = { valueOf: function(){ log += 'B'; return 2 } };"
+                  u" a + b; a > b; a <= b; log"), std::string("ABABAB"));   // D.2 m26
+}
+
+TEST(web_js_vm_calls_a_getter_from_an_object_literal) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { get x(){ return 5 } }; o.x + 1"), std::string("6"));
+}
+
+TEST(web_js_vm_names_a_reference_error_and_typeof_does_not_throw) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"inconnu + 1"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"typeof inconnu"), std::string("undefined"));
+}
+
+TEST(web_js_vm_a_deep_recursion_is_a_range_error_not_a_crash) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(){ return f() } f()"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"1+1"), std::string("2"));       // la machine est réutilisable après
+}
+
+// REVIEW FOCUS N° 5 : la boucle infinie, Interrupted reprenable puis Aborted.
+TEST(web_js_vm_an_infinite_loop_is_interruptible_then_aborted_by_its_budget) {
+  Heap h;
+  Vm vm(h);
+  vm.set_max_steps_for_tests(1000000);
+  int appels = 0;
+  Interrupt in([&] { return ++appels == 3; });
+  Completion c = vm.eval(u"while (true) {}", in);
+  CHECK(c.kind == Completion::Kind::Interrupted);
+  CHECK(vm.in_flight());
+  Interrupt in2;
+  c = vm.resume(in2);
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Steps);
+}
+
+// REVIEW FOCUS N° 2 : un arrêt au milieu d'une instruction qui a DÉJÀ exécuté
+// du JavaScript (une coercition) -- l'effet de bord n'est ni perdu ni rejoué.
+TEST(web_js_vm_an_interrupted_instruction_replays_from_its_first_byte) {
+  // Chaque tour fait UNE coercition (valueOf, qui incrémente n) au milieu
+  // d'un Add. Un arrêt tombe souvent PENDANT le corps de valueOf, c'est-à-dire
+  // pendant que l'Add de l'appelant attend son retour. Après reprises
+  // successives, n doit valoir EXACTEMENT le nombre de tours : moins, une
+  // conversion a été perdue ; plus, elle a été rejouée.
+  const std::u16string src =
+      u"var n = 0; var a = { valueOf: function(){ n++; return 10 } };"
+      u" var x = 0; for (var i = 0; i < 1000; i++) x = a + 1; n";
+  Heap h;
+  Vm vm(h);
+  int k = 0;
+  auto source = [&] { return (++k % 3) == 0; };   // un arrêt toutes les ~3 consultations
+  Interrupt in(source);
+  Completion c = vm.eval(src, in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK(reprises > 0);                       // l'arrêt a bien eu lieu
+  CHECK_EQ(c.value.as_number(), 1000.0);     // ni perdu (999) ni rejoué (1001 et plus)
+}
+
+TEST(web_js_vm_runs_its_campaign_under_gc_torture) {
+  // REVIEW FOCUS N° 4 : la collecte à CHAQUE instruction, pendant les appels,
+  // les coercitions et les accesseurs en vol. L'assertion EST le rapport ASan.
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function fib(n){ return n < 2 ? n : fib(n-1) + fib(n-2) } fib(12)"),
+           std::string("144"));
+  CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ return {}.x || 3 } }; a + 'z'"),
+           std::string("3z"));
+  CHECK_EQ(ev(vm, u"var o = { get g(){ return [1,2,3] } }; o.g.length"), std::string("3"));
+  CHECK_EQ(ev(vm, u"var s = ''; for (var i = 0; i < 50; i++) s = s + i; s.length"),
+           std::string("90"));
+  CHECK(h.collections_for_tests() > 100);
+}
+
+// --- au-delà du plan : ce que la machine fait et que les cas ci-dessus ne
+// --- touchent pas (chaque bloc nomme la règle qu'il tient).
+
+namespace {
+// La propriété PROPRE `nom` d'une valeur objet, lue en données. PAS de REQUIRE.
+Value propre(Heap& h, const Value& v, std::u16string_view nom) {
+  if (!v.is_object()) return Value::undefined();
+  const Property* p = v.as_obj()->find_own(h.intern(nom));
+  return p == nullptr ? Value::undefined() : p->value;
+}
+std::string utf16_en_ascii(const Value& v) {
+  std::string s;
+  if (v.is_string())
+    for (char16_t u : v.as_str()->view()) s += u < 128 ? char(u) : '?';
+  return s;
+}
+}  // namespace
+
+// §6.4 : ToString d'un nombre, la plus courte qui se relit -- 2^-24 et 2^-44
+// sont deux des 46 puissances de deux où « la première précision qui se
+// relit » rend un chiffre de trop.
+TEST(web_js_vm_writes_a_number_as_its_shortest_round_trip) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"0.1 + 0.2 + ''"), std::string("0.30000000000000004"));
+  CHECK_EQ(ev(vm, u"0.3 + ''"), std::string("0.3"));
+  CHECK_EQ(ev(vm, u"1e20 + ''"), std::string("100000000000000000000"));
+  CHECK_EQ(ev(vm, u"1e21 + ''"), std::string("1e+21"));
+  CHECK_EQ(ev(vm, u"1e-6 + ''"), std::string("0.000001"));
+  CHECK_EQ(ev(vm, u"1e-7 + ''"), std::string("1e-7"));
+  CHECK_EQ(ev(vm, u"-0 + ''"), std::string("0"));
+  CHECK_EQ(ev(vm, u"0/0 + ''"), std::string("NaN"));
+  CHECK_EQ(ev(vm, u"-1/0 + ''"), std::string("-Infinity"));
+  CHECK_EQ(ev(vm, u"5e-324 + ''"), std::string("5e-324"));
+  CHECK_EQ(ev(vm, u"9007199254740992 + ''"), std::string("9007199254740992"));
+  CHECK_EQ(ev(vm, u"-123.456 + ''"), std::string("-123.456"));
+  CHECK_EQ(ev(vm, u"var p = 1; for (var i = 0; i < 24; i++) p = p / 2; p + ''"),
+           std::string("5.960464477539063e-8"));
+  CHECK_EQ(ev(vm, u"var p = 1; for (var i = 0; i < 44; i++) p = p / 2; p + ''"),
+           std::string("5.684341886080802e-14"));
+  // L'aller-retour de TOUTES les puissances négatives (il ne teste pas la
+  // longueur -- les deux lignes ci-dessus le font).
+  CHECK_EQ(ev(vm, u"var p = 1, mauvais = 0; for (var i = 0; i < 1074; i++) { p = p / 2;"
+                  u" if ((p + '') * 1 !== p) mauvais++ } mauvais + ',' + p"),
+           std::string("0,5e-324"));
+}
+
+TEST(web_js_vm_converts_strings_to_numbers_by_the_grammar) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"'3' * '4'"), std::string("12"));
+  CHECK_EQ(ev(vm, u"' 12\\n' - 0"), std::string("12"));
+  CHECK_EQ(ev(vm, u"'0x10' - 0"), std::string("16"));
+  CHECK_EQ(ev(vm, u"'' - 0"), std::string("0"));
+  CHECK_EQ(ev(vm, u"'-Infinity' - 0"), std::string("-inf"));
+  CHECK_EQ(ev(vm, u"('1e' - 0) + ',' + ('inf' - 0) + ',' + ('0x1p3' - 0)"), std::string("NaN,NaN,NaN"));
+  CHECK_EQ(ev(vm, u"1 == '1'"), std::string("true"));
+  CHECK_EQ(ev(vm, u"null == undefined"), std::string("true"));
+  CHECK_EQ(ev(vm, u"null == 0"), std::string("false"));
+  CHECK_EQ(ev(vm, u"true == 1"), std::string("true"));
+  CHECK_EQ(ev(vm, u"({ valueOf: function(){ return 2 } }) == 2"), std::string("true"));
+  CHECK_EQ(ev(vm, u"'b' < 'a'"), std::string("false"));
+  CHECK_EQ(ev(vm, u"'10' < '9'"), std::string("true"));     // deux chaînes : ordre des unités
+  CHECK_EQ(ev(vm, u"(-7 >> 1) + ',' + (-7 >>> 28) + ',' + (1 << 31)"), std::string("-4,15,-2147483648"));
+}
+
+TEST(web_js_vm_reads_strings_and_arrays_without_wrapping_them) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"'abc'.length + 'abc'[1]"), std::string("3b"));
+  CHECK_EQ(ev(vm, u"var a = [1, 2, 3]; a[5] = 6; a.length + ',' + a[4] + ',' + a[5]"),
+           std::string("6,undefined,6"));
+  CHECK_EQ(ev(vm, u"var a = [1, 2, 3]; a.length = 1; a.length + ',' + a[1]"), std::string("1,undefined"));
+  CHECK_EQ(ev(vm, u"var a = [1, 2, 3]; delete a[1]; a.length + ',' + a[1] + ',' + a[2] + ',' + (1 in a)"),
+           std::string("3,undefined,3,false"));
+  CHECK_EQ(ev(vm, u"var a = [1,,]; a.length"), std::string("2"));
+  CHECK_EQ(ev(vm, u"undefined.x"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"null[0] = 1"), std::string("THROW"));
+}
+
+TEST(web_js_vm_calls_setters_and_getters_through_every_access_form) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { set x(v){ this.y = v * 2 } }; o.x = 4; o.y"), std::string("8"));
+  CHECK_EQ(ev(vm, u"var o = { set x(v){ this.y = v * 3 } }; var r = (o['x'] = 5); r + ',' + o.y"),
+           std::string("5,15"));
+  CHECK_EQ(ev(vm, u"var o = { get x(){ return 7 } }; o['x'] + o.x"), std::string("14"));
+  // `o.x++` lit UNE fois (GetProp), l'écriture sans mutateur est ignorée.
+  CHECK_EQ(ev(vm, u"var n = 0; var o = { get x(){ return ++n } }; o.x++; n + ',' + o.x"),
+           std::string("1,2"));
+  // Un accesseur HÉRITÉ, et un mutateur absent : l'écriture est ignorée.
+  CHECK_EQ(ev(vm, u"function P(){} P.prototype = { get v(){ return this.w + 1 } };"
+                  u" var p = new P(); p.w = 1; p.v = 9; p.v"), std::string("2"));
+}
+
+TEST(web_js_vm_new_keeps_a_returned_object_and_ignores_a_returned_primitive) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function F(){ this.a = 1; return { z: 2 } } var f = new F(); f.z + ',' + f.a"),
+           std::string("2,undefined"));
+  CHECK_EQ(ev(vm, u"function G(){ this.a = 1; return 5 } new G().a"), std::string("1"));
+  CHECK_EQ(ev(vm, u"function H(){} (new H() instanceof H) + ',' + ({} instanceof H)"),
+           std::string("true,false"));
+  CHECK_EQ(ev(vm, u"new (function(){ return 1 })().constructor === undefined"), std::string("false"));
+  CHECK_EQ(ev(vm, u"var f = () => 1; new f()"), std::string("THROW"));
+}
+
+TEST(web_js_vm_a_named_function_expression_sees_its_own_name_only_inside) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var f = function g(n){ return n ? g(n - 1) + 1 : 0 }; f(5) + ',' + typeof g"),
+           std::string("5,undefined"));
+  CHECK_EQ(ev(vm, u"function k(a, a){ return a } k(1, 2)"), std::string("2"));   // le DERNIER gagne
+  CHECK_EQ(ev(vm, u"function m(x){ var x; return x } m(3)"), std::string("3"));   // var n'écrase pas
+  CHECK_EQ(ev(vm, u"function q(x){ function x(){} return typeof x } q(3)"), std::string("function"));
+  CHECK_EQ(ev(vm, u"typeof function(){} + typeof null + typeof {} + typeof 'a'"),
+           std::string("functionobjectobjectstring"));
+}
+
+TEST(web_js_vm_enumerates_for_in_keys_in_order_and_skips_deleted_ones) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var s = ''; var o = { a: 1, b: 2, c: 3 }; for (var k in o) s += k; s"), std::string("abc"));
+  CHECK_EQ(ev(vm, u"var s = ''; var o = { a: 1, b: 2, c: 3 }; for (var k in o) { delete o.c; s += k } s"),
+           std::string("ab"));
+  CHECK_EQ(ev(vm, u"function P(){ this.own = 1 } P.prototype.inh = 2; var s = '';"
+                  u" for (var k in new P()) s += k + ' '; s"), std::string("own inh "));
+  CHECK_EQ(ev(vm, u"var s = ''; for (var k in [7, 8]) s += k; for (var k in 'xy') s += k;"
+                  u" for (var k in null) s += 'N'; s"), std::string("0101"));
+  CHECK_EQ(ev(vm, u"var s = ''; for (var k in function(){}) s += k; s"), std::string(""));   // prototype : non énumérable
+}
+
+TEST(web_js_vm_coerces_the_left_operand_of_in_and_computed_keys) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var k = { toString: function(){ return 'a' } }; k in { a: 1 }"), std::string("true"));
+  CHECK_EQ(ev(vm, u"var k = { toString: function(){ return 'b' } }; var o = {}; o[k] = 3; o.b"),
+           std::string("3"));
+  CHECK_EQ(ev(vm, u"'a' in 1"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var t = { toString: function(){ return 'T' } }; `x${t}y`"), std::string("xTy"));
+  CHECK_EQ(ev(vm, u"var o = {}; o + ''"), std::string("THROW"));   // phase A : Object.prototype est VIDE
+}
+
+// §19.1 : une erreur porte son message ET sa ligne ; la SyntaxError d'une
+// compilation est une exception (Throw), pas un Abort.
+TEST(web_js_vm_names_its_errors_and_carries_their_line) {
+  Heap h;
+  Vm vm(h);
+  Interrupt in;
+  Completion c = vm.eval(u"var a = 1;\nvar b = 2;\ninconnu + 1", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  REQUIRE(c.value.is_object());
+  CHECK(c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::ReferenceError)]);
+  CHECK_EQ(utf16_en_ascii(propre(h, c.value, u"message")), std::string("inconnu n'est pas d?fini"));
+  CHECK_EQ(propre(h, c.value, u"lineNumber").as_number(), 3.0);
+
+  c = vm.eval(u"var x = ;", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  REQUIRE(c.value.is_object());
+  CHECK(c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::SyntaxError)]);
+  CHECK_EQ(propre(h, c.value, u"lineNumber").as_number(), 1.0);
+
+  c = vm.eval(u"function f(){ return f() }\nf()", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  REQUIRE(c.value.is_object());
+  CHECK(c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::RangeError)]);
+  CHECK_EQ(utf16_en_ascii(propre(h, c.value, u"message")), std::string("pile d'ex?cution ?puis?e"));
+
+  c = vm.eval(u"var o = {};\n\no.m()", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK_EQ(utf16_en_ascii(propre(h, c.value, u"message")), std::string("undefined n'est pas une fonction"));
+  CHECK_EQ(propre(h, c.value, u"lineNumber").as_number(), 3.0);
+
+  c = vm.eval(u"throw 'brut'", in);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK_EQ(utf16_en_ascii(c.value), std::string("brut"));
+  CHECK(!vm.in_flight());
+  // Le nom vit sur le prototype : Error.prototype <- TypeError.prototype.
+  const Obj* te = vm.intrinsics().error_proto[size_t(ErrorKind::TypeError)];
+  CHECK(te->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::Error)]);
+  CHECK(vm.intrinsics().error_proto[size_t(ErrorKind::Error)]->prototype() == vm.intrinsics().object_proto);
+}
+
+// Les opcodes de la tâche 8 et 9 lèvent un refus NOMMÉ, temporaire.
+TEST(web_js_vm_refuses_the_opcodes_of_later_tasks_by_name) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"try { 1 } catch (e) {}"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"let x = 1; x"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"with ({}) {}"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));
+}
+
+// Les globales d'un script sont celles du suivant : la phase C lira global().
+TEST(web_js_vm_keeps_its_globals_from_one_script_to_the_next) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var q = 41; function inc(x){ return x + 1 }"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"inc(q)"), std::string("42"));
+  CHECK_EQ(ev(vm, u"implicite = 3; delete q"), std::string("false"));   // var : non configurable
+  CHECK_EQ(ev(vm, u"delete implicite"), std::string("true"));
+  CHECK(vm.global()->find_own(h.intern(u"q")) != nullptr);
+  CHECK(vm.global()->find_own(h.intern(u"implicite")) == nullptr);
+}
+
+// Une fabrique du tas qui rend nullptr -> Abort(Heap), jamais une cellule
+// nulle dans une Value. Le tas reste PLEIN après l'abandon (aucune collecte
+// hors de dispatch, §9.2) : c'est le second point de collecte, HORS exécution
+// (collect_when_idle, §10.4 bis), qui rend la machine utilisable.
+TEST(web_js_vm_aborts_on_the_heap_ceiling_and_stays_usable) {
+  Heap h(4u * 1024u * 1024u);
+  Vm vm(h);
+  Interrupt in;
+  Completion c = vm.eval(u"function f(){ var a = []; for (var i = 0; ; i++) a[i] = { n: i } } f()", in);
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Heap);
+  CHECK(!vm.in_flight());
+  CHECK(h.collect_when_idle());
+  CHECK_EQ(ev(vm, u"2 + 2"), std::string("4"));
+}
+
+// Une compilation interrompue n'est PAS reprenable (§8) : rien en vol.
+TEST(web_js_vm_an_interrupted_compilation_leaves_nothing_in_flight) {
+  Heap h;
+  Vm vm(h);
+  std::u16string src;
+  for (int i = 0; i < 2000; ++i) src += u"x = 1;";
+  Interrupt in([] { return true; });
+  const Completion c = vm.eval(src, in);
+  CHECK(c.kind == Completion::Kind::Interrupted);
+  CHECK(!vm.in_flight());
+  Interrupt in2;
+  CHECK(vm.resume(in2).kind == Completion::Kind::Normal);
+}
+
+// §10.3 : la campagne AU-DELÀ du plan rejouée elle aussi en mode torture --
+// un mutateur et un accesseur en vol, un `new`, une expression de fonction
+// nommée (son maillon propre), un for-in (le tableau de clés tenu par la
+// pile), une erreur levée (son objet et sa ligne), une clé calculée convertie.
+TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = { set x(v){ this.y = [v, v] } }; o['x'] = 4; o.y[1]"), std::string("4"));
+  CHECK_EQ(ev(vm, u"function P(x){ this.x = { v: x } } P.prototype.g = function(){ return this.x.v };"
+                  u" new P('a').g() + new P('b').g()"), std::string("ab"));
+  CHECK_EQ(ev(vm, u"var f = function g(n){ return n ? g(n - 1) + 'x' : '' }; f(5)"), std::string("xxxxx"));
+  CHECK_EQ(ev(vm, u"var s = ''; var q = { a: {}, b: {}, c: {} }; for (var k in q) { delete q.c; s += k } s"),
+           std::string("ab"));
+  CHECK_EQ(ev(vm, u"var k = { toString: function(){ return 'z' + {}.w } }; var o = {}; o[k] = 1;"
+                  u" for (var n in o) n"), std::string("zundefined"));
+  // (Pas la récursion profonde ici : 32 768 trames tracées à CHAQUE
+  // instruction font une campagne quadratique de plusieurs minutes.)
+  CHECK_EQ(ev(vm, u"function r(n){ return n ? r(n - 1) : null.x } r(20)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var t = { valueOf: function(){ return 2 } }; (t == 2) + ',' + (3 > t) + `${1.5}`"),
+           std::string("true,true1.5"));
+  CHECK(h.collections_for_tests() > 300);
+}
+
+// UN point de sûreté PAR INSTRUCTION (§9.2) : `1+2` en exécute cinq --
+// Const, Const, Add, SetCompletion, End.
+TEST(web_js_vm_passes_one_safepoint_per_instruction) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"1+2"), std::string("3"));
+  CHECK_EQ(vm.safepoints_for_tests(), size_t(5));
+}

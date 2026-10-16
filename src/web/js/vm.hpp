@@ -1,0 +1,158 @@
+// src/web/js/vm.hpp -- LA MACHINE À PILE (§9 de la spec du J3) : trames,
+// appels, coercition qui POUSSE une trame au lieu de récurser (§9.4), et UN
+// SEUL point de sûreté, en tête de boucle (§9.2).
+#pragma once
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+#include "web/engine/interrupt.hpp"
+#include "web/js/chunk.hpp"
+#include "web/js/frame.hpp"
+#include "web/js/heap.hpp"
+#include "web/js/opcode.hpp"   // Op : executer(Op) -- absent de l'en-tête du plan
+
+namespace sshos::web::js {
+
+enum class Step : uint8_t { Next, Pushed, Returned, Threw, Interrupted, Aborted };
+
+enum class AbortCause : uint8_t { None, Steps, Heap };
+
+// CE QU'UN APPEL REND, ET CE QU'eval() REND. ⚠️ UN NATIF NE REND JAMAIS UN
+// Step : Step est le vocabulaire de la BOUCLE, Completion celui d'un appel.
+struct Completion {
+  enum class Kind : uint8_t { Normal, Throw, Interrupted, Abort };
+  Kind kind = Kind::Normal;
+  Value value;                    // la valeur, ou l'exception si Throw
+  AbortCause cause = AbortCause::None;
+};
+
+enum class ErrorKind : uint8_t { Error, TypeError, RangeError, SyntaxError, ReferenceError,
+                                 EvalError, URIError, kCount };
+
+// LES PROTOTYPES INTRINSÈQUES -- VIDES EN PHASE A, remplis par la phase B.
+// Ils existent dès maintenant pour que la FORME des chaînes de prototypes
+// soit juste : un objet littéral hérite d'Object.prototype dès la tâche 7.
+struct Intrinsics {
+  Obj* object_proto = nullptr;
+  Obj* function_proto = nullptr;
+  Obj* array_proto = nullptr;
+  std::array<Obj*, static_cast<size_t>(ErrorKind::kCount)> error_proto{};
+};
+
+// ⚠️ ORPHELINE DÉCLARÉE (la classe entière : eval, resume, abandon, in_flight,
+// global, intrinsics, heap, make_error) : son appelant de production est le
+// pont des <script> (phase C), qui lira vm.global() pour y poser `document` ;
+// retirer cette mention à son arrivée. D'ici là, seuls les tests l'appellent.
+class Vm final : public RootSource {
+ public:
+  // ⚠️ NON MESURÉES (§16.1).
+  static constexpr size_t kMaxStack = 64u * 1024u;               // cases
+  static constexpr size_t kMaxSteps = 200u * 1000u * 1000u;      // par SCRIPT
+
+  explicit Vm(Heap& h);       // crée le global et les intrinsèques ; s'enregistre comme RootSource
+  ~Vm() override;             // ⚠️ se DÉSINSCRIT du tas -- qui peut être celui d'une FENÊTRE
+  Vm(const Vm&) = delete;
+  Vm& operator=(const Vm&) = delete;
+
+  // Compile et exécute un programme. Un script coupé par `in` rend
+  // Kind::Interrupted et RESTE EN VOL : resume() le reprend à l'instruction
+  // EXACTE, sans rien recompiler ni rejouer. Une erreur de compilation rend
+  // Kind::Throw avec une SyntaxError (make_error). Un script encore en vol
+  // quand eval() est rappelée est ABANDONNÉ d'abord.
+  [[nodiscard]] Completion eval(std::u16string_view source, Interrupt& in);
+  // Sans script en vol (une compilation interrompue n'est PAS reprenable,
+  // §8), rend Kind::Normal et undefined.
+  [[nodiscard]] Completion resume(Interrupt& in);
+  [[nodiscard]] bool in_flight() const { return !trames_.empty(); }
+  void abandon();                                    // vide trames et pile
+
+  [[nodiscard]] Obj* global() const { return global_; }
+  [[nodiscard]] const Intrinsics& intrinsics() const { return intr_; }
+  [[nodiscard]] Heap& heap() const { return heap_; }
+
+  // Une erreur JS NOMMÉE : un PlainObj de prototype error_proto[k], avec
+  // `message` propre. `name` vit sur le prototype (posé à la construction).
+  // ⚠️ undefined AU PLAFOND DU TAS -- jamais une cellule nulle dans une Value ;
+  // l'appelant interne en fait un Abort(Heap).
+  [[nodiscard]] Value make_error(ErrorKind k, std::u16string_view message);
+
+  void trace_roots(Tracer& t) override;
+
+  [[nodiscard]] size_t safepoints_for_tests() const { return safepoints_; }
+  void set_max_steps_for_tests(size_t n) { max_steps_ = n; }
+
+ private:
+  // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
+  // la même suite (§19.1) -- la profondeur est une faute DU SCRIPT, qu'il
+  // peut rattraper (RangeError) ; le tas plein avorte (Abort(Heap)).
+  enum class Empile : uint8_t { Ok, Profondeur, Tas };
+
+  [[nodiscard]] Step dispatch(Interrupt& in);
+  [[nodiscard]] Step executer(Op op);                // le switch EXHAUSTIF
+  // ⚠️ PRIVÉE : `grep -rn "push_frame" src/` -> vm.cpp SEUL (§9.5).
+  [[nodiscard]] Empile push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc,
+                                  RetourVers retour, uint32_t dest);
+  [[nodiscard]] Step op_return();                    // l'autre moitié du §9.4
+  [[nodiscard]] Step lever(ErrorKind k, std::u16string_view message);   // pose exception_, rend Threw
+  // ToPrimitive de la case `slot` (§9.4), avec indication de type : rend Next
+  // quand la case contient une primitive, Pushed quand un valueOf/toString est
+  // en vol, Threw sur TypeError.
+  [[nodiscard]] Step to_primitive(uint32_t slot, bool hint_string);
+
+  // --- outillage de vm.cpp ---------------------------------------------------
+  struct Trouve;
+  [[nodiscard]] Completion conclure(Step st);
+  [[nodiscard]] Step tas_epuise();
+  [[nodiscard]] Step echec_empile(Empile e);
+  [[nodiscard]] Step appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc,
+                                   uint32_t etape);
+  [[nodiscard]] Fun* creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v);
+  [[nodiscard]] bool remonter_programme(Chunk* c);
+  [[nodiscard]] Trouve trouver(Obj* o, const Str* cle, bool chaine);
+  [[nodiscard]] Step lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out);
+  [[nodiscard]] Step ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur,
+                            uint32_t etape_appel);
+  [[nodiscard]] int supprimer(Obj* o, Str* cle);
+  [[nodiscard]] Step op_nom(Op op, Str* nom);
+  [[nodiscard]] Step op_set_name(Str* nom);
+  [[nodiscard]] Step op_elem(Op op);
+  [[nodiscard]] Step op_binaire(Op op);
+  [[nodiscard]] Step op_egal(bool negation);
+  [[nodiscard]] Step op_appel(Op op, uint32_t argc);
+  [[nodiscard]] Step op_for_in_prepare();
+  [[nodiscard]] Step op_for_in_next(uint32_t sortie);
+  [[nodiscard]] Str* en_chaine(const Value& primitive);   // nullptr = plafond du tas
+  [[nodiscard]] Value typeof_de(const Value& v);
+  [[nodiscard]] Value objet(Obj* o) const;               // Value::object ou Value::function
+
+  Heap& heap_;
+  Obj* global_ = nullptr;
+  Env* env_global_ = nullptr;
+  Intrinsics intr_;
+  // ⚠️ TAILLE FIXE, JAMAIS UN std::vector (§9.1) : les natifs recevront des
+  // `const Value* argv` POINTANT DANS CETTE PILE, et un push_back qui réalloue
+  // les ferait pendre.
+  std::unique_ptr<Value[]> pile_;
+  uint32_t sp_ = 0;
+  std::vector<Frame> trames_;
+  Value exception_;
+  bool exception_en_vol_ = false;
+  size_t steps_ = 0, max_steps_ = kMaxSteps, safepoints_ = 0;
+  Chunk* programme_ = nullptr;     // le Chunk en cours, enraciné
+
+  // LES NOMS QUE LA MACHINE ÉCRIT ELLE-MÊME, internés une fois et TRACÉS
+  // (la table d'internement est FAIBLE : non tracés, ils seraient purgés).
+  enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
+                         kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
+                         kBoolean, kNumber, kString, kFunction, kAtomes };
+  std::array<Str*, kAtomes> atomes_{};
+  Value resultat_;                 // la complétion d'un programme fini, entre End et eval()
+  AbortCause cause_ = AbortCause::None;
+  uint32_t ip_ = 0;                // le premier octet de l'instruction en cours (lignes d'erreur)
+  bool naufrage_ = false;          // le constructeur a manqué de tas : tout eval() avorte
+};
+
+}  // namespace sshos::web::js

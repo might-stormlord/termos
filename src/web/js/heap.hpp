@@ -43,11 +43,13 @@ class WeakHolder {
 
 [[nodiscard]] bool is_marked(const Cell* c);
 
-// ⚠️ ORPHELINE DÉCLARÉE (new_object, new_array, new_env, charge, decharge, pressure,
-// add/remove_root_source, add/remove_weak_holder, collect_when_idle, Execution,
-// les *_for_tests) : leur appelant de production est la machine (tâche 7) ;
-// retirer cette mention à l'arrivée de chacun. new_string, intern et new_chunk
-// ont le leur depuis la tâche 6 : Compiler::compile().
+// ⚠️ ORPHELINE DÉCLARÉE (add/remove_weak_holder, collect_when_idle) : leur
+// appelant de production est le pont (phase C : la table d'enveloppeurs, et
+// WindowHeap avant un document neuf, §10.4 bis) ; retirer cette mention à son
+// arrivée. Les *_for_tests n'en auront jamais. Tout le reste a le sien :
+// new_string, intern, new_chunk, charge, decharge (Compiler::compile(), Obj),
+// new_object, new_array, new_env, new_function, pressure, Execution,
+// add/remove_root_source (la machine, tâche 7).
 class Heap {
  public:
   // ⚠️ NON MESURÉES (§16.1). kHardBytes est le PLAFOND ; au-delà, les
@@ -66,6 +68,11 @@ class Heap {
   [[nodiscard]] Arr* new_array(Obj* prototype);
   // `objet` : pour Declarative, nullptr => le tas crée un PlainObj À PROTOTYPE NUL.
   [[nodiscard]] Env* new_env(EnvKind k, Obj* objet, Env* parent);
+  // LA PREMIÈRE des quatre fabriques de Fun du §10 de la spec ; new_native,
+  // new_bound et new_foreign_method arrivent avec leurs producteurs (phases B
+  // et C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
+  [[nodiscard]] Fun* new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee,
+                                  Value this_lexical);
   // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les quatre vecteurs
   // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
   // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.

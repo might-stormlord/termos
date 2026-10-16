@@ -27,9 +27,8 @@ enum class CompileMode : uint8_t {
   Eval,         // eval direct : `var` remontés dans le maillon VARIABLE de l'appelant (tâche 8)
 };
 
-// ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est la machine (tâche 7)
-// et le pont des <script> (phase C) ; retirer cette mention à l'arrivée du
-// premier.
+// Appelant : Vm::eval() (tâche 7) -- elle-même orpheline déclarée jusqu'au
+// pont des <script> (phase C).
 class Compiler {
  public:
   // nullptr sur erreur ; `err` est alors TOUJOURS renseignée. Consulte `in`

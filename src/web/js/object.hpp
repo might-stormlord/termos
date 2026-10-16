@@ -23,9 +23,10 @@ struct Property {
   uint8_t flags;
 };
 
-// ⚠️ ORPHELINE DÉCLARÉE (toute la classe Obj, Arr et Env) : leurs futurs
-// appelants sont la machine (tâche 7) et les bibliothèques (phase B) ; chaque
-// méthode sans appelant de production perd cette mention à l'arrivée du sien.
+// ⚠️ ORPHELINE DÉCLARÉE (set_prototype, prevent_extensions) : la machine
+// (tâche 7) appelle tout le reste d'Obj, Arr et Env ; leur futur appelant est
+// la bibliothèque (phase B : Object.setPrototypeOf / __proto__,
+// Object.preventExtensions) -- retirer cette mention à son arrivée.
 class Obj : public Cell {
  public:
   [[nodiscard]] Obj* prototype() const { return proto_; }
@@ -94,6 +95,13 @@ class Arr final : public Obj {
   [[nodiscard]] bool put_index(Heap& h, uint32_t i, Value v);
   // `a.length = n` : tronque (partie dense ET propriétés indicées >= n).
   [[nodiscard]] bool set_length(Heap& h, uint32_t n);
+  // `delete a[i]` sur la partie DENSE (précondition i < dense().size()) : le
+  // TROU déspécialise la queue -- les éléments i+1… deviennent des propriétés
+  // ordinaires à clé décimale, la partie dense s'arrête à i. `length` ne
+  // change pas. Faux au plafond du tas : la queue peut alors être À MOITIÉ
+  // recopiée (une clé décimale ET sa case dense) ; la lecture prend la case
+  // dense, le script qui l'a demandé est avorté (Abort(Heap)).
+  [[nodiscard]] bool remove_index(Heap& h, uint32_t i);
 
  private:
   friend class Heap;
@@ -127,6 +135,39 @@ class Env final : public Cell {
   EnvKind kind_;
   Obj* objet_;
   Env* parent_;
+};
+
+// LES FORMES DE FONCTION. Une forme entre avec SON producteur.
+enum class FunForm : uint8_t {
+  Script,        // gabarit d'un Chunk + chaîne de portée
+  // Intrinsic (eval) arrive à la tâche 8 ; Native, Bound, ForeignMethod en
+  // phases B et C -- chacune AVEC son producteur.
+};
+
+class Chunk;
+
+// UNE FONCTION. Un Obj (elle porte `prototype` et toute propriété qu'un
+// script lui pose) dont js_type() rend Function PAR TEST DE TYPE (§6.2).
+class Fun final : public Obj {
+ public:
+  [[nodiscard]] FunForm form() const { return form_; }
+  [[nodiscard]] Chunk* chunk() const { return chunk_; }
+  [[nodiscard]] uint32_t gabarit() const { return gabarit_; }
+  [[nodiscard]] Env* scope() const { return scope_; }
+  // FLÉCHÉE : `this` LEXICAL, capturé à la création (Closure).
+  [[nodiscard]] const Value& lexical_this() const { return this_lexical_; }
+
+ private:
+  friend class Heap;
+  Fun(Obj* proto, Chunk* c, uint32_t g, Env* scope, Value this_lex)
+      : Obj(CellKind::Fun, proto), form_(FunForm::Script), chunk_(c), gabarit_(g),
+        scope_(scope), this_lexical_(this_lex) {}
+  ~Fun() = default;   // privé : seul Heap détruit
+  FunForm form_;
+  Chunk* chunk_;
+  uint32_t gabarit_;
+  Env* scope_;
+  Value this_lexical_;
 };
 
 }  // namespace sshos::web::js

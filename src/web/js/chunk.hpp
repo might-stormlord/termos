@@ -35,9 +35,8 @@ class Chunk final : public Cell {
   std::vector<FunctionTemplate> gabarits;   // [0] = le programme lui-même
   // (décalage, ligne) croissants : la ligne d'un pc pour les messages d'erreur.
   std::vector<std::pair<uint32_t, uint32_t>> lignes;
-  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est la machine
-  // (tâche 7), qui situe une erreur d'exécution ; retirer cette mention à son
-  // arrivée.
+  // Appelant : Vm::lever(), qui pose `lineNumber` sur l'erreur qu'elle lève
+  // (§19.1 : la rangée porte le message ET la ligne).
   [[nodiscard]] uint32_t line_of(uint32_t pc) const;
 
  private:

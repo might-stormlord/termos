@@ -2,6 +2,7 @@
 #include "web/js/object.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <string>
 
 #include "web/js/heap.hpp"
@@ -63,6 +64,16 @@ bool parse_array_index(const Str* k, uint32_t& out) {
 }
 
 }  // namespace
+
+// ICI ET NON DANS value.cpp : c'est le seul endroit où Fun est complet ET
+// où la conversion Fun* -> Cell* se voit. Le marqueur lit c_ comme un Cell*.
+Value Value::function(Fun* f) {
+  assert(f != nullptr);
+  Value v;
+  v.t_ = Type::Function;
+  v.c_ = f;
+  return v;
+}
 
 const Property* Obj::find_own(const Str* key) const {
   if (index_.empty()) {
@@ -155,6 +166,18 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
     return false;
   }
   if (i != 0xFFFFFFFFu && length_ < i + 1) length_ = i + 1;
+  return true;
+}
+
+bool Arr::remove_index(Heap& h, uint32_t i) {
+  assert(i < dense_.size());
+  for (size_t j = i + 1; j < dense_.size(); ++j) {
+    const std::string dec = std::to_string(j);
+    const std::u16string wide(dec.begin(), dec.end());
+    Str* key = h.new_string(wide);
+    if (key == nullptr || !add_own(h, key, dense_[j], kDefaultData)) return false;
+  }
+  dense_.resize(i);   // rétrécir ne change pas la capacité : la décharge reste juste
   return true;
 }
 

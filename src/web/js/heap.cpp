@@ -107,6 +107,12 @@ void Heap::detruire(Cell* c) {
       delete a;
       break;
     }
+    case CellKind::Fun: {
+      Fun* f = static_cast<Fun*>(c);
+      octets += f->props_.capacity() * sizeof(Property) + f->index_.capacity() * sizeof(uint32_t);
+      delete f;
+      break;
+    }
     case CellKind::Chunk: {
       Chunk* k = static_cast<Chunk*>(c);
       // Le montant RETENU au scellement, pas les capacités du moment : c'est
@@ -167,6 +173,22 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
         t.trace(p.setter);
       }
       for (const Value& v : a->dense_) t.trace(v);
+      break;
+    }
+    case CellKind::Fun: {
+      // La partie Obj, PUIS ce que la fonction tient en propre : son bytecode,
+      // sa chaîne de portée (la fermeture) et le `this` lexical d'une fléchée.
+      Fun* f = static_cast<Fun*>(c);
+      t.trace(f->proto_);
+      for (const Property& p : f->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      t.trace(f->chunk_);
+      t.trace(f->scope_);
+      t.trace(f->this_lexical_);
       break;
     }
     case CellKind::Chunk: {
@@ -307,6 +329,14 @@ Env* Heap::new_env(EnvKind k, Obj* objet, Env* parent) {
   Env* e = new (mem) Env(k, objet, parent);
   enfiler(e, sizeof(Env));
   return e;
+}
+
+Fun* Heap::new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee, Value this_lexical) {
+  void* mem = allouer(sizeof(Fun));
+  if (mem == nullptr) return nullptr;
+  Fun* f = new (mem) Fun(prototype, c, gabarit, portee, this_lexical);
+  enfiler(f, sizeof(Fun));
+  return f;
 }
 
 Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,

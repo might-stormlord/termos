@@ -7,7 +7,7 @@ namespace sshos::web::js {
 // UNE FORME PAR PRODUCTEUR. Chunk (tâche 6), Fun (tâche 7), Box (phase B) et
 // Regex (satellite R4) entrent ICI avec la tâche qui les alloue : le switch
 // exhaustif de Heap::detruire() refuse alors de compiler sans leur branche.
-enum class CellKind : uint8_t { Str, Env, Obj, Arr, Chunk };
+enum class CellKind : uint8_t { Str, Env, Obj, Arr, Chunk, Fun };
 
 class Heap;
 class Tracer;
@@ -37,6 +37,7 @@ class Cell {
 
 class Str;
 class Obj;
+class Fun;
 
 enum class Type : uint8_t { Undefined, Null, Bool, Number, String, Object, Function };
 
@@ -52,6 +53,7 @@ class Value {
   static Value string(Str* s);     // JAMAIS nullptr (assert en Debug)
   static Value object(Obj* o);     // JAMAIS nullptr ; vaut pour PlainObj et Arr (un Env n'est
                                    // pas une valeur, un Fun passe par Value::function)
+  static Value function(Fun* f);   // JAMAIS nullptr ; défini dans object.cpp, où Fun est complet
 
   [[nodiscard]] constexpr Type js_type() const { return t_; }
   [[nodiscard]] constexpr bool is_undefined() const { return t_ == Type::Undefined; }
@@ -75,7 +77,6 @@ class Value {
   bool operator==(const Value&) const = delete;   // === et == de JS ne sont pas ceux de C++
 
  private:
-  friend class Obj;     // Value::function() vivra dans object.hpp (tâche 7), au plus près de Fun
   Type t_;
   union { Cell* c_; bool b_; double d_; };
 };

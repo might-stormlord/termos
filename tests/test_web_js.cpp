@@ -603,3 +603,16 @@ TEST(web_js_compile_does_not_charge_its_bytecode_twice_when_sealing_the_chunk) {
   CompileError err;
   CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) != nullptr);
 }
+
+// --- LA MACHINE (tâche 7) ------------------------------------------------------
+
+// LE CAS D'OUVERTURE DU MODULE, littéral du §18.5.
+TEST(web_js_eval_adds_two_numbers_without_a_document) {
+  Heap tas;
+  Vm vm(tas);
+  Interrupt in;
+  const Completion c = vm.eval(u"1+2", in);
+  CHECK(c.kind == Completion::Kind::Normal);
+  CHECK(c.value.js_type() == Type::Number);
+  CHECK_EQ(c.value.as_number(), 3.0);
+}

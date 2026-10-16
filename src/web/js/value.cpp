@@ -19,6 +19,7 @@ Value Value::string(Str* s) {
 
 Value Value::object(Obj* o) {
   assert(o != nullptr);
+  assert(o->cell_kind() != CellKind::Fun);   // un Fun passe par Value::function : typeof en dépend
   Value v;
   v.t_ = Type::Object;
   v.c_ = o;

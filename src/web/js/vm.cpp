@@ -1,0 +1,1448 @@
+// src/web/js/vm.cpp -- la machine à pile (§9 de la spec du J3).
+//
+// TROIS ENDROITS PORTENT UN PIÈGE, et une erreur n'y plante pas : elle REJOUE
+// ou PERD un effet de bord en silence -- le point de sûreté (dispatch), l'appel
+// et le retour (push_frame, op_return), et la reprise d'une instruction
+// interrompue en pleine coercition (to_primitive et le registre `recu`).
+//
+// LA RÈGLE DU §9.4, MÉCANIQUEMENT. Une instruction qui doit exécuter du
+// JavaScript (accesseur, valueOf/toString) note son ÉTAPE dans la trame,
+// pousse l'appelé (RetourVers::Recu) et rend Step::Pushed ; la boucle
+// rembobine son pc sur son premier octet. L'appelé rend sa valeur dans `recu`
+// de la trame appelante, et l'instruction, RÉEXÉCUTÉE, reprend à son étape.
+// Une valeur déjà convertie est réécrite EN PLACE dans sa case de pile : la
+// pile l'enracine, et la réexécution la saute.
+//
+// ⚠️ UN APPEL ORDINAIRE (Call, New) N'EST PAS UN APPEL INTERNE : il pousse sa
+// trame (RetourVers::Pile / Construit) et rend Step::Next -- l'appelant
+// CONTINUE après son Call au retour. Rendre Pushed rembobinerait l'appelant
+// sur le Call, qui serait REJOUÉ (décision du contrôleur, tâche 7).
+//
+// ⚠️ `Frame& f = trames_.back()` DEVIENT PENDANTE dès qu'une trame est
+// poussée (le std::vector<Frame> peut réallouer) : aucun gestionnaire ne
+// relit `f` après un appel qui a pu pousser.
+#include "web/js/vm.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <unordered_set>
+
+#include "web/js/compiler.hpp"
+#include "web/js/opcode.hpp"
+
+namespace sshos::web::js {
+
+namespace {
+
+uint32_t lire_u32(const Chunk* c, uint32_t pos) {
+  const uint8_t* p = c->code.data() + pos;
+  return static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 |
+         static_cast<uint32_t>(p[2]) << 16 | static_cast<uint32_t>(p[3]) << 24;
+}
+
+std::u16string large(const std::string& s) { return std::u16string(s.begin(), s.end()); }
+
+// ToString D'UN NOMBRE (ES5.1 §9.8.1, §6.4 de la spec). ⚠️ « les précisions
+// 1 à 17, garder la première qui se relit » N'EST PAS la plus courte : `%.Pg`
+// rend le décimal à P chiffres le plus PROCHE, et l'intervalle d'arrondi d'un
+// double est asymétrique aux puissances de deux (2^-24 sortait sur 17
+// chiffres au lieu de 16). À chaque précision p, TROIS candidats : le mantisse
+// arrondi, puis ses voisins -1 et +1 sur le dernier chiffre ; l'arrondi passe
+// d'abord parce qu'il est le plus proche (celui que §9.8.1 désigne).
+std::u16string nombre_en_texte(double d) {
+  if (std::isnan(d)) return u"NaN";
+  if (d == 0) return u"0";   // -0 aussi (§9.8.1 étape 2)
+  if (std::isinf(d)) return d < 0 ? u"-Infinity" : u"Infinity";
+  const double x = std::fabs(d);
+  std::string chiffres;
+  int n = 0;   // 10^(n-1) <= x < 10^n
+  for (int p = 1; p <= 17 && chiffres.empty(); ++p) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*e", p - 1, x);
+    std::string m;
+    const char* q = buf;
+    for (; *q != '\0' && *q != 'e'; ++q)
+      if (*q != '.') m += *q;
+    const int e = std::atoi(q + 1);
+    const unsigned long long mantisse = std::strtoull(m.c_str(), nullptr, 10);
+    for (const int delta : {0, -1, 1}) {
+      const unsigned long long c = mantisse + static_cast<unsigned long long>(static_cast<long long>(delta));
+      if (c == 0) continue;
+      char cand[64];
+      std::snprintf(cand, sizeof cand, "%llue%d", c, e - (p - 1));
+      if (std::strtod(cand, nullptr) != x) continue;
+      std::string s = std::to_string(c);
+      n = static_cast<int>(s.size()) + e - (p - 1);
+      while (s.size() > 1 && s.back() == '0') s.pop_back();
+      chiffres = s;
+      break;
+    }
+  }
+  const int k = static_cast<int>(chiffres.size());
+  std::string r;
+  if (k <= n && n <= 21) {
+    r = chiffres + std::string(static_cast<size_t>(n - k), '0');
+  } else if (0 < n && n <= 21) {
+    r = chiffres.substr(0, static_cast<size_t>(n)) + "." + chiffres.substr(static_cast<size_t>(n));
+  } else if (-6 < n && n <= 0) {
+    r = "0." + std::string(static_cast<size_t>(-n), '0') + chiffres;
+  } else {
+    const int e = n - 1;
+    r = chiffres.substr(0, 1) + (k > 1 ? "." + chiffres.substr(1) : std::string()) + "e" +
+        (e >= 0 ? "+" : "-") + std::to_string(e >= 0 ? e : -e);
+  }
+  if (d < 0) r = "-" + r;
+  return large(r);
+}
+
+// ToNumber D'UNE CHAÎNE (ES5.1 §9.3.1) : blancs autour, vide -> 0, Infinity
+// signé, hexadécimal sans signe, décimal ; tout le reste -> NaN. La grammaire
+// est VÉRIFIÉE avant strtod, qui accepterait aussi "inf", "nan" et "0x1p3".
+bool blanc(char16_t c) {
+  return c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 0xA0 || c == 0x1680 ||
+         (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F ||
+         c == 0x3000 || c == 0xFEFF;
+}
+
+double texte_en_nombre(std::u16string_view s) {
+  size_t a = 0, b = s.size();
+  while (a < b && blanc(s[a])) ++a;
+  while (b > a && blanc(s[b - 1])) --b;
+  if (a == b) return 0;
+  std::string t;
+  for (size_t i = a; i < b; ++i) {
+    if (s[i] > 127) return std::nan("");
+    t += static_cast<char>(s[i]);
+  }
+  if (t.size() > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) {
+    double v = 0;
+    for (size_t i = 2; i < t.size(); ++i) {
+      const char c = t[i];
+      int h;
+      if (c >= '0' && c <= '9') h = c - '0';
+      else if (c >= 'a' && c <= 'f') h = c - 'a' + 10;
+      else if (c >= 'A' && c <= 'F') h = c - 'A' + 10;
+      else return std::nan("");
+      v = v * 16 + h;
+    }
+    return v;
+  }
+  size_t i = 0;
+  const bool negatif = t[0] == '-';
+  if (t[0] == '+' || t[0] == '-') i = 1;
+  if (t.compare(i, std::string::npos, "Infinity") == 0)
+    return negatif ? -HUGE_VAL : HUGE_VAL;
+  size_t entiers = 0, fraction = 0;
+  while (i < t.size() && t[i] >= '0' && t[i] <= '9') { ++i; ++entiers; }
+  if (i < t.size() && t[i] == '.') {
+    ++i;
+    while (i < t.size() && t[i] >= '0' && t[i] <= '9') { ++i; ++fraction; }
+  }
+  if (entiers + fraction == 0) return std::nan("");
+  if (i < t.size() && (t[i] == 'e' || t[i] == 'E')) {
+    ++i;
+    if (i < t.size() && (t[i] == '+' || t[i] == '-')) ++i;
+    size_t exposant = 0;
+    while (i < t.size() && t[i] >= '0' && t[i] <= '9') { ++i; ++exposant; }
+    if (exposant == 0) return std::nan("");
+  }
+  if (i != t.size()) return std::nan("");
+  return std::strtod(t.c_str(), nullptr);
+}
+
+// ToNumber D'UNE PRIMITIVE. ⚠️ PRÉCONDITION : pas un objet -- ToPrimitive
+// (qui peut appeler du JavaScript) est passé avant, c'est un OPCODE (§9.4).
+double primitive_en_nombre(const Value& v) {
+  switch (v.js_type()) {
+    case Type::Undefined: return std::nan("");
+    case Type::Null: return 0;
+    case Type::Bool: return v.as_bool() ? 1 : 0;
+    case Type::Number: return v.as_number();
+    case Type::String: return texte_en_nombre(v.as_str()->view());
+    case Type::Object:
+    case Type::Function: break;
+  }
+  assert(false && "primitive_en_nombre sur un objet : ToPrimitive n'est pas passé");
+  return std::nan("");
+}
+
+// Un indice de tableau : décimal canonique, < 2^32 - 1 (ES5.1 §15.4).
+bool indice_de_tableau(const Str* k, uint32_t& out) {
+  const size_t n = k->length();
+  if (n == 0 || n > 10) return false;
+  if (n > 1 && k->unit_at(0) == u'0') return false;
+  uint64_t v = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const char16_t c = k->unit_at(i);
+    if (c < u'0' || c > u'9') return false;
+    v = v * 10 + static_cast<uint64_t>(c - u'0');
+  }
+  if (v >= 4294967295ull) return false;
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+bool nombre_indice(double d, uint32_t& out) {
+  if (!(d >= 0 && d < 4294967295.0) || d != std::floor(d)) return false;
+  out = static_cast<uint32_t>(d);
+  return true;
+}
+
+// Une valeur dans un MESSAGE d'erreur (lue en données, sans appeler de JS).
+std::u16string decrire(const Value& v) {
+  switch (v.js_type()) {
+    case Type::Undefined: return u"undefined";
+    case Type::Null: return u"null";
+    case Type::Bool: return v.as_bool() ? u"true" : u"false";
+    case Type::Number: return nombre_en_texte(v.as_number());
+    case Type::String: return u"'" + std::u16string(v.as_str()->view()) + u"'";
+    case Type::Object: return u"un objet";
+    case Type::Function: return u"une fonction";
+  }
+  return u"?";
+}
+
+bool est_fonction(const Value& v) { return v.js_type() == Type::Function; }
+
+}  // namespace
+
+// CE QUE trouver() REND : `prop` est nul pour une propriété VIRTUELLE d'un
+// tableau (`length`, case dense) -- jamais un accesseur, jamais en zone morte.
+struct Vm::Trouve {
+  bool present = false;
+  Value valeur;
+  Property* prop = nullptr;
+  Obj* porteur = nullptr;
+};
+
+// --- construction --------------------------------------------------------------
+
+Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
+  heap_.add_root_source(this);
+  // Tableau LOCAL, pas une table globale : aucun constructeur global (§6.3).
+  const char16_t* const noms[kAtomes] = {
+      u"length", u"prototype", u"constructor", u"message", u"name", u"valueOf",
+      u"toString", u"lineNumber", u"undefined", u"null", u"true", u"false", u"object",
+      u"boolean", u"number", u"string", u"function"};
+  for (size_t i = 0; i < kAtomes; ++i) {
+    atomes_[i] = heap_.intern(noms[i]);
+    if (atomes_[i] == nullptr) naufrage_ = true;
+  }
+  if (naufrage_) return;
+  intr_.object_proto = heap_.new_object(nullptr);
+  if (intr_.object_proto == nullptr) { naufrage_ = true; return; }
+  intr_.function_proto = heap_.new_object(intr_.object_proto);
+  intr_.array_proto = heap_.new_object(intr_.object_proto);
+  global_ = heap_.new_object(intr_.object_proto);
+  if (intr_.function_proto == nullptr || intr_.array_proto == nullptr || global_ == nullptr) {
+    naufrage_ = true;
+    return;
+  }
+  env_global_ = heap_.new_env(EnvKind::Global, global_, nullptr);
+  if (env_global_ == nullptr) { naufrage_ = true; return; }
+  // LES TROIS VALEURS DE L'OBJET GLOBAL (ES5.1 §15.1.1) : sans elles,
+  // `undefined.x` lèverait une ReferenceError au lieu d'une TypeError, et
+  // `x == undefined` ne se compilerait pas en ce qu'il veut dire. Ni
+  // inscriptibles, ni énumérables, ni configurables.
+  Str* nan = heap_.intern(u"NaN");
+  Str* infini = heap_.intern(u"Infinity");
+  if (nan == nullptr || infini == nullptr ||
+      !global_->add_own(heap_, atomes_[kUndefined], Value::undefined(), 0) ||
+      !global_->add_own(heap_, nan, Value::number(std::nan("")), 0) ||
+      !global_->add_own(heap_, infini, Value::number(HUGE_VAL), 0)) {
+    naufrage_ = true;
+    return;
+  }
+  const char16_t* const erreurs[] = {u"Error", u"TypeError", u"RangeError", u"SyntaxError",
+                                     u"ReferenceError", u"EvalError", u"URIError"};
+  static_assert(std::size(erreurs) == static_cast<size_t>(ErrorKind::kCount));
+  for (size_t i = 0; i < std::size(erreurs); ++i) {
+    // Error.prototype hérite d'Object.prototype ; les six autres, d'Error.prototype.
+    Obj* parent = i == 0 ? intr_.object_proto : intr_.error_proto[0];
+    PlainObj* p = heap_.new_object(parent);
+    Str* nom = heap_.new_string(erreurs[i]);
+    if (p == nullptr || nom == nullptr ||
+        !p->add_own(heap_, atomes_[kName], Value::string(nom), kWritable | kConfigurable)) {
+      naufrage_ = true;
+      return;
+    }
+    intr_.error_proto[i] = p;
+  }
+}
+
+Vm::~Vm() { heap_.remove_root_source(this); }
+
+void Vm::trace_roots(Tracer& t) {
+  for (uint32_t i = 0; i < sp_; ++i) t.trace(pile_[i]);
+  for (const Frame& f : trames_) {
+    t.trace(f.chunk);
+    t.trace(f.env);
+    t.trace(f.env_variables);
+    t.trace(f.this_v);
+    t.trace(f.callee);
+    t.trace(f.recu);
+    t.trace(f.completion);
+  }
+  t.trace(exception_);
+  t.trace(resultat_);
+  t.trace(global_);
+  t.trace(env_global_);
+  t.trace(intr_.object_proto);
+  t.trace(intr_.function_proto);
+  t.trace(intr_.array_proto);
+  for (Obj* p : intr_.error_proto) t.trace(p);
+  t.trace(programme_);
+  for (Str* a : atomes_) t.trace(a);
+}
+
+void Vm::abandon() {
+  trames_.clear();
+  sp_ = 0;
+  exception_ = Value();
+  exception_en_vol_ = false;
+  programme_ = nullptr;
+}
+
+Value Vm::objet(Obj* o) const {
+  if (o->cell_kind() == CellKind::Fun) return Value::function(static_cast<Fun*>(o));
+  return Value::object(o);
+}
+
+Value Vm::make_error(ErrorKind k, std::u16string_view message) {
+  if (naufrage_) return Value();
+  PlainObj* o = heap_.new_object(intr_.error_proto[static_cast<size_t>(k)]);
+  if (o == nullptr) return Value();
+  Str* m = heap_.new_string(message);
+  if (m == nullptr || !o->add_own(heap_, atomes_[kMessage], Value::string(m), kWritable | kConfigurable))
+    return Value();
+  return Value::object(o);
+}
+
+// --- eval, resume --------------------------------------------------------------
+
+Completion Vm::eval(std::u16string_view source, Interrupt& in) {
+  if (in_flight()) abandon();
+  if (naufrage_) return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
+  steps_ = 0;
+  cause_ = AbortCause::None;
+  resultat_ = Value();
+  CompileError err;
+  Chunk* c = Compiler::compile(heap_, source, CompileMode::Program, in, err);
+  if (c == nullptr) {
+    // Une compilation n'est PAS reprenable (§8) : rien n'est en vol.
+    if (err.interrupted) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+    const Value e = make_error(ErrorKind::SyntaxError, err.message);
+    if (e.is_undefined() ||
+        !e.as_obj()->add_own(heap_, atomes_[kLineNumber], Value::number(err.line), kWritable | kConfigurable))
+      return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
+    return Completion{Completion::Kind::Throw, e, AbortCause::None};
+  }
+  programme_ = c;   // ENRACINÉ avant toute instruction (compiler.hpp)
+  if (!remonter_programme(c)) {
+    programme_ = nullptr;
+    return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
+  }
+  Frame f;
+  f.chunk = c;
+  f.pc = c->gabarits[0].entree;
+  f.env = env_global_;
+  f.env_variables = env_global_;
+  f.this_v = Value::object(global_);
+  f.retour = RetourVers::Fin;
+  f.base_pile = 0;
+  sp_ = 0;
+  trames_.push_back(f);
+  return conclure(dispatch(in));
+}
+
+Completion Vm::resume(Interrupt& in) {
+  if (!in_flight()) return Completion{};
+  return conclure(dispatch(in));
+}
+
+Completion Vm::conclure(Step st) {
+  switch (st) {
+    case Step::Returned: {
+      Completion c{Completion::Kind::Normal, resultat_, AbortCause::None};
+      resultat_ = Value();
+      programme_ = nullptr;
+      return c;
+    }
+    case Step::Threw: {
+      Completion c{Completion::Kind::Throw, exception_, AbortCause::None};
+      abandon();
+      return c;
+    }
+    case Step::Interrupted:
+      return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};   // RESTE en vol
+    case Step::Aborted: {
+      Completion c{Completion::Kind::Abort, Value(), cause_};
+      abandon();
+      return c;
+    }
+    case Step::Next:
+    case Step::Pushed: break;
+  }
+  assert(false && "dispatch() ne rend ni Next ni Pushed");
+  abandon();
+  return Completion{Completion::Kind::Abort, Value(), AbortCause::None};
+}
+
+// LA REMONTÉE DU PROGRAMME (ES5.1 §10.5) dans l'objet GLOBAL : fonctions
+// d'abord, puis les `var` absentes (chaîne de prototypes comprise : une
+// propriété héritée n'est pas redéclarée). Liaisons NON configurables.
+bool Vm::remonter_programme(Chunk* c) {
+  const FunctionTemplate& g = c->gabarits[0];
+  for (uint32_t gi : g.fonctions) {
+    Fun* fn = creer_fonction(c, gi, env_global_, Value());
+    if (fn == nullptr) return false;
+    Str* nom = c->gabarits[gi].nom;
+    if (Property* p = global_->find_own(nom)) {
+      p->value = Value::function(fn);
+      p->getter = p->setter = Value();
+      p->flags = static_cast<uint8_t>(kWritable | kEnumerable | (p->flags & kConfigurable));
+    } else if (!global_->add_own(heap_, nom, Value::function(fn), kWritable | kEnumerable)) {
+      return false;
+    }
+  }
+  for (Str* nom : g.vars) {
+    if (trouver(global_, nom, true).present) continue;
+    if (!global_->add_own(heap_, nom, Value(), kWritable | kEnumerable)) return false;
+  }
+  return true;
+}
+
+// --- le point de sûreté --------------------------------------------------------
+
+// LE POINT DE SÛRETÉ -- LE SEUL DE L'EXÉCUTION (§9.2).
+Step Vm::dispatch(Interrupt& in) {
+  Heap::Execution ex(heap_);       // collect_when_idle() refuse pendant ce temps
+  for (;;) {
+    in.poll();
+    ++safepoints_;
+    if (heap_.pressure()) heap_.collect_garbage();   // AVANT le test d'arrêt : un
+    if (in.stopped()) return Step::Interrupted;      // script coupé laisse un tas propre
+    if (++steps_ > max_steps_) {
+      cause_ = AbortCause::Steps;
+      return Step::Aborted;
+    }
+    Frame& f = trames_.back();
+    const uint32_t pc_instr = f.pc;
+    assert(pc_instr < f.chunk->code.size());
+    const Op op = static_cast<Op>(f.chunk->code[f.pc]);
+    f.pc += static_cast<uint32_t>(op_length(op));
+    ip_ = pc_instr;
+    const Step st = executer(op);
+    switch (st) {
+      case Step::Next:
+        trames_.back().etape = 0;   // ⚠️ trames_.back() : `f` peut avoir été poussée/dépilée
+        break;
+      case Step::Pushed:
+        // L'instruction qui a poussé RÉEXÉCUTERA : rembobiner la trame APPELANTE
+        // (l'avant-dernière désormais) sur le premier octet de l'instruction.
+        trames_[trames_.size() - 2].pc = pc_instr;
+        break;
+      case Step::Returned:
+        // ⚠️ PAS de `etape = 0` : l'appelant d'un appel INTERNE réexécute son
+        // instruction avec son étape INTACTE (le seul cas où elle survit).
+        if (trames_.empty()) return Step::Returned;  // la trame Fin est partie
+        break;
+      case Step::Threw:
+        // Tâche 9 : chercher un gestionnaire. En tâche 7 : pas de try, donc on rend.
+        return Step::Threw;
+      case Step::Interrupted:
+      case Step::Aborted:
+        if (!trames_.empty()) trames_.back().pc = pc_instr;   // reprendre ICI
+        return st;
+    }
+  }
+}
+
+// --- l'appel et le retour ------------------------------------------------------
+
+// L'APPEL. `argv` est l'indice de la PREMIÈRE case d'argument dans la pile.
+Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers retour,
+                          uint32_t dest) {
+  if (trames_.size() >= kMaxStack / 2 || sp_ + 64 >= kMaxStack) return Empile::Profondeur;
+  Chunk* ch = f->chunk();
+  const FunctionTemplate& g = ch->gabarits[f->gabarit()];
+  Env* env = heap_.new_env(EnvKind::Declarative, nullptr, f->scope());
+  if (env == nullptr) return Empile::Tas;
+  Obj* liaisons = env->object();
+  // LA REMONTÉE (ES5.1 §10.5), dans CET ORDRE : paramètres, puis fonctions,
+  // puis var -- un `var` homonyme d'un paramètre ne l'écrase PAS. Liaisons
+  // kWritable | kEnumerable, NON configurables (§5.4 : `delete` rend faux).
+  const uint8_t drapeaux = kWritable | kEnumerable;
+  for (size_t i = 0; i < g.parametres.size(); ++i) {
+    const Value v = i < argc ? pile_[argv + i] : Value::undefined();
+    if (Property* p = liaisons->find_own(g.parametres[i])) p->value = v;   // doublon : le DERNIER gagne
+    else if (!liaisons->add_own(heap_, g.parametres[i], v, drapeaux)) return Empile::Tas;
+  }
+  for (uint32_t gi : g.fonctions) {
+    Fun* fn = creer_fonction(ch, gi, env, Value());
+    if (fn == nullptr) return Empile::Tas;
+    Str* nom = ch->gabarits[gi].nom;
+    if (Property* p = liaisons->find_own(nom)) p->value = Value::function(fn);   // l'emporte sur un paramètre
+    else if (!liaisons->add_own(heap_, nom, Value::function(fn), drapeaux)) return Empile::Tas;
+  }
+  for (Str* nom : g.vars)
+    if (liaisons->find_own(nom) == nullptr && !liaisons->add_own(heap_, nom, Value(), drapeaux))
+      return Empile::Tas;
+  Frame nf;
+  nf.chunk = ch;
+  nf.pc = g.entree;
+  nf.env = env;
+  // ⚠️ Une primitive reste primitive (l'enveloppe de ToObject arrive en phase B).
+  nf.this_v = (g.flags & kFunArrow) ? f->lexical_this()
+              : (this_v.is_nullish() ? Value::object(global_) : this_v);   // non strict, §5.3
+  nf.callee = f;
+  nf.retour = retour;
+  nf.dest = dest;
+  nf.base_pile = sp_;
+  nf.env_variables = env;
+  trames_.push_back(nf);
+  return Empile::Ok;
+}
+
+// LE RETOUR (opcode Return) -- l'autre moitié du §9.4.
+Step Vm::op_return() {
+  const Value v = pile_[--sp_];
+  const Frame fini = trames_.back();
+  trames_.pop_back();
+  sp_ = fini.base_pile;
+  switch (fini.retour) {
+    case RetourVers::Pile:
+      pile_[fini.dest] = v;
+      sp_ = fini.dest + 1;
+      return Step::Returned;
+    case RetourVers::Construit:
+      pile_[fini.dest] = v.is_object() ? v : fini.this_v;
+      sp_ = fini.dest + 1;
+      return Step::Returned;
+    case RetourVers::Recu:
+      // L'appelant RÉEXÉCUTE son instruction (son pc a été rembobiné quand il a
+      // poussé) ; il lit `recu` à son étape.
+      trames_.back().recu = v;
+      return Step::Returned;
+    case RetourVers::Fin:
+      // INACCESSIBLE : `return` hors d'une fonction est une erreur PRÉCOCE, la
+      // trame Fin sort par End. ⚠️ trames_ est VIDE ici -- jamais back().
+      assert(false && "Return dans la trame du programme");
+      resultat_ = v;
+      return Step::Returned;
+  }
+  return Step::Returned;
+}
+
+Step Vm::tas_epuise() {
+  cause_ = AbortCause::Heap;
+  return Step::Aborted;
+}
+
+Step Vm::echec_empile(Empile e) {
+  if (e == Empile::Profondeur) return lever(ErrorKind::RangeError, u"pile d'exécution épuisée");
+  return tas_epuise();
+}
+
+Step Vm::lever(ErrorKind k, std::u16string_view message) {
+  const Value e = make_error(k, message);
+  if (e.is_undefined()) return tas_epuise();
+  // LA LIGNE DE L'INSTRUCTION QUI LÈVE (§19.1 : la rangée porte le message ET
+  // la ligne). `lineNumber`, le nom que Firefox donne à la même donnée.
+  if (!trames_.empty()) {
+    const uint32_t ligne = trames_.back().chunk->line_of(ip_);
+    if (!e.as_obj()->add_own(heap_, atomes_[kLineNumber], Value::number(ligne), kWritable | kConfigurable))
+      return tas_epuise();
+  }
+  exception_ = e;
+  exception_en_vol_ = true;
+  return Step::Threw;
+}
+
+// UN APPEL INTERNE (§9.4) : l'étape est posée AVANT de pousser (`f` pendrait
+// après), l'appelé ne prend RIEN sur la pile de l'appelant (base_pile = sp_).
+Step Vm::appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc, uint32_t etape) {
+  trames_.back().etape = etape;
+  const Empile e = push_frame(static_cast<Fun*>(fn.as_obj()), this_v, argv, argc, RetourVers::Recu, 0);
+  if (e != Empile::Ok) return echec_empile(e);
+  return Step::Pushed;
+}
+
+// UNE FERMETURE. Une expression de fonction NOMMÉE lie son nom dans un
+// maillon à elle, entre sa portée et son corps (ES5.1 §13) ; une fonction
+// non fléchée reçoit son `prototype` (dont `constructor` la désigne).
+Fun* Vm::creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v) {
+  const FunctionTemplate& t = c->gabarits[g];
+  const bool fleche = (t.flags & kFunArrow) != 0;
+  Env* scope = portee;
+  if ((t.flags & kFunExpression) && t.nom != nullptr && !fleche) {
+    scope = heap_.new_env(EnvKind::Declarative, nullptr, portee);
+    if (scope == nullptr) return nullptr;
+  }
+  Fun* f = heap_.new_function(intr_.function_proto, c, g, scope, fleche ? this_v : Value());
+  if (f == nullptr) return nullptr;
+  if (scope != portee && !scope->object()->add_own(heap_, t.nom, Value::function(f), 0)) return nullptr;
+  if (!fleche) {
+    PlainObj* proto = heap_.new_object(intr_.object_proto);
+    if (proto == nullptr ||
+        !proto->add_own(heap_, atomes_[kConstructor], Value::function(f), kWritable | kConfigurable) ||
+        !f->add_own(heap_, atomes_[kPrototype], Value::object(proto), kWritable))
+      return nullptr;
+  }
+  return f;
+}
+
+// --- propriétés ----------------------------------------------------------------
+
+// [[GetProperty]] sans appeler de JavaScript. `chaine` : avec les prototypes.
+Vm::Trouve Vm::trouver(Obj* o, const Str* cle, bool chaine) {
+  for (Obj* x = o; x != nullptr; x = chaine ? x->prototype() : nullptr) {
+    if (x->cell_kind() == CellKind::Arr) {
+      Arr* a = static_cast<Arr*>(x);
+      if (same_text(cle, atomes_[kLength])) return Trouve{true, Value::number(a->length()), nullptr, x};
+      uint32_t i = 0;
+      if (indice_de_tableau(cle, i) && i < a->dense().size()) return Trouve{true, a->dense()[i], nullptr, x};
+    }
+    if (Property* p = x->find_own(cle)) return Trouve{true, p->value, p, x};
+  }
+  return Trouve{};
+}
+
+// [[Get]] : rend Next et `out`, ou Pushed si un accesseur est en vol (il
+// rendra dans `recu` ; l'appelant le lira à l'étape `etape_appel`).
+// ⚠️ SUR UNE PRIMITIVE, AUCUNE ENVELOPPE (§6.2) : une chaîne répond à `length`
+// et à ses indices en direct, le reste se cherche sur Object.prototype
+// (String.prototype arrive en phase B) avec `this` = la primitive.
+Step Vm::lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out) {
+  Obj* o = nullptr;
+  if (base.is_nullish()) {
+    return lever(ErrorKind::TypeError, u"impossible de lire " + std::u16string(cle->view()) + u" de " +
+                                           decrire(base));
+  }
+  if (base.is_string()) {
+    const Str* s = base.as_str();
+    if (same_text(cle, atomes_[kLength])) {
+      out = Value::number(static_cast<double>(s->length()));
+      return Step::Next;
+    }
+    uint32_t i = 0;
+    if (indice_de_tableau(cle, i) && i < s->length()) {
+      const char16_t u = s->unit_at(i);
+      Str* r = heap_.new_string(std::u16string_view(&u, 1));
+      if (r == nullptr) return tas_epuise();
+      out = Value::string(r);
+      return Step::Next;
+    }
+    o = intr_.object_proto;
+  } else if (!base.is_object()) {
+    o = intr_.object_proto;
+  } else {
+    o = base.as_obj();
+  }
+  const Trouve t = trouver(o, cle, true);
+  if (!t.present) {
+    out = Value();
+    return Step::Next;
+  }
+  if (t.prop != nullptr && (t.prop->flags & kAccessor)) {
+    if (est_fonction(t.prop->getter)) return appel_interne(t.prop->getter, base, sp_, 0, etape_appel);
+    out = Value();
+    return Step::Next;
+  }
+  if (t.prop != nullptr && (t.prop->flags & kUninit))
+    return lever(ErrorKind::ReferenceError, std::u16string(cle->view()) + u" n'est pas initialisé");
+  out = t.valeur;
+  return Step::Next;
+}
+
+// [[Put]] de la case `slot_v` sur `o` (non strict : un refus est SILENCIEUX).
+// Rend Next, ou Pushed si un mutateur est en vol (l'étape `etape_appel`).
+Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32_t etape_appel) {
+  const Value v = pile_[slot_v];
+  if (o->cell_kind() == CellKind::Arr) {
+    Arr* a = static_cast<Arr*>(o);
+    if (same_text(cle, atomes_[kLength])) {
+      // ⚠️ Un objet n'est PAS converti ici (ToNumber pourrait appeler du JS) :
+      // refusé nommément, comme une longueur invalide.
+      const double d = v.is_object() ? std::nan("") : primitive_en_nombre(v);
+      const uint32_t n = to_uint32(d);
+      if (static_cast<double>(n) != d) return lever(ErrorKind::RangeError, u"longueur de tableau invalide");
+      const bool entier = a->set_length(heap_, n);   // faux : arrêté par un indice non configurable
+      (void)entier;                                   // -- silencieux en non strict
+      return Step::Next;
+    }
+    uint32_t i = 0;
+    if (indice_de_tableau(cle, i) && (i < a->dense().size() || a->find_own(cle) == nullptr)) {
+      if (i >= a->dense().size() && !a->extensible()) return Step::Next;
+      if (!a->put_index(heap_, i, v)) return tas_epuise();
+      return Step::Next;
+    }
+  }
+  if (Property* p = o->find_own(cle)) {
+    if (p->flags & kAccessor) {
+      if (est_fonction(p->setter)) return appel_interne(p->setter, receveur, slot_v, 1, etape_appel);
+      return Step::Next;
+    }
+    if (p->flags & kUninit)
+      return lever(ErrorKind::ReferenceError, std::u16string(cle->view()) + u" n'est pas initialisé");
+    if (p->flags & kWritable) p->value = v;
+    return Step::Next;
+  }
+  const Trouve t = trouver(o->prototype(), cle, true);
+  if (t.present && t.prop != nullptr) {
+    if (t.prop->flags & kAccessor) {
+      if (est_fonction(t.prop->setter)) return appel_interne(t.prop->setter, receveur, slot_v, 1, etape_appel);
+      return Step::Next;
+    }
+    if (!(t.prop->flags & kWritable)) return Step::Next;
+  }
+  if (!o->extensible()) return Step::Next;
+  if (!o->add_own(heap_, cle, v, kDefaultData)) {
+    if (o->own_count() >= Obj::kMaxOwnProperties) return lever(ErrorKind::RangeError, u"trop de propriétés sur un objet");
+    return tas_epuise();
+  }
+  return Step::Next;
+}
+
+// [[Delete]] : 1 = vrai, 0 = faux (non configurable), -1 = plafond du tas.
+int Vm::supprimer(Obj* o, Str* cle) {
+  if (o->cell_kind() == CellKind::Arr) {
+    Arr* a = static_cast<Arr*>(o);
+    if (same_text(cle, atomes_[kLength])) return 0;
+    uint32_t i = 0;
+    if (indice_de_tableau(cle, i) && i < a->dense().size()) return a->remove_index(heap_, i) ? 1 : -1;
+  }
+  if (o->find_own(cle) == nullptr) return 1;
+  return o->remove_own(cle) ? 1 : 0;
+}
+
+Str* Vm::en_chaine(const Value& v) {
+  switch (v.js_type()) {
+    case Type::Undefined: return atomes_[kUndefined];
+    case Type::Null: return atomes_[kNull];
+    case Type::Bool: return atomes_[v.as_bool() ? kTrue : kFalse];
+    case Type::Number: return heap_.new_string(nombre_en_texte(v.as_number()));
+    case Type::String: return v.as_str();
+    case Type::Object:
+    case Type::Function: break;
+  }
+  assert(false && "en_chaine sur un objet : ToPrimitive n'est pas passé");
+  return nullptr;
+}
+
+Value Vm::typeof_de(const Value& v) {
+  switch (v.js_type()) {
+    case Type::Undefined: return Value::string(atomes_[kUndefined]);
+    case Type::Null:
+    case Type::Object: return Value::string(atomes_[kObject]);
+    case Type::Bool: return Value::string(atomes_[kBoolean]);
+    case Type::Number: return Value::string(atomes_[kNumber]);
+    case Type::String: return Value::string(atomes_[kString]);
+    case Type::Function: return Value::string(atomes_[kFunction]);
+  }
+  return Value::string(atomes_[kUndefined]);
+}
+
+// ToPrimitive DE LA CASE `slot` (ES5.1 §8.12.8 et §9.1), ÉCRITE EN PLACE.
+// Étapes : 0 = rien d'essayé ; 1 = premier essai (valueOf, ou toString si
+// hint_string) en vol ; 2 = second essai en vol.
+// ⚠️ UNE INSTRUCTION QUI CONVERTIT DEUX OPÉRANDES (Add, Lt…) CODE L'ÉTAPE PAR
+// OPÉRANDE : étapes 0-2 pour le premier, 3-5 pour le second -- c'est ce qui
+// garantit l'ordre de la SOURCE (D.2 m26) et qu'une conversion déjà faite
+// n'est jamais rejouée.
+// ⚠️ ÉCART DÉCLARÉ : un valueOf/toString défini par ACCESSEUR n'est pas
+// appelé (il compterait comme non appelable) -- l'appeler demanderait une
+// étape de plus par essai. Object.prototype les porte en DONNÉES (phase B).
+Step Vm::to_primitive(uint32_t slot, bool hint_string) {
+  Frame& f = trames_.back();
+  if (!pile_[slot].is_object()) return Step::Next;
+  const uint32_t locale = f.etape % 3;
+  if (locale == 1 || locale == 2) {
+    // RETOUR D'UN ESSAI : si c'est une primitive, l'écrire EN PLACE.
+    if (!f.recu.is_object()) {
+      pile_[slot] = f.recu;
+      f.recu = Value();
+      return Step::Next;
+    }
+    f.recu = Value();
+    if (locale == 2) return lever(ErrorKind::TypeError, u"conversion en primitive impossible");
+  }
+  // Prochain essai : valueOf puis toString (ou l'inverse si hint_string) ;
+  // un essai non appelable passe au suivant SANS appel.
+  for (bool premier = (locale == 0);; premier = false) {
+    const Atome nom = (premier != hint_string) ? kValueOf : kToString;
+    const Trouve t = trouver(pile_[slot].as_obj(), atomes_[nom], true);
+    const Value m = (t.present && !(t.prop != nullptr && (t.prop->flags & (kAccessor | kUninit)))) ? t.valeur
+                                                                                                   : Value();
+    if (est_fonction(m)) {
+      const uint32_t etape = (f.etape - locale) + (premier ? 1u : 2u);
+      return appel_interne(m, pile_[slot], sp_, 0, etape);   // `f` pend après : rien après
+    }
+    if (!premier) return lever(ErrorKind::TypeError, u"conversion en primitive impossible");
+  }
+}
+
+// --- les gestionnaires ----------------------------------------------------------
+
+// GetName, GetNameCall, TypeofName. Recherche par NATURE de maillon (§5.4) :
+// déclaratif -> propriété PROPRE seule ; global et `with` -> avec prototypes.
+Step Vm::op_nom(Op op, Str* nom) {
+  Frame& f = trames_.back();
+  Env* ou = nullptr;
+  Trouve t;
+  for (Env* e = f.env; e != nullptr; e = e->parent()) {
+    t = trouver(e->object(), nom, e->env_kind() != EnvKind::Declarative);
+    if (t.present) {
+      ou = e;
+      break;
+    }
+  }
+  Value v;
+  if (f.etape == 1) {
+    // Retour de l'accesseur : la valeur est dans `recu` (la résolution
+    // ci-dessus ne sert plus qu'au `this` de GetNameCall).
+    v = f.recu;
+    f.recu = Value();
+  } else if (ou == nullptr) {
+    if (op == Op::TypeofName) {
+      pile_[sp_++] = Value::string(atomes_[kUndefined]);
+      return Step::Next;
+    }
+    return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas défini");
+  } else if (t.prop != nullptr && (t.prop->flags & kUninit)) {
+    return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
+  } else if (t.prop != nullptr && (t.prop->flags & kAccessor)) {
+    if (est_fonction(t.prop->getter)) return appel_interne(t.prop->getter, objet(ou->object()), sp_, 0, 1);
+    v = Value();
+  } else {
+    v = t.valeur;
+  }
+  switch (op) {
+    case Op::TypeofName: pile_[sp_++] = typeof_de(v); break;
+    case Op::GetNameCall:
+      pile_[sp_++] = v;
+      // `with (o) { f() }` : `this` = o (le maillon `with` arrive à la tâche 8).
+      pile_[sp_++] = (ou != nullptr && ou->env_kind() == EnvKind::With) ? objet(ou->object()) : Value();
+      break;
+    default: pile_[sp_++] = v; break;
+  }
+  return Step::Next;
+}
+
+// SetName : v -> v. Introuvable : crée une globale (non strict, §5.3).
+Step Vm::op_set_name(Str* nom) {
+  Frame& f = trames_.back();
+  if (f.etape == 1) {   // le mutateur est revenu ; la valeur est restée sur la pile
+    f.recu = Value();
+    return Step::Next;
+  }
+  for (Env* e = f.env; e != nullptr; e = e->parent()) {
+    Obj* o = e->object();
+    if (e->env_kind() == EnvKind::Declarative) {
+      if (Property* p = o->find_own(nom)) {
+        if (p->flags & kUninit)
+          return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
+        if (p->flags & kWritable) p->value = pile_[sp_ - 1];   // non inscriptible : ignoré (non strict)
+        return Step::Next;
+      }
+      continue;
+    }
+    if (trouver(o, nom, true).present) return ecrire(o, nom, sp_ - 1, objet(o), 1);
+  }
+  return ecrire(global_, nom, sp_ - 1, Value::object(global_), 1);
+}
+
+// GetElem (o k -> v), SetElem (o k v -> v), DeleteElem (o k -> b). La clé
+// calculée est convertie EN PLACE (ToPrimitive, indication chaîne) aux étapes
+// 0-2 ; l'étape 3 la dit faite ; l'étape 4 attend un accesseur.
+Step Vm::op_elem(Op op) {
+  const uint32_t base = (op == Op::SetElem) ? sp_ - 3 : sp_ - 2;
+  const uint32_t kslot = base + 1;
+  if (trames_.back().etape == 4) {
+    Frame& f = trames_.back();
+    if (op == Op::GetElem) pile_[base] = f.recu;
+    else pile_[base] = pile_[sp_ - 1];
+    f.recu = Value();
+    sp_ = base + 1;
+    return Step::Next;
+  }
+  const Value o = pile_[base];
+  if (o.is_nullish()) {
+    const std::u16string k = pile_[kslot].is_object() ? std::u16string(u"une propriété") : decrire(pile_[kslot]);
+    if (op == Op::GetElem) return lever(ErrorKind::TypeError, u"impossible de lire " + k + u" de " + decrire(o));
+    if (op == Op::SetElem) return lever(ErrorKind::TypeError, u"impossible d'écrire " + k + u" sur " + decrire(o));
+    return lever(ErrorKind::TypeError, u"impossible de supprimer " + k + u" de " + decrire(o));
+  }
+  if (trames_.back().etape < 3) {
+    const Step st = to_primitive(kslot, true);
+    if (st != Step::Next) return st;
+    trames_.back().etape = 3;
+  }
+  const Value k = pile_[kslot];
+  // LE CHEMIN DIRECT : un tableau indexé par un nombre, dans sa partie dense.
+  uint32_t i = 0;
+  if (o.is_object() && o.as_obj()->cell_kind() == CellKind::Arr && k.is_number() &&
+      nombre_indice(k.as_number(), i)) {
+    Arr* a = static_cast<Arr*>(o.as_obj());
+    if (i < a->dense().size() && op != Op::DeleteElem) {
+      if (op == Op::GetElem) pile_[base] = a->dense()[i];
+      else a->dense()[i] = pile_[sp_ - 1], pile_[base] = pile_[sp_ - 1];
+      sp_ = base + 1;
+      return Step::Next;
+    }
+  }
+  Str* cle = en_chaine(k);
+  if (cle == nullptr) return tas_epuise();
+  switch (op) {
+    case Op::GetElem: {
+      Value out;
+      const Step st = lire(o, cle, 4, out);
+      if (st != Step::Next) return st;
+      pile_[base] = out;
+      break;
+    }
+    case Op::SetElem: {
+      if (o.is_object()) {
+        const Step st = ecrire(o.as_obj(), cle, sp_ - 1, o, 4);
+        if (st != Step::Next) return st;
+      }
+      pile_[base] = pile_[sp_ - 1];   // une primitive : écriture ignorée (non strict)
+      break;
+    }
+    default: {
+      bool r = true;
+      if (o.is_object()) {
+        const int s = supprimer(o.as_obj(), cle);
+        if (s < 0) return tas_epuise();
+        r = s == 1;
+      }
+      pile_[base] = Value::boolean(r);
+      break;
+    }
+  }
+  sp_ = base + 1;
+  return Step::Next;
+}
+
+// LES OPÉRATEURS À DEUX OPÉRANDES QUI CONVERTISSENT : ToPrimitive de la
+// GAUCHE (étapes 0-2) PUIS de la DROITE (3-5) -- l'ordre de la SOURCE, y
+// compris pour `>` et `<=` (D.2 m26 : `a > b` n'est PAS « b < a » évalué).
+Step Vm::op_binaire(Op op) {
+  const uint32_t ga = sp_ - 2, dr = sp_ - 1;
+  if (trames_.back().etape < 3) {
+    const Step st = to_primitive(ga, false);
+    if (st != Step::Next) return st;
+    trames_.back().etape = 3;
+  }
+  {
+    const Step st = to_primitive(dr, false);
+    if (st != Step::Next) return st;
+  }
+  const Value x = pile_[ga], y = pile_[dr];
+  Value r;
+  if (op == Op::Add && (x.is_string() || y.is_string())) {
+    Str* sx = en_chaine(x);
+    Str* sy = sx == nullptr ? nullptr : en_chaine(y);
+    if (sx == nullptr || sy == nullptr) return tas_epuise();
+    if (sx->length() + sy->length() > Str::kMaxLength)
+      return lever(ErrorKind::RangeError, u"chaîne trop longue");
+    std::u16string s;
+    s.reserve(sx->length() + sy->length());
+    s.append(sx->view());
+    s.append(sy->view());
+    Str* z = heap_.new_string(s);
+    if (z == nullptr) return tas_epuise();
+    r = Value::string(z);
+  } else if ((op == Op::Lt || op == Op::Gt || op == Op::Le || op == Op::Ge) && x.is_string() && y.is_string()) {
+    const std::u16string_view a = x.as_str()->view(), b = y.as_str()->view();   // unités de code
+    const int c = a.compare(b);
+    r = Value::boolean(op == Op::Lt ? c < 0 : op == Op::Gt ? c > 0 : op == Op::Le ? c <= 0 : c >= 0);
+  } else {
+    const double a = primitive_en_nombre(x), b = primitive_en_nombre(y);
+    const uint32_t s = to_uint32(b) & 31u;
+    switch (op) {
+      case Op::Add: r = Value::number(a + b); break;
+      case Op::Sub: r = Value::number(a - b); break;
+      case Op::Mul: r = Value::number(a * b); break;
+      case Op::Div: r = Value::number(a / b); break;
+      case Op::Mod: r = Value::number(std::fmod(a, b)); break;
+      case Op::Shl:
+        r = Value::number(static_cast<int32_t>(static_cast<uint32_t>(to_int32(a)) << s));
+        break;
+      case Op::Shr: r = Value::number(to_int32(a) >> s); break;
+      case Op::Ushr: r = Value::number(to_uint32(a) >> s); break;
+      case Op::BitAnd: r = Value::number(to_int32(a) & to_int32(b)); break;
+      case Op::BitOr: r = Value::number(to_int32(a) | to_int32(b)); break;
+      case Op::BitXor: r = Value::number(to_int32(a) ^ to_int32(b)); break;
+      // NaN : les quatre rendent faux -- la comparaison IEEE le fait.
+      case Op::Lt: r = Value::boolean(a < b); break;
+      case Op::Gt: r = Value::boolean(a > b); break;
+      case Op::Le: r = Value::boolean(a <= b); break;
+      case Op::Ge: r = Value::boolean(a >= b); break;
+      default: assert(false && "op_binaire : opcode inattendu"); break;
+    }
+  }
+  pile_[ga] = r;
+  --sp_;
+  return Step::Next;
+}
+
+// == et != (ES5.1 §11.9.3). Au plus UNE conversion d'objet a lieu (un objet
+// face à un nombre ou une chaîne ; deux objets se comparent par identité) :
+// les étapes 0-2 suffisent. Un booléen devient un nombre EN PLACE.
+Step Vm::op_egal(bool negation) {
+  const uint32_t ga = sp_ - 2, dr = sp_ - 1;
+  bool r = false;
+  for (;;) {
+    const Value x = pile_[ga], y = pile_[dr];
+    if (x.js_type() == y.js_type() || (x.is_object() && y.is_object())) {
+      r = strict_equals(x, y);
+    } else if (x.is_nullish() && y.is_nullish()) {
+      r = true;
+    } else if (x.is_number() && y.is_string()) {
+      r = x.as_number() == texte_en_nombre(y.as_str()->view());
+    } else if (x.is_string() && y.is_number()) {
+      r = texte_en_nombre(x.as_str()->view()) == y.as_number();
+    } else if (x.is_bool()) {
+      pile_[ga] = Value::number(x.as_bool() ? 1 : 0);
+      continue;
+    } else if (y.is_bool()) {
+      pile_[dr] = Value::number(y.as_bool() ? 1 : 0);
+      continue;
+    } else if ((x.is_string() || x.is_number()) && y.is_object()) {
+      const Step st = to_primitive(dr, false);
+      if (st != Step::Next) return st;
+      continue;
+    } else if (x.is_object() && (y.is_string() || y.is_number())) {
+      const Step st = to_primitive(ga, false);
+      if (st != Step::Next) return st;
+      continue;
+    } else {
+      r = false;
+    }
+    break;
+  }
+  pile_[ga] = Value::boolean(negation ? !r : r);
+  --sp_;
+  return Step::Next;
+}
+
+// Call (f this a1…an -> r) et New (F a1…an -> o). ⚠️ UN APPEL ORDINAIRE REND
+// Next : la trame poussée rendra sa valeur dans la case de l'appelé (dest), et
+// l'appelant CONTINUE après son Call -- rien n'est rejoué.
+Step Vm::op_appel(Op op, uint32_t argc) {
+  const bool nouveau = op == Op::New;
+  const uint32_t base = sp_ - argc - (nouveau ? 1u : 2u);
+  const Value fn = pile_[base];
+  if (!est_fonction(fn)) {
+    return lever(ErrorKind::TypeError, decrire(fn) + (nouveau ? u" n'est pas un constructeur"
+                                                               : u" n'est pas une fonction"));
+  }
+  Fun* f = static_cast<Fun*>(fn.as_obj());
+  Empile e;
+  if (!nouveau) {
+    e = push_frame(f, pile_[base + 1], base + 2, argc, RetourVers::Pile, base);
+  } else {
+    if (f->chunk()->gabarits[f->gabarit()].flags & kFunArrow)
+      return lever(ErrorKind::TypeError, u"une fonction fléchée n'est pas un constructeur");
+    const Trouve t = trouver(f, atomes_[kPrototype], false);
+    Obj* proto = (t.present && (t.prop == nullptr || !(t.prop->flags & kAccessor)) && t.valeur.is_object())
+                     ? t.valeur.as_obj()
+                     : intr_.object_proto;
+    PlainObj* o = heap_.new_object(proto);
+    if (o == nullptr) return tas_epuise();
+    e = push_frame(f, Value::object(o), base + 1, argc, RetourVers::Construit, base);
+  }
+  if (e != Empile::Ok) return echec_empile(e);
+  return Step::Next;
+}
+
+// ForInPrepare : o -> o clés 0. Les noms ÉNUMÉRABLES, prototypes compris,
+// SANS DOUBLON ; une propriété propre NON énumérable masque une héritée.
+Step Vm::op_for_in_prepare() {
+  const Value v = pile_[sp_ - 1];
+  Arr* cles = heap_.new_array(intr_.array_proto);
+  if (cles == nullptr) return tas_epuise();
+  // Des vues sur des Str VIVANTES : aucune collecte dans une instruction (§9.2).
+  std::unordered_set<std::u16string_view> vues;
+  uint32_t n = 0;
+  auto voir = [&](Str* k, bool enumerable) -> bool {
+    if (!vues.insert(k->view()).second || !enumerable) return true;
+    return cles->put_index(heap_, n++, Value::string(k));
+  };
+  auto indices = [&](uint32_t combien) -> bool {
+    for (uint32_t i = 0; i < combien; ++i) {
+      Str* k = heap_.new_string(large(std::to_string(i)));
+      if (k == nullptr || !voir(k, true)) return false;
+    }
+    return true;
+  };
+  Obj* depart = nullptr;
+  if (v.is_string()) {
+    if (!indices(static_cast<uint32_t>(v.as_str()->length()))) return tas_epuise();
+    depart = intr_.object_proto;
+  } else if (v.is_object()) {
+    depart = v.as_obj();
+  } else if (!v.is_nullish()) {
+    depart = intr_.object_proto;
+  }
+  for (Obj* x = depart; x != nullptr; x = x->prototype()) {
+    if (x->cell_kind() == CellKind::Arr) {
+      Arr* a = static_cast<Arr*>(x);
+      if (!indices(static_cast<uint32_t>(a->dense().size())) || !voir(atomes_[kLength], false))
+        return tas_epuise();
+    }
+    for (size_t i = 0; i < x->own_count(); ++i) {
+      const Property& p = x->own_at(i);
+      if (!voir(p.key, (p.flags & kEnumerable) && !(p.flags & kUninit))) return tas_epuise();
+    }
+  }
+  pile_[sp_] = Value::object(cles);
+  pile_[sp_ + 1] = Value::number(0);
+  sp_ += 2;
+  return Step::Next;
+}
+
+// ForInNext : o clés i -> o clés i+1 k, ou saut à `sortie` (pile inchangée,
+// le compilateur dépile les trois). Une clé SUPPRIMÉE entre-temps est sautée.
+Step Vm::op_for_in_next(uint32_t sortie) {
+  const Value o = pile_[sp_ - 3];
+  Arr* cles = static_cast<Arr*>(pile_[sp_ - 2].as_obj());
+  uint32_t i = static_cast<uint32_t>(pile_[sp_ - 1].as_number());
+  while (i < cles->dense().size()) {
+    const Value k = cles->dense()[i++];
+    Str* cle = k.as_str();
+    bool encore = false;
+    uint32_t j = 0;
+    if (o.is_string()) {
+      encore = (indice_de_tableau(cle, j) && j < o.as_str()->length()) ||
+               trouver(intr_.object_proto, cle, true).present;
+    } else if (o.is_object()) {
+      encore = trouver(o.as_obj(), cle, true).present;
+    } else {
+      encore = trouver(intr_.object_proto, cle, true).present;
+    }
+    if (encore) {
+      pile_[sp_ - 1] = Value::number(i);
+      pile_[sp_++] = k;
+      return Step::Next;
+    }
+  }
+  pile_[sp_ - 1] = Value::number(i);
+  trames_.back().pc = sortie;
+  return Step::Next;
+}
+
+// --- le switch exhaustif ----------------------------------------------------------
+
+Step Vm::executer(Op op) {
+  // Aucune instruction n'empile plus de deux valeurs : le débordement est
+  // une RangeError rattrapable (§9.1, §19.1), jamais une écriture hors pile.
+  if (sp_ + 3 > kMaxStack) return lever(ErrorKind::RangeError, u"pile d'exécution épuisée");
+  Frame& f = trames_.back();
+  const Chunk* ch = f.chunk;
+  const uint32_t ip = ip_;
+  auto u32 = [ch, ip] { return lire_u32(ch, ip + 1); };
+  auto nom = [ch, ip] { return ch->constantes[lire_u32(ch, ip + 1)].as_str(); };
+  switch (op) {
+    case Op::Undef: pile_[sp_++] = Value(); return Step::Next;
+    case Op::Null: pile_[sp_++] = Value::null(); return Step::Next;
+    case Op::True: pile_[sp_++] = Value::boolean(true); return Step::Next;
+    case Op::False: pile_[sp_++] = Value::boolean(false); return Step::Next;
+    case Op::Const: pile_[sp_++] = ch->constantes[u32()]; return Step::Next;
+    case Op::Pop: --sp_; return Step::Next;
+    case Op::Dup: pile_[sp_] = pile_[sp_ - 1]; ++sp_; return Step::Next;
+    case Op::Dup2:
+      pile_[sp_] = pile_[sp_ - 2];
+      pile_[sp_ + 1] = pile_[sp_ - 1];
+      sp_ += 2;
+      return Step::Next;
+    case Op::Insert: {
+      // … x1 … xn v -> … v x1 … xn
+      const uint32_t n = ch->code[ip + 1];
+      const Value v = pile_[sp_ - 1];
+      for (uint32_t i = sp_ - 1; i > sp_ - 1 - n; --i) pile_[i] = pile_[i - 1];
+      pile_[sp_ - 1 - n] = v;
+      return Step::Next;
+    }
+    case Op::GetName:
+    case Op::GetNameCall:
+    case Op::TypeofName: return op_nom(op, nom());
+    case Op::SetName: return op_set_name(nom());
+    case Op::DeleteName: {
+      Str* x = nom();
+      bool r = true;
+      for (Env* e = f.env; e != nullptr; e = e->parent()) {
+        Obj* o = e->object();
+        if (e->env_kind() == EnvKind::Declarative) {
+          if (o->find_own(x) == nullptr) continue;
+          r = false;   // liaison déclarative : NON configurable (§5.4)
+          break;
+        }
+        const Trouve t = trouver(o, x, true);
+        if (!t.present) continue;
+        if (t.porteur == o) {
+          const int s = supprimer(o, x);
+          if (s < 0) return tas_epuise();
+          r = s == 1;
+        }
+        break;
+      }
+      pile_[sp_++] = Value::boolean(r);
+      return Step::Next;
+    }
+    // ⚠️ RETIRÉS PAR LA TÂCHE 8 : refus NOMMÉS et temporaires, jamais un `default:`.
+    case Op::DeclLexical:
+    case Op::InitLexical:
+      return lever(ErrorKind::SyntaxError, u"les liaisons `let`/`const` arrivent à la tâche 8");
+    case Op::PushWith: return lever(ErrorKind::SyntaxError, u"`with` arrive à la tâche 8");
+    case Op::CallEval: return lever(ErrorKind::SyntaxError, u"l'appel direct à `eval` arrive à la tâche 8");
+    // ⚠️ RETIRÉS PAR LA TÂCHE 9.
+    case Op::TryBegin:
+    case Op::TryEnd:
+    case Op::PushCatchScope: return lever(ErrorKind::SyntaxError, u"`try` arrive à la tâche 9");
+    case Op::GetProp: {
+      if (f.etape == 1) {   // retour de l'accesseur
+        pile_[sp_ - 1] = f.recu;
+        f.recu = Value();
+        return Step::Next;
+      }
+      Value out;
+      const Step st = lire(pile_[sp_ - 1], nom(), 1, out);
+      if (st != Step::Next) return st;
+      pile_[sp_ - 1] = out;
+      return Step::Next;
+    }
+    case Op::SetProp: {
+      // o v -> v
+      if (f.etape == 1) {   // retour du mutateur
+        f.recu = Value();
+      } else {
+        const Value o = pile_[sp_ - 2];
+        Str* x = nom();
+        if (o.is_nullish())
+          return lever(ErrorKind::TypeError, u"impossible d'écrire " + std::u16string(x->view()) + u" sur " +
+                                                 decrire(o));
+        if (o.is_object()) {
+          const Step st = ecrire(o.as_obj(), x, sp_ - 1, o, 1);
+          if (st != Step::Next) return st;
+        }   // une primitive : écriture ignorée (non strict)
+      }
+      pile_[sp_ - 2] = pile_[sp_ - 1];
+      --sp_;
+      return Step::Next;
+    }
+    case Op::GetElem:
+    case Op::SetElem:
+    case Op::DeleteElem: return op_elem(op);
+    case Op::DeleteProp: {
+      const Value o = pile_[sp_ - 1];
+      Str* x = nom();
+      if (o.is_nullish())
+        return lever(ErrorKind::TypeError, u"impossible de supprimer " + std::u16string(x->view()) + u" de " +
+                                               decrire(o));
+      bool r = true;
+      if (o.is_object()) {
+        const int s = supprimer(o.as_obj(), x);
+        if (s < 0) return tas_epuise();
+        r = s == 1;
+      }
+      pile_[sp_ - 1] = Value::boolean(r);
+      return Step::Next;
+    }
+    case Op::In: {
+      // k o -> b. ⚠️ L'opérande GAUCHE est converti (§9.4) -- APRÈS le refus
+      // d'un opérande droit qui n'est pas un objet (ES5.1 §11.8.7).
+      const Value o = pile_[sp_ - 1];
+      if (!o.is_object()) return lever(ErrorKind::TypeError, u"`in` exige un objet à droite, pas " + decrire(o));
+      const Step st = to_primitive(sp_ - 2, true);
+      if (st != Step::Next) return st;
+      Str* cle = en_chaine(pile_[sp_ - 2]);
+      if (cle == nullptr) return tas_epuise();
+      pile_[sp_ - 2] = Value::boolean(trouver(o.as_obj(), cle, true).present);
+      --sp_;
+      return Step::Next;
+    }
+    case Op::InstanceOf: {
+      // v F -> b. F.prototype est NON configurable sur toute fonction : jamais un accesseur (§9.4).
+      const Value fn = pile_[sp_ - 1], v = pile_[sp_ - 2];
+      if (!est_fonction(fn)) return lever(ErrorKind::TypeError, u"`instanceof` exige une fonction à droite");
+      bool r = false;
+      if (v.is_object()) {
+        const Trouve t = trouver(fn.as_obj(), atomes_[kPrototype], false);
+        if (!t.present || (t.prop != nullptr && (t.prop->flags & kAccessor)) || !t.valeur.is_object())
+          return lever(ErrorKind::TypeError, u"le `prototype` de la fonction n'est pas un objet");
+        for (Obj* x = v.as_obj()->prototype(); x != nullptr; x = x->prototype())
+          if (x == t.valeur.as_obj()) {
+            r = true;
+            break;
+          }
+      }
+      pile_[sp_ - 2] = Value::boolean(r);
+      --sp_;
+      return Step::Next;
+    }
+    case Op::Add:
+    case Op::Sub:
+    case Op::Mul:
+    case Op::Div:
+    case Op::Mod:
+    case Op::Shl:
+    case Op::Shr:
+    case Op::Ushr:
+    case Op::BitAnd:
+    case Op::BitOr:
+    case Op::BitXor:
+    case Op::Lt:
+    case Op::Gt:
+    case Op::Le:
+    case Op::Ge: return op_binaire(op);
+    case Op::Neg:
+    case Op::ToNumber:
+    case Op::BitNot: {
+      const Step st = to_primitive(sp_ - 1, false);
+      if (st != Step::Next) return st;
+      const double d = primitive_en_nombre(pile_[sp_ - 1]);
+      pile_[sp_ - 1] = Value::number(op == Op::Neg ? -d : op == Op::BitNot ? static_cast<double>(~to_int32(d)) : d);
+      return Step::Next;
+    }
+    case Op::Not: pile_[sp_ - 1] = Value::boolean(!to_boolean(pile_[sp_ - 1])); return Step::Next;
+    case Op::Typeof: pile_[sp_ - 1] = typeof_de(pile_[sp_ - 1]); return Step::Next;
+    case Op::Inc:
+    case Op::Dec: {
+      // Sur un nombre DÉJÀ converti (le compilateur émet ToNumber avant).
+      const double d = primitive_en_nombre(pile_[sp_ - 1]);
+      pile_[sp_ - 1] = Value::number(op == Op::Inc ? d + 1 : d - 1);
+      return Step::Next;
+    }
+    case Op::ToStringOp: {
+      const Step st = to_primitive(sp_ - 1, true);
+      if (st != Step::Next) return st;
+      Str* s = en_chaine(pile_[sp_ - 1]);
+      if (s == nullptr) return tas_epuise();
+      pile_[sp_ - 1] = Value::string(s);
+      return Step::Next;
+    }
+    case Op::Eq: return op_egal(false);
+    case Op::Ne: return op_egal(true);
+    case Op::StrictEq:
+    case Op::StrictNe: {
+      const bool r = strict_equals(pile_[sp_ - 2], pile_[sp_ - 1]);
+      pile_[sp_ - 2] = Value::boolean(op == Op::StrictEq ? r : !r);
+      --sp_;
+      return Step::Next;
+    }
+    case Op::Jump: f.pc = u32(); return Step::Next;
+    case Op::JumpIfFalse:
+      if (!to_boolean(pile_[--sp_])) f.pc = u32();
+      return Step::Next;
+    case Op::JumpIfTrue:
+      if (to_boolean(pile_[--sp_])) f.pc = u32();
+      return Step::Next;
+    case Op::JumpIfFalseKeep:   // v -> v (saut) ou -> (suite)
+      if (!to_boolean(pile_[sp_ - 1])) f.pc = u32();
+      else --sp_;
+      return Step::Next;
+    case Op::JumpIfTrueKeep:
+      if (to_boolean(pile_[sp_ - 1])) f.pc = u32();
+      else --sp_;
+      return Step::Next;
+    case Op::Call:
+    case Op::New: return op_appel(op, ch->code[ip + 1]);
+    case Op::Return: return op_return();
+    case Op::Throw:
+      // Tâche 9 : un gestionnaire. En tâche 7 : l'exception remonte à eval().
+      exception_ = pile_[--sp_];
+      exception_en_vol_ = true;
+      return Step::Threw;
+    case Op::This: pile_[sp_++] = f.this_v; return Step::Next;
+    case Op::NewObject: {
+      PlainObj* o = heap_.new_object(intr_.object_proto);
+      if (o == nullptr) return tas_epuise();
+      pile_[sp_++] = Value::object(o);
+      return Step::Next;
+    }
+    case Op::NewArray: {
+      Arr* a = heap_.new_array(intr_.array_proto);
+      if (a == nullptr) return tas_epuise();
+      pile_[sp_++] = Value::object(a);
+      return Step::Next;
+    }
+    case Op::InitElem: {
+      Arr* a = static_cast<Arr*>(pile_[sp_ - 2].as_obj());
+      if (!a->put_index(heap_, u32(), pile_[sp_ - 1])) return tas_epuise();
+      --sp_;
+      return Step::Next;
+    }
+    case Op::SetArrayLength: {
+      Arr* a = static_cast<Arr*>(pile_[sp_ - 1].as_obj());
+      const bool entier = a->set_length(heap_, u32());   // un littéral n'a aucun indice non configurable
+      assert(entier);
+      (void)entier;
+      return Step::Next;
+    }
+    case Op::InitProp: {
+      // o v -> o : définition PROPRE, qui ignore les accesseurs hérités.
+      Obj* o = pile_[sp_ - 2].as_obj();
+      Str* x = nom();
+      if (Property* p = o->find_own(x)) {
+        p->value = pile_[sp_ - 1];
+        p->getter = p->setter = Value();
+        p->flags = kDefaultData;
+      } else if (!o->add_own(heap_, x, pile_[sp_ - 1], kDefaultData)) {
+        return tas_epuise();
+      }
+      --sp_;
+      return Step::Next;
+    }
+    case Op::InitGetter:
+    case Op::InitSetter: {
+      // o f -> o
+      Obj* o = pile_[sp_ - 2].as_obj();
+      Str* x = nom();
+      const Value fn = pile_[sp_ - 1];
+      const bool get = op == Op::InitGetter;
+      if (Property* p = o->find_own(x)) {
+        if (!(p->flags & kAccessor)) {
+          p->value = p->getter = p->setter = Value();
+          p->flags = kEnumerable | kConfigurable | kAccessor;
+        }
+        (get ? p->getter : p->setter) = fn;
+      } else if (!o->add_accessor(heap_, x, get ? fn : Value(), get ? Value() : fn, kEnumerable | kConfigurable)) {
+        return tas_epuise();
+      }
+      --sp_;
+      return Step::Next;
+    }
+    case Op::Closure: {
+      Fun* fn = creer_fonction(f.chunk, u32(), f.env, f.this_v);
+      if (fn == nullptr) return tas_epuise();
+      pile_[sp_++] = Value::function(fn);
+      return Step::Next;
+    }
+    case Op::PushBlockScope: {
+      Env* e = heap_.new_env(EnvKind::Declarative, nullptr, f.env);
+      if (e == nullptr) return tas_epuise();
+      f.env = e;
+      return Step::Next;
+    }
+    case Op::PopScope: f.env = f.env->parent(); return Step::Next;
+    case Op::ForInPrepare: return op_for_in_prepare();
+    case Op::ForInNext: return op_for_in_next(u32());
+    case Op::SetCompletion: f.completion = pile_[--sp_]; return Step::Next;
+    case Op::End:
+      resultat_ = f.completion;
+      trames_.pop_back();   // `f` pend désormais
+      sp_ = 0;
+      return Step::Returned;
+    case Op::kCount: break;
+  }
+  assert(false && "opcode hors table");
+  return lever(ErrorKind::SyntaxError, u"opcode inconnu (défaut interne de la machine)");
+}
+
+}  // namespace sshos::web::js
