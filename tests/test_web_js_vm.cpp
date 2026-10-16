@@ -762,7 +762,8 @@ TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
 // neuf, la collecte couperait encore, et le script ne finirait jamais.
 TEST(web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted) {
   Heap h;
-  h.set_limits_for_tests(2u * 1024u * 1024u, 4u * 1024u * 1024u);
+  // Seuil doux = plafond : seul un refus fait collecter, donc couper.
+  h.set_limits_for_tests(4u * 1024u * 1024u, 4u * 1024u * 1024u);
   Vm vm(h);
   Couperet couperet;
   h.add_root_source(&couperet);
@@ -781,7 +782,8 @@ TEST(web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted) {
   h.remove_root_source(&couperet);
   CHECK(c.kind == Completion::Kind::Abort);
   CHECK(c.cause == AbortCause::Heap);
-  CHECK(reprises >= 1);   // l'arrêt a bien suivi au moins un rejeu
+  CHECK(vm.retries_for_tests() >= 1);
+  CHECK_EQ(reprises, vm.retries_for_tests());   // chaque rejeu a été coupé, et rien d'autre
   CHECK(reprises < 1000);
 }
 
