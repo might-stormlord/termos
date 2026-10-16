@@ -88,8 +88,11 @@ Halt HtmlPage::layout(uint16_t cols, Interrupt& in) {
         // gagnerait une arête vers daemon/ que couches.py n'exempte que
         // pour web/renderer, et un `scripts_ignored_` serait un champ SANS
         // LECTEUR dans le fichier même qui existe pour fermer ce défaut.
-        // La déclaration à l'utilisateur passe par la PAGE (voir
-        // web/paint/reading_mode.cpp, la rangée « ⟨script ignoré⟩ »).
+        // La déclaration à l'utilisateur passera par la PAGE : la rangée
+        // de diagnostic que la tâche 22 du J3 branche dans
+        // web/paint/reading_mode.cpp. La rangée « ⟨script ignoré⟩ » du J2
+        // n'existe plus (retirée à la tâche 0 du J3 : fausse dès qu'un
+        // moteur existe) -- d'ici là, un <script> ne laisse aucune trace.
         //
         // ⚠️ ET CET APPEL EST SUR LE CHEMIN DE SORTIE UNIQUE DU SCRIPT AU
         // J2. Le retirer ne casse aucune assertion : il fait tourner cette

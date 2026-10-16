@@ -42,8 +42,10 @@ ParseStatus HtmlParser::pump(Interrupt& in) {
         //
         //  1. UN `<script>` APRÈS `</html>` N'EST JAMAIS EXÉCUTÉ, EN SILENCE.
         //     Pas de `Action::RunScript`, donc pas de suspension, pas de
-        //     `pending_script()`, et pas même la rangée « ⟨script ignoré⟩ »
-        //     du mode lecture (l'élément n'entre pas dans le DOM). La norme,
+        //     `pending_script()`, et pas même la rangée de diagnostic du
+        //     mode lecture (l'élément n'entre pas dans le DOM ; au J2,
+        //     c'était la rangée « ⟨script ignoré⟩ », retirée à la tâche 0
+        //     du J3 -- celle du J3 arrive à la tâche 22). La norme,
         //     elle, retraite un `<script>` ouvrant en « after body » avec les
         //     règles de « in head » -- DONC ELLE L'EXÉCUTE. Le motif est
         //     extrêmement courant dans la vraie vie : analytique, widget de
