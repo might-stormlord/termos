@@ -48,6 +48,14 @@ class Obj : public Cell {
   [[nodiscard]] bool add_own(Heap& h, Str* key, Value v, uint8_t flags);
   [[nodiscard]] bool add_accessor(Heap& h, Str* key, Value getter, Value setter, uint8_t flags);
   [[nodiscard]] bool remove_own(const Str* key);   // faux si absente ou non configurable
+  // LA PLACE DE `n` PROPRIÉTÉS DE PLUS, CHARGÉE AU TAS : après un vrai, les
+  // `n` add_own suivants ne peuvent plus échouer faute de tas (seulement sur
+  // kMaxOwnProperties ou un objet non extensible). Croissance GÉOMÉTRIQUE --
+  // une réserve exacte par appel serait quadratique sur des appels répétés.
+  // Faux au plafond, et l'objet reste tel quel (sa capacité a pu grossir,
+  // chargée : rien de visible). Appelant : Vm::remonter(), qui alloue tout
+  // AVANT sa première liaison pour qu'un refus se rejoue (§9.2).
+  [[nodiscard]] bool reserve_own(Heap& h, size_t n);
   [[nodiscard]] size_t own_count() const { return props_.size(); }
   [[nodiscard]] const Property& own_at(size_t i) const { return props_[i]; }   // ORDRE D'INSERTION
 

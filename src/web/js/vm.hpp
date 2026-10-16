@@ -16,7 +16,13 @@
 
 namespace sshos::web::js {
 
-enum class Step : uint8_t { Next, Pushed, Returned, Threw, Interrupted, Aborted };
+// Retry : l'instruction a vu une allocation REFUSÉE avant tout effet visible
+// (ni objet écrit, ni liaison, ni trame poussée ou dépilée, ni gestionnaire,
+// ni pile sous ses opérandes) : la boucle la rembobine sur son premier octet,
+// SANS remettre son étape à zéro, et le point de sûreté collecte avant de la
+// réexécuter (§9.2, « collecter et rejouer sur refus »). Rendu par
+// Vm::refus_du_tas() seul.
+enum class Step : uint8_t { Next, Pushed, Returned, Threw, Interrupted, Aborted, Retry };
 
 enum class AbortCause : uint8_t { None, Steps, Heap };
 
@@ -97,6 +103,8 @@ class Vm final : public RootSource {
   void trace_roots(Tracer& t) override;
 
   [[nodiscard]] size_t safepoints_for_tests() const { return safepoints_; }
+  // Le nombre d'instructions REMBOBINÉES pour collecter (Step::Retry).
+  [[nodiscard]] size_t retries_for_tests() const { return rejeux_; }
   void set_max_steps_for_tests(size_t n) { max_steps_ = n; }
 
  private:
@@ -114,7 +122,14 @@ class Vm final : public RootSource {
   [[nodiscard]] Empile push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc,
                                   RetourVers retour, uint32_t dest);
   [[nodiscard]] Step op_return();                    // l'autre moitié du §9.4
-  [[nodiscard]] Step lever(ErrorKind k, std::u16string_view message);   // pose exception_, rend Threw
+  // Pose exception_ et rend Threw. Si l'erreur ne s'alloue pas : Retry ou
+  // Abort(Heap), par refus_du_tas() -- lever() n'est appelé qu'AVANT tout
+  // effet visible de l'instruction, sauf lever_apres_effet().
+  [[nodiscard]] Step lever(ErrorKind k, std::u16string_view message);
+  // Le même, quand l'instruction a DÉJÀ eu un effet visible : un tas refusé
+  // y est un Abort(Heap) direct (remonter(), après sa première liaison).
+  [[nodiscard]] Step lever_apres_effet(ErrorKind k, std::u16string_view message);
+  [[nodiscard]] Value fabriquer_erreur(ErrorKind k, std::u16string_view message);   // undefined au plafond
   // L'EXCEPTION EN VOL (exception_) RATTRAPÉE par le gestionnaire le plus
   // récent : rend faux s'il n'y en a aucun (elle remonte à eval()).
   [[nodiscard]] bool rattraper();
@@ -126,6 +141,17 @@ class Vm final : public RootSource {
   // --- outillage de vm.cpp ---------------------------------------------------
   struct Trouve;
   [[nodiscard]] Completion conclure(Step st);
+  // LES DEUX ISSUES D'UNE ALLOCATION REFUSÉE (§9.2). ⚠️ LE CHOIX EST CELUI DE
+  // L'APPELANT, et il se lit dans le code :
+  //  - refus_du_tas() : AUCUN effet visible n'a encore eu lieu dans cette
+  //    instruction -- Retry la première fois (le point de sûreté collecte,
+  //    puis l'instruction se réexécute), Abort(Heap) si une collecte a DÉJÀ
+  //    été faite pour elle (rejeu_) ou si rien ne la déclencherait ;
+  //  - tas_epuise() : Abort(Heap) direct. Réservé aux sites qui ont DÉJÀ
+  //    écrit quelque chose de visible -- un rejeu y REJOUERAIT un effet.
+  //    `grep -n "tas_epuise()" src/web/js/vm.cpp` rend la liste des
+  //    exceptions nommées au §9.2.
+  [[nodiscard]] Step refus_du_tas();
   [[nodiscard]] Step tas_epuise();
   [[nodiscard]] Step echec_empile(Empile e);
   [[nodiscard]] Step echec_suppression(int s);   // -2 : RangeError ; -1 : Abort(Heap)
@@ -218,6 +244,13 @@ class Vm final : public RootSource {
   Value resultat_;                 // la complétion d'un programme fini, entre End et eval()
   AbortCause cause_ = AbortCause::None;
   uint32_t ip_ = 0;                // le premier octet de l'instruction en cours (lignes d'erreur)
+  // L'INSTRUCTION EN COURS A DÉJÀ ÉTÉ REMBOBINÉE POUR UNE COLLECTE (Retry) :
+  // un second refus est un vrai Abort(Heap). Posé par refus_du_tas(), effacé
+  // par dispatch() dès qu'une instruction rend autre chose que Retry, par
+  // eval() et par abandon(). ⚠️ PAS effacé par un Interrupted : la collecte
+  // a eu lieu AVANT le test d'arrêt, resume() réexécute après elle.
+  bool rejeu_ = false;
+  size_t rejeux_ = 0;              // retries_for_tests()
   bool naufrage_ = false;          // le constructeur a manqué de tas : tout eval() avorte
 };
 

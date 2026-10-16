@@ -134,6 +134,7 @@ class Heap {
 
   // ⚠️ FRÈRE EXACT DE InputStream::set_compact_at_for_tests() : sans elle,
   // aucune fixture n'atteint le plafond (spec §10).
+  // Pose aussi seuil_ = soft, et EFFACE refus_.
   void set_limits_for_tests(size_t doux, size_t dur);
   [[nodiscard]] size_t collections_for_tests() const { return collections_; }
   // ⚠️ MODE TORTURE (§10.3) -- NON FACULTATIF : pressure() rend VRAI À CHAQUE

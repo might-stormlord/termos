@@ -127,6 +127,17 @@ bool Obj::add_accessor(Heap& h, Str* key, Value getter, Value setter, uint8_t fl
                                    static_cast<uint8_t>(flags | kAccessor)});
 }
 
+bool Obj::reserve_own(Heap& h, size_t n) {
+  const size_t apres = props_.size() + n;
+  if (apres > props_.capacity() &&
+      !reserve_charged(h, props_, std::max<size_t>({apres, props_.capacity() * 2, 4})))
+    return false;
+  // L'index tel que push_property() le referait pour `apres` propriétés : il le
+  // trouvera déjà à sa capacité (assign() dans la capacité réservée).
+  if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
+  return true;
+}
+
 bool Obj::remove_own(const Str* key) {
   const Property* p = find_own(key);
   if (p == nullptr || (p->flags & kConfigurable) == 0) return false;

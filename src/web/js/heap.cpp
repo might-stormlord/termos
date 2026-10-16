@@ -57,8 +57,20 @@ Heap::Heap(size_t dur) : hard_(dur) {
 //    avant que les fabriques ne refusent. Près du plafond, l'intervalle
 //    rétrécit et les collectes se rapprochent : c'est le prix d'un tas
 //    presque plein de VIVANTS, et l'issue reste Abort(Heap) au refus.
-//  - soft : le plancher. Sous lui, rien ne change par rapport au seuil
-//    fixe d'origine : un petit tas ne collecte qu'en franchissant kSoftBytes.
+//  - soft : le plancher. ⚠️ Il ne rend le comportement d'origine (seuil
+//    fixe à soft) que pour L <= soft / 2 : alors 2 L <= soft et le seuil
+//    vaut soft exactement. Pour soft / 2 < L < soft, 2 L et la mi-marge
+//    peuvent dépasser soft (soft = 32 Mio, hard = 64 Mio, L = 20 Mio :
+//    seuil = 40 Mio) -- la collecte suivante vient PLUS TARD qu'avec le seuil
+//    fixe, jamais plus tôt.
+//
+// ⚠️ CE QUE LE SEUIL NE PEUT PAS FAIRE SEUL (revue finale, N1) : L est
+// mesuré pendant que les temporaires de pile vivent encore. Le seuil peut
+// donc s'asseoir près du plafond, et une instruction qui alloue gros
+// atteindre le plafond AVANT tout point de sûreté, alors que le tas est
+// plein de déchets. C'est la machine qui rattrape ce cas : un refus avant
+// tout effet visible rembobine l'instruction, le refus a posé refus_, et le
+// point de sûreté collecte avant de la réexécuter (Vm::refus_du_tas(), §9.2).
 //
 // L >= hard (possible par charge_forced) : seuil = hard, la pression reste
 // vraie et les fabriques refusent -- jamais de soustraction non signée.
@@ -186,6 +198,7 @@ void Heap::set_limits_for_tests(size_t doux, size_t dur) {
   hard_ = dur;
   soft_ = doux > dur ? dur : doux;
   seuil_ = soft_;
+  refus_ = false;   // un refus sous les ANCIENNES bornes ne dit rien des nouvelles
 }
 
 // LES ENFANTS D'UNE CELLULE. Jumeau de detruire() : switch EXHAUSTIF, aucune

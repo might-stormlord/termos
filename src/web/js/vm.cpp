@@ -317,6 +317,7 @@ void Vm::trace_roots(Tracer& t) {
 }
 
 void Vm::abandon() {
+  rejeu_ = false;
   trames_.clear();
   sp_ = 0;
   gestionnaires_.clear();
@@ -356,6 +357,14 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   resultat_ = Value();
   CompileError err;
   Chunk* c = Compiler::compile(heap_, source, CompileMode::Program, in, err);
+  if (c == nullptr && err.heap && heap_.pressure()) {
+    // COLLECTER ET RECOMPILER, UNE FOIS (§9.2) : le refus a posé la pression,
+    // mais le seuil réarmé a pu laisser des déchets sous lui. La compilation
+    // n'a aucun effet observable ; rien n'est en vol (abandon() ci-dessus).
+    (void)heap_.collect_when_idle();
+    err = CompileError{};
+    c = Compiler::compile(heap_, source, CompileMode::Program, in, err);
+  }
   if (c == nullptr) {
     // Une compilation n'est PAS reprenable (§8) : rien n'est en vol.
     if (err.interrupted) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
@@ -371,8 +380,18 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   {
     // Les refus de redéclaration d'abord, TOUS, avant de rien poser : un
     // script refusé ne laisse aucune liaison derrière lui.
+    rejeu_ = false;
     Step st = verifier_couche_lexicale(c, true);
     if (st == Step::Next) st = remonter(c, env_global_, env_lexical_, false);
+    if (st == Step::Retry) {
+      // Refusé AVANT toute liaison (refus_du_tas()) : HORS de dispatch(), le
+      // point de collecte est collect_when_idle() -- `c` est enraciné par
+      // programme_. Un second refus rend Aborted (rejeu_).
+      (void)heap_.collect_when_idle();
+      st = verifier_couche_lexicale(c, true);
+      if (st == Step::Next) st = remonter(c, env_global_, env_lexical_, false);
+    }
+    rejeu_ = false;   // la première instruction a droit à son propre rejeu
     if (st != Step::Next) {
       programme_ = nullptr;
       return conclure(st);   // Threw (SyntaxError, étape 5.e) ou Aborted (tas)
@@ -420,9 +439,10 @@ Completion Vm::conclure(Step st) {
       return c;
     }
     case Step::Next:
-    case Step::Pushed: break;
+    case Step::Pushed:
+    case Step::Retry: break;   // dispatch() les absorbe ; eval() absorbe Retry avant
   }
-  assert(false && "dispatch() ne rend ni Next ni Pushed");
+  assert(false && "dispatch() ne rend ni Next, ni Pushed, ni Retry");
   abandon();
   return Completion{Completion::Kind::Abort, Value(), AbortCause::None};
 }
@@ -433,6 +453,15 @@ Completion Vm::conclure(Step st) {
 // (l'appelant d'un eval direct dans une fonction), seule la liaison propre
 // compte. Liaisons NON configurables, sauf pour le code d'eval (étape 2 :
 // `eval("var z"); delete z` rend vrai).
+//
+// ⚠️ EN DEUX TEMPS, POUR QU'UN REFUS DU TAS SE REJOUE (§9.2) : d'abord TOUT
+// ce qui alloue -- les fermetures, puis la place des liaisons à venir sur
+// `cible`, chargée --, et seulement ensuite les liaisons, qui ne peuvent
+// plus manquer de tas. Un refus du premier temps n'a rien écrit : Retry. Le
+// second temps n'échoue plus que sur kMaxOwnProperties ou sur un objet non
+// extensible (inatteignable en phase A), et la TypeError de l'étape 5.e
+// peut tomber APRÈS des liaisons faites : ces deux sorties avortent sans
+// rejeu (tas_epuise(), lever_apres_effet()) -- exceptions nommées au §9.2.
 Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
   const FunctionTemplate& g = c->gabarits[0];
   const uint8_t donnee = kWritable | kEnumerable;
@@ -440,16 +469,28 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
   Obj* cible = variables->object();
   // Le maillon variable n'est jamais un `with` : c'est le global ou celui d'une fonction.
   const bool objet = variables->env_kind() == EnvKind::Global;
+  // PREMIER TEMPS. Les fermetures ne sont tenues que par ce vecteur C++ : aucune
+  // collecte dans une instruction (§9.2), ni entre ces deux temps.
+  std::vector<Fun*> fns;
+  fns.reserve(g.fonctions.size());
   for (uint32_t gi : g.fonctions) {
     Fun* fn = creer_fonction(c, gi, portee, Value());
-    if (fn == nullptr) return tas_epuise();
-    Str* nom = c->gabarits[gi].nom;
+    if (fn == nullptr) return refus_du_tas();
+    fns.push_back(fn);
+  }
+  if (!cible->reserve_own(heap_, g.fonctions.size() + g.vars.size())) return refus_du_tas();
+  // SECOND TEMPS : les liaisons.
+  bool lie = false;   // une liaison a été écrite : plus de rejeu possible
+  for (size_t n = 0; n < fns.size(); ++n) {
+    Fun* fn = fns[n];
+    Str* nom = c->gabarits[g.fonctions[n]].nom;
     if (!objet) {
       if (Property* p = cible->find_own(nom)) {
         if (p->flags & kWritable) p->value = Value::function(fn);   // SetMutableBinding
       } else if (!cible->add_own(heap_, nom, Value::function(fn), liaison)) {
         return tas_epuise();
       }
+      lie = true;
       continue;
     }
     const Trouve t = trouver(cible, nom, true);   // [[GetProperty]] : prototypes compris
@@ -457,11 +498,14 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
       // ÉTAPE 5.e : non configurable -- seule une donnée inscriptible ET
       // énumérable se laisse redéclarer (sa valeur change, ses attributs non).
       // `function undefined(){}` lève ici : undefined n'a aucun attribut.
-      if ((t.prop->flags & kAccessor) || (t.prop->flags & donnee) != donnee)
-        return lever(ErrorKind::TypeError, u"la fonction " + std::u16string(nom->view()) +
-                                               u" ne peut pas remplacer une propriété globale non configurable");
+      if ((t.prop->flags & kAccessor) || (t.prop->flags & donnee) != donnee) {
+        const std::u16string m = u"la fonction " + std::u16string(nom->view()) +
+                                 u" ne peut pas remplacer une propriété globale non configurable";
+        return lie ? lever_apres_effet(ErrorKind::TypeError, m) : lever(ErrorKind::TypeError, m);
+      }
       if (t.porteur == cible) {
         t.prop->value = Value::function(fn);
+        lie = true;
         continue;
       }
     }
@@ -475,6 +519,7 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
     } else if (!cible->add_own(heap_, nom, Value::function(fn), liaison)) {
       return tas_epuise();
     }
+    lie = true;
   }
   for (Str* nom : g.vars) {
     if (objet ? trouver(cible, nom, true).present : cible->find_own(nom) != nullptr) continue;
@@ -551,8 +596,24 @@ Step Vm::dispatch(Interrupt& in) {
     const Op op = static_cast<Op>(f.chunk->code[f.pc]);
     f.pc += static_cast<uint32_t>(op_length(op));
     ip_ = pc_instr;
+#ifndef NDEBUG
+    const size_t trames_avant = trames_.size(), gestionnaires_avant = gestionnaires_.size();
+    const uint32_t sp_avant = sp_;
+#endif
     const Step st = executer(op);
+    if (st != Step::Retry) rejeu_ = false;   // une instruction neuve a droit à son rejeu
     switch (st) {
+      case Step::Retry:
+        // RIEN DE VISIBLE N'A EU LIEU (refus_du_tas()) : ni trame poussée ou
+        // dépilée, ni gestionnaire, ni pile sous les opérandes. La MÊME
+        // instruction, après le point de sûreté -- qui collecte, le refus
+        // ayant posé la pression. ⚠️ PAS de `etape = 0` : une instruction à
+        // étapes reprend où elle en était (ses conversions sont déjà écrites
+        // EN PLACE dans ses cases, et to_primitive() a rendu `recu`).
+        assert(trames_.size() == trames_avant && gestionnaires_.size() == gestionnaires_avant &&
+               sp_ == sp_avant && "Retry après un effet visible");
+        trames_.back().pc = pc_instr;
+        break;
       case Step::Next:
         trames_.back().etape = 0;   // ⚠️ trames_.back() : `f` peut avoir été poussée/dépilée
         break;
@@ -681,28 +742,63 @@ Step Vm::tas_epuise() {
   return Step::Aborted;
 }
 
+// COLLECTER ET REJOUER SUR REFUS (§9.2 ; revue finale de la phase A, N1).
+// Le seuil réarmé est mesuré quand les temporaires de pile vivent encore : il
+// peut s'asseoir près du plafond, et l'instruction suivante qui alloue gros
+// atteint le plafond AVANT qu'un point de sûreté ne collecte -- alors que le
+// tas est plein de déchets. Aucune politique de seuil seule ne l'évite (deux
+// essayées par la revue, toutes deux avortent). D'où : un refus AVANT tout
+// effet visible rembobine l'instruction ; le refus a posé la pression
+// (Heap::refus_), le point de sûreté collecte, l'instruction se réexécute.
+// UNE FOIS : après une collecte faite pour elle, un second refus est un vrai
+// plafond. Et si rien ne ferait collecter le point de sûreté (un refus sans
+// pression : une chaîne au-delà de kMaxLength, que new_string refuse sans
+// toucher au tas), rejouer ne changerait rien : Abort(Heap) tout de suite.
+Step Vm::refus_du_tas() {
+  if (rejeu_ || !heap_.pressure()) return tas_epuise();
+  rejeu_ = true;
+  ++rejeux_;
+  return Step::Retry;
+}
+
 Step Vm::echec_suppression(int s) {
   if (s == -2) return lever(ErrorKind::RangeError, u"trop de propriétés sur un objet");
-  return tas_epuise();
+  return refus_du_tas();
 }
 
 Step Vm::echec_empile(Empile e) {
   if (e == Empile::Profondeur) return lever(ErrorKind::RangeError, u"pile d'exécution épuisée");
-  return tas_epuise();
+  return refus_du_tas();
 }
 
+// L'erreur et sa ligne sont fabriquées AVANT que rien ne soit posé : un refus
+// laisse exception_ intact, et l'objet à moitié fait est un déchet.
 Step Vm::lever(ErrorKind k, std::u16string_view message) {
-  const Value e = make_error(k, message);
+  const Value e = fabriquer_erreur(k, message);
+  if (e.is_undefined()) return refus_du_tas();
+  exception_ = e;
+  return Step::Threw;
+}
+
+Step Vm::lever_apres_effet(ErrorKind k, std::u16string_view message) {
+  const Value e = fabriquer_erreur(k, message);
   if (e.is_undefined()) return tas_epuise();
-  // LA LIGNE DE L'INSTRUCTION QUI LÈVE (§19.1 : la rangée porte le message ET
-  // la ligne). `lineNumber`, le nom que Firefox donne à la même donnée.
+  exception_ = e;
+  return Step::Threw;
+}
+
+// make_error, plus LA LIGNE DE L'INSTRUCTION QUI LÈVE (§19.1 : la rangée porte
+// le message ET la ligne). `lineNumber`, le nom que Firefox donne à la même
+// donnée. undefined au plafond.
+Value Vm::fabriquer_erreur(ErrorKind k, std::u16string_view message) {
+  const Value e = make_error(k, message);
+  if (e.is_undefined()) return e;
   if (!trames_.empty()) {
     const uint32_t ligne = trames_.back().chunk->line_of(ip_);
     if (!e.as_obj()->add_own(heap_, atomes_[kLineNumber], Value::number(ligne), kWritable | kConfigurable))
-      return tas_epuise();
+      return Value();
   }
-  exception_ = e;
-  return Step::Threw;
+  return e;
 }
 
 // RATTRAPER (tâche 9). Le gestionnaire le plus récent est dépilé ; les
@@ -839,7 +935,7 @@ Step Vm::entrer_eval(uint32_t argv, uint32_t argc, bool direct, RetourVers retou
   Chunk* c = Compiler::compile(heap_, x.as_str()->view(), CompileMode::Eval, *interruption_, err);
   if (c == nullptr) {
     if (err.interrupted) return Step::Interrupted;
-    if (err.heap) return tas_epuise();
+    if (err.heap) return refus_du_tas();
     return lever(ErrorKind::SyntaxError, err.message);   // RATTRAPABLE (tâche 9)
   }
   // ⚠️ `c` n'est tenu par RIEN jusqu'à la trame poussée ci-dessous : aucune
@@ -853,7 +949,7 @@ Step Vm::entrer_eval(uint32_t argv, uint32_t argc, bool direct, RetourVers retou
     if (st != Step::Next) return st;
   }
   Env* env = heap_.new_env(EnvKind::Declarative, nullptr, parent);
-  if (env == nullptr) return tas_epuise();
+  if (env == nullptr) return refus_du_tas();
   {
     const Step st = remonter(c, variables, env, true);
     if (st != Step::Next) return st;
@@ -977,7 +1073,7 @@ Step Vm::lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out) {
     if (indice_de_tableau(cle, i) && i < s->length()) {
       const char16_t u = s->unit_at(i);
       Str* r = heap_.new_string(std::u16string_view(&u, 1));
-      if (r == nullptr) return tas_epuise();
+      if (r == nullptr) return refus_du_tas();
       out = Value::string(r);
       return Step::Next;
     }
@@ -1022,7 +1118,7 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
     uint32_t i = 0;
     if (indice_de_tableau(cle, i) && (i < a->dense().size() || a->find_own(cle) == nullptr)) {
       if (i >= a->dense().size() && !a->extensible()) return Step::Next;
-      if (!a->put_index(heap_, i, v)) return tas_epuise();
+      if (!a->put_index(heap_, i, v)) return refus_du_tas();
       return Step::Next;
     }
   }
@@ -1051,7 +1147,7 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
   if (!o->extensible()) return Step::Next;
   if (!o->add_own(heap_, cle, v, kDefaultData)) {
     if (o->own_count() >= Obj::kMaxOwnProperties) return lever(ErrorKind::RangeError, u"trop de propriétés sur un objet");
-    return tas_epuise();
+    return refus_du_tas();
   }
   return Step::Next;
 }
@@ -1133,6 +1229,17 @@ Step Vm::to_primitive(uint32_t slot, bool hint_string) {
   Value m;
   bool m_connue = false;   // vrai : la méthode de l'essai courant est dans `m`
   assert(locale < kEtapesConversion);
+  // ⚠️ `recu` EST CONSOMMÉ CI-DESSOUS (vidé), puis un appel interne ou une
+  // TypeError ALLOUENT. Si ce refus rend Retry, l'instruction se réexécute À
+  // LA MÊME ÉTAPE (appel_interne() a remis la sienne) : elle doit retrouver
+  // `recu` tel qu'elle l'a lu, sinon l'étape 1 ou 3 prendrait undefined pour
+  // la méthode rendue par l'accesseur, et l'étape 2 ou 4 pour la valeur
+  // rendue par la méthode -- une conversion PERDUE en silence (§9.2).
+  const Value recu_lu = f.recu;
+  auto rendre = [this, &recu_lu](Step st) {
+    if (st == Step::Retry) trames_.back().recu = recu_lu;   // aucune trame poussée : c'est la nôtre
+    return st;
+  };
   if (locale == 1 || locale == 3) {
     // RETOUR D'UN ACCESSEUR : la méthode de l'essai est dans `recu`.
     premier = locale == 1;
@@ -1148,7 +1255,7 @@ Step Vm::to_primitive(uint32_t slot, bool hint_string) {
       return Step::Next;
     }
     f.recu = Value();
-    if (locale == 4) return lever(ErrorKind::TypeError, u"conversion en primitive impossible");
+    if (locale == 4) return rendre(lever(ErrorKind::TypeError, u"conversion en primitive impossible"));
     premier = false;
   }   // locale 0 : rien d'essayé
   for (;;) {
@@ -1157,14 +1264,14 @@ Step Vm::to_primitive(uint32_t slot, bool hint_string) {
       const Trouve t = trouver(pile_[slot].as_obj(), atomes_[nom], true);
       if (t.present && t.prop != nullptr && (t.prop->flags & kAccessor)) {
         if (est_fonction(t.prop->getter))   // `f` pend après : rien après
-          return appel_interne(t.prop->getter, pile_[slot], sp_, 0, base + (premier ? 1u : 3u));
+          return rendre(appel_interne(t.prop->getter, pile_[slot], sp_, 0, base + (premier ? 1u : 3u)));
         m = Value();
       } else {
         m = (t.present && !(t.prop != nullptr && (t.prop->flags & kUninit))) ? t.valeur : Value();
       }
     }
-    if (est_fonction(m)) return appel_interne(m, pile_[slot], sp_, 0, base + (premier ? 2u : 4u));
-    if (!premier) return lever(ErrorKind::TypeError, u"conversion en primitive impossible");
+    if (est_fonction(m)) return rendre(appel_interne(m, pile_[slot], sp_, 0, base + (premier ? 2u : 4u)));
+    if (!premier) return rendre(lever(ErrorKind::TypeError, u"conversion en primitive impossible"));
     premier = false;
     m_connue = false;
   }
@@ -1305,24 +1412,27 @@ Step Vm::op_elem(Op op) {
       return Step::Next;
     }
     // L'AJOUT EN QUEUE (`a[a.length] = v`, `a[i] = v` en remplissage
-    // séquentiel) : put_index directement, SANS fabriquer la clé décimale
-    // (revue finale, I3). C'est le chemin qu'ecrire() prendrait -- un indice
-    // >= dense().size() sur un tableau extensible va à put_index, et un
-    // tableau non extensible ignore l'écriture --, et put_index retombe
-    // lui-même sur la propriété à clé décimale si un indice épars >= i
-    // existe déjà. ⚠️ ÉQUIVALENT À ecrire() TANT QUE les propriétés indicées
-    // propres d'un Arr sont des données ordinaires (en phase A, seuls
-    // put_index et remove_index en créent, kDefaultData) : la phase B
-    // (defineProperty) devra garder ce chemin.
-    if (op == Op::SetElem && i == a->dense().size()) {
-      if (a->extensible() && !a->put_index(heap_, i, pile_[sp_ - 1])) return tas_epuise();
+    // séquentiel) sur un tableau EXTENSIBLE : put_index directement, SANS
+    // fabriquer la clé décimale (revue finale, I3). C'est le chemin
+    // qu'ecrire() prendrait -- un indice >= dense().size() sur un tableau
+    // extensible va à put_index --, et put_index retombe lui-même sur la
+    // propriété à clé décimale si un indice épars >= i existe déjà.
+    // ⚠️ UN TABLEAU NON EXTENSIBLE N'Y PASSE PAS : il peut porter une
+    // propriété éparse PROPRE de clé i (posée avant le gel), qu'ecrire()
+    // écrit et que ce chemin ignorerait -- il prend le chemin ordinaire.
+    // ⚠️ ÉQUIVALENT À ecrire() TANT QUE les propriétés indicées propres d'un
+    // Arr sont des données ordinaires (en phase A, seuls put_index et
+    // remove_index en créent, kDefaultData) : la phase B (defineProperty)
+    // devra garder ce chemin. put_index échoue sans rien écrire : Retry.
+    if (op == Op::SetElem && i == a->dense().size() && a->extensible()) {
+      if (!a->put_index(heap_, i, pile_[sp_ - 1])) return refus_du_tas();
       pile_[base] = pile_[sp_ - 1];
       sp_ = base + 1;
       return Step::Next;
     }
   }
   Str* cle = en_chaine(k);
-  if (cle == nullptr) return tas_epuise();
+  if (cle == nullptr) return refus_du_tas();
   // Trois opcodes seulement arrivent ici (executer) : nommés, sans `default:`.
   if (op == Op::GetElem) {
     Value out;
@@ -1368,7 +1478,7 @@ Step Vm::op_binaire(Op op) {
   if (op == Op::Add && (x.is_string() || y.is_string())) {
     Str* sx = en_chaine(x);
     Str* sy = sx == nullptr ? nullptr : en_chaine(y);
-    if (sx == nullptr || sy == nullptr) return tas_epuise();
+    if (sx == nullptr || sy == nullptr) return refus_du_tas();
     if (sx->length() + sy->length() > Str::kMaxLength)
       return lever(ErrorKind::RangeError, u"chaîne trop longue");
     std::u16string s;
@@ -1376,7 +1486,7 @@ Step Vm::op_binaire(Op op) {
     s.append(sx->view());
     s.append(sy->view());
     Str* z = heap_.new_string(s);
-    if (z == nullptr) return tas_epuise();
+    if (z == nullptr) return refus_du_tas();
     r = Value::string(z);
   } else if ((op == Op::Lt || op == Op::Gt || op == Op::Le || op == Op::Ge) && x.is_string() && y.is_string()) {
     const std::u16string_view a = x.as_str()->view(), b = y.as_str()->view();   // unités de code
@@ -1497,7 +1607,7 @@ Step Vm::op_appel(Op op, uint32_t argc) {
                      ? t.valeur.as_obj()
                      : intr_.object_proto;
     PlainObj* o = heap_.new_object(proto);
-    if (o == nullptr) return tas_epuise();
+    if (o == nullptr) return refus_du_tas();
     e = push_frame(f, Value::object(o), base + 1, argc, RetourVers::Construit, base);
   }
   if (e != Empile::Ok) return echec_empile(e);
@@ -1523,7 +1633,7 @@ Step Vm::op_appel(Op op, uint32_t argc) {
 Step Vm::op_for_in_prepare() {
   const Value v = pile_[sp_ - 1];
   Arr* cles = heap_.new_array(intr_.array_proto);
-  if (cles == nullptr) return tas_epuise();
+  if (cles == nullptr) return refus_du_tas();
   Obj* depart = nullptr;
   uint32_t d = 0;   // la partie dense paresseuse : indices 0..d-1
   if (v.is_string()) {
@@ -1535,7 +1645,7 @@ Step Vm::op_for_in_prepare() {
   } else if (!v.is_nullish()) {
     depart = intr_.object_proto;
   }
-  if (!cles->put_index(heap_, 0, Value::number(d))) return tas_epuise();
+  if (!cles->put_index(heap_, 0, Value::number(d))) return refus_du_tas();
   // L'ENSEMBLE DE DÉDOUBLONNAGE, CHARGÉ : une vue par nom propre de la
   // chaîne, plus les indices denses des tableaux-prototypes.
   // kOctetsParVue majore un nœud de std::unordered_set (lien, vue, hachage)
@@ -1546,7 +1656,7 @@ Step Vm::op_for_in_prepare() {
     attendues += x->own_count() + 1;
     if (x != depart && x->cell_kind() == CellKind::Arr) attendues += static_cast<Arr*>(x)->dense().size();
   }
-  if (!heap_.charge(attendues * kOctetsParVue)) return tas_epuise();
+  if (!heap_.charge(attendues * kOctetsParVue)) return refus_du_tas();
   struct Decharge {
     Heap& h;
     size_t octets;
@@ -1572,14 +1682,14 @@ Step Vm::op_for_in_prepare() {
       if (x != depart) {   // le reliquat déclaré : un tableau-prototype, en bloc
         for (uint32_t i = 0; i < a->dense().size(); ++i) {
           Str* k = heap_.new_string(large(std::to_string(i)));
-          if (k == nullptr || !voir(k, true)) return tas_epuise();
+          if (k == nullptr || !voir(k, true)) return refus_du_tas();
         }
       }
-      if (!voir(atomes_[kLength], false)) return tas_epuise();
+      if (!voir(atomes_[kLength], false)) return refus_du_tas();
     }
     for (size_t i = 0; i < x->own_count(); ++i) {
       const Property& p = x->own_at(i);
-      if (!voir(p.key, (p.flags & kEnumerable) && !(p.flags & kUninit))) return tas_epuise();
+      if (!voir(p.key, (p.flags & kEnumerable) && !(p.flags & kUninit))) return refus_du_tas();
     }
   }
   pile_[sp_] = Value::object(cles);
@@ -1606,7 +1716,6 @@ Step Vm::op_for_in_next(uint32_t sortie) {
     trames_.back().pc = sortie;
     return Step::Next;
   }
-  pile_[sp_ - 1] = Value::number(i + 1);
   Str* cle = nullptr;
   bool encore = false;
   if (i < d) {
@@ -1617,7 +1726,9 @@ Step Vm::op_for_in_next(uint32_t sortie) {
         o.is_string() || (o.is_object() && o.as_obj()->cell_kind() == CellKind::Arr &&
                           i < static_cast<Arr*>(o.as_obj())->dense().size());
     cle = heap_.new_string(large(std::to_string(i)));
-    if (cle == nullptr) return tas_epuise();
+    // AVANT d'avancer le curseur : un Retry réexécute la MÊME clé (avancé
+    // d'abord, le rejeu sauterait l'indice i en silence).
+    if (cle == nullptr) return refus_du_tas();
     encore = dense_encore || (o.is_object() && trouver(o.as_obj(), cle, true).present);
   } else {
     cle = cles->dense()[1 + (i - d)].as_str();
@@ -1631,6 +1742,7 @@ Step Vm::op_for_in_next(uint32_t sortie) {
       encore = trouver(intr_.object_proto, cle, true).present;
     }
   }
+  pile_[sp_ - 1] = Value::number(i + 1);   // plus rien n'alloue : le curseur avance
   if (!encore) {
     trames_.back().pc = ip_;   // sautée : la MÊME instruction, après le point de sûreté
     return Step::Next;
@@ -1712,7 +1824,7 @@ Step Vm::executer(Op op) {
       if (o->find_own(x) != nullptr)
         return lever(ErrorKind::SyntaxError, u"`" + std::u16string(x->view()) + u"` est déjà déclaré");
       if (!o->add_own(heap_, x, Value(), static_cast<uint8_t>(kUninit | (constante ? kConst : kWritable))))
-        return tas_epuise();
+        return refus_du_tas();
       return Step::Next;
     }
     case Op::InitLexical: {
@@ -1733,7 +1845,7 @@ Step Vm::executer(Op op) {
       // enveloppes (String, Number, Boolean) ; refus NOMMÉ et temporaire.
       if (!o.is_object()) return lever(ErrorKind::TypeError, u"`with` sur une primitive arrive avec les enveloppes (phase B)");
       Env* e = heap_.new_env(EnvKind::With, o.as_obj(), f.env);
-      if (e == nullptr) return tas_epuise();
+      if (e == nullptr) return refus_du_tas();
       f.env = e;
       --sp_;
       return Step::Next;
@@ -1766,7 +1878,7 @@ Step Vm::executer(Op op) {
       // déclarative (delete rend faux).
       Env* e = heap_.new_env(EnvKind::Declarative, nullptr, f.env);
       if (e == nullptr || !e->object()->add_own(heap_, nom(), pile_[sp_ - 1], kWritable | kEnumerable))
-        return tas_epuise();
+        return refus_du_tas();
       f.env = e;
       --sp_;
       return Step::Next;
@@ -1828,7 +1940,7 @@ Step Vm::executer(Op op) {
       const Step st = to_primitive(sp_ - 2, true);
       if (st != Step::Next) return st;
       Str* cle = en_chaine(pile_[sp_ - 2]);
-      if (cle == nullptr) return tas_epuise();
+      if (cle == nullptr) return refus_du_tas();
       pile_[sp_ - 2] = Value::boolean(trouver(o.as_obj(), cle, true).present);
       --sp_;
       return Step::Next;
@@ -1889,7 +2001,7 @@ Step Vm::executer(Op op) {
       const Step st = to_primitive(sp_ - 1, true);
       if (st != Step::Next) return st;
       Str* s = en_chaine(pile_[sp_ - 1]);
-      if (s == nullptr) return tas_epuise();
+      if (s == nullptr) return refus_du_tas();
       pile_[sp_ - 1] = Value::string(s);
       return Step::Next;
     }
@@ -1927,19 +2039,19 @@ Step Vm::executer(Op op) {
     case Op::This: pile_[sp_++] = f.this_v; return Step::Next;
     case Op::NewObject: {
       PlainObj* o = heap_.new_object(intr_.object_proto);
-      if (o == nullptr) return tas_epuise();
+      if (o == nullptr) return refus_du_tas();
       pile_[sp_++] = Value::object(o);
       return Step::Next;
     }
     case Op::NewArray: {
       Arr* a = heap_.new_array(intr_.array_proto);
-      if (a == nullptr) return tas_epuise();
+      if (a == nullptr) return refus_du_tas();
       pile_[sp_++] = Value::object(a);
       return Step::Next;
     }
     case Op::InitElem: {
       Arr* a = static_cast<Arr*>(pile_[sp_ - 2].as_obj());
-      if (!a->put_index(heap_, u32(), pile_[sp_ - 1])) return tas_epuise();
+      if (!a->put_index(heap_, u32(), pile_[sp_ - 1])) return refus_du_tas();
       --sp_;
       return Step::Next;
     }
@@ -1959,7 +2071,7 @@ Step Vm::executer(Op op) {
         p->getter = p->setter = Value();
         p->flags = kDefaultData;
       } else if (!o->add_own(heap_, x, pile_[sp_ - 1], kDefaultData)) {
-        return tas_epuise();
+        return refus_du_tas();
       }
       --sp_;
       return Step::Next;
@@ -1978,20 +2090,20 @@ Step Vm::executer(Op op) {
         }
         (get ? p->getter : p->setter) = fn;
       } else if (!o->add_accessor(heap_, x, get ? fn : Value(), get ? Value() : fn, kEnumerable | kConfigurable)) {
-        return tas_epuise();
+        return refus_du_tas();
       }
       --sp_;
       return Step::Next;
     }
     case Op::Closure: {
       Fun* fn = creer_fonction(f.chunk, u32(), f.env, f.this_v);
-      if (fn == nullptr) return tas_epuise();
+      if (fn == nullptr) return refus_du_tas();
       pile_[sp_++] = Value::function(fn);
       return Step::Next;
     }
     case Op::PushBlockScope: {
       Env* e = heap_.new_env(EnvKind::Declarative, nullptr, f.env);
-      if (e == nullptr) return tas_epuise();
+      if (e == nullptr) return refus_du_tas();
       f.env = e;
       return Step::Next;
     }
@@ -2006,11 +2118,11 @@ Step Vm::executer(Op op) {
       Env* ancien = f.env;
       assert(ancien->env_kind() == EnvKind::Declarative);
       Env* neuf = heap_.new_env(EnvKind::Declarative, nullptr, ancien->parent());
-      if (neuf == nullptr) return tas_epuise();
+      if (neuf == nullptr) return refus_du_tas();
       const Obj* src = ancien->object();
       for (size_t i = 0; i < src->own_count(); ++i) {
         const Property& p = src->own_at(i);
-        if (!neuf->object()->add_own(heap_, p.key, p.value, p.flags)) return tas_epuise();
+        if (!neuf->object()->add_own(heap_, p.key, p.value, p.flags)) return refus_du_tas();
       }
       f.env = neuf;
       return Step::Next;
