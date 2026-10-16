@@ -537,3 +537,49 @@ TEST(web_js_a_rooted_chunk_keeps_its_constants_and_template_names_alive) {
   CHECK_EQ(h.cells_for_tests(), size_t(0));       // le Chunk et tout ce qu'il tenait
   h.remove_root_source(&r);
 }
+
+// --- Tour de corrections 1 (revue de la tâche 6) -----------------------------
+
+TEST(web_js_compile_a_continue_in_a_finally_copied_by_return_drops_the_return_value) {
+  // `return 1` tient sa valeur au sommet pendant la copie du finally ; le
+  // `continue` de cette copie doit la retirer (Pop) avant de sauter à
+  // ForInNext, sinon la boucle reprend avec `o clés i 1`.
+  Heap h;
+  CHECK_EQ(dis(h, u"function f(o) { for (k in o) { try { return 1 } finally { continue } } }"),
+           std::string("End\nGetName o\nForInPrepare\nForInNext 59\nSetName k\nPop\nTryBegin 47\n"
+                       "Const 1\nTryEnd\nPop\nJump 7\nReturn\nTryEnd\nJump 7\nJump 54\nPop\nJump 7\n"
+                       "Throw\nJump 7\nPop\nPop\nPop\nUndef\nReturn\n"));
+}
+
+TEST(web_js_compile_a_break_in_a_finally_copied_by_return_drops_the_inner_for_in_values_too) {
+  // Entre le finally et le return, un for-in tient `o clés i` SOUS la valeur
+  // de retour : le `break a` de la copie retire les QUATRE.
+  Heap h;
+  CHECK_EQ(dis(h, u"function f(o) { a: while (1) { try { for (k in o) { return 1 } } finally { break a } } }"),
+           std::string("End\nConst 1\nJumpIfFalse 80\nTryBegin 68\nGetName o\nForInPrepare\nForInNext 54\n"
+                       "SetName k\nPop\nConst 1\nTryEnd\nPop\nPop\nPop\nPop\nJump 80\nReturn\nJump 22\n"
+                       "Pop\nPop\nPop\nTryEnd\nJump 80\nJump 75\nPop\nJump 80\nThrow\nJump 1\nUndef\nReturn\n"));
+}
+
+TEST(web_js_compile_nested_finally_duplication_ends_in_a_named_error_within_the_heap_ceiling) {
+  // Chaque finally est recopié sur deux chemins : quarante niveaux, 2^40
+  // copies. Le bytecode est CHARGÉ au tas pendant la compilation : le
+  // plafond l'arrête, nommément, et le ~Heap vérifie la symétrie (Debug).
+  Heap h(4u * 1024u * 1024u);
+  std::u16string src;
+  // L'imbrication DANS le finally : c'est lui qui est compilé deux fois.
+  for (int i = 0; i < 40; ++i) src += u"try { a; } finally { ";
+  src += u"b;";
+  for (int i = 0; i < 40; ++i) src += u" }";
+  // La source ne s'arrête jamais ; elle COMPTE : un poll pour 256
+  // instructions émises. Une instruction fait au moins un octet, donc
+  // s'arrêter au plafond de 4 Mio, c'est moins de 4 Mio / 256 polls -- une
+  // borne propre au compilateur (64 Mio non chargés) en ferait seize fois plus.
+  Interrupt in([] { return false; });
+  CompileError err;
+  CHECK(Compiler::compile(h, src, CompileMode::Program, in, err) == nullptr);
+  CHECK(contient16(err.message, u"bytecode"));
+  CHECK(contient16(err.message, u"plafond"));
+  CHECK(!err.interrupted);
+  CHECK(in.polls_for_tests() < (4u * 1024u * 1024u) / Interrupt::kPollInterval);
+}

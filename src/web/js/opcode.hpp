@@ -76,6 +76,43 @@ static_assert(std::size(kOpInfo) == static_cast<size_t>(Op::kCount),
               "un opcode neuf sans sa ligne de table NE COMPILE PAS");
 inline constexpr size_t kOpCount = static_cast<size_t>(Op::kCount);
 
+// ⚠️ L'ORDRE DES LIGNES. La taille déduite ferme la ligne MANQUANTE, pas deux
+// lignes INVERSÉES : `Jump` et `Call` échangés compileraient, et le décodeur
+// lirait un opérande u32 là où il n'y en a qu'un u8. Chaque opcode À OPÉRANDE
+// vérifie donc que sa ligne porte SON nom (ceux sans opérande se décodent de
+// même longueur, une inversion entre eux ne fausse que le désassemblage).
+constexpr bool op_porte_son_nom(Op op, std::string_view nom) { return kOpInfo[static_cast<size_t>(op)].nom == nom; }
+static_assert(op_porte_son_nom(Op::Const, "Const"));
+static_assert(op_porte_son_nom(Op::Insert, "Insert"));
+static_assert(op_porte_son_nom(Op::GetName, "GetName"));
+static_assert(op_porte_son_nom(Op::GetNameCall, "GetNameCall"));
+static_assert(op_porte_son_nom(Op::TypeofName, "TypeofName"));
+static_assert(op_porte_son_nom(Op::SetName, "SetName"));
+static_assert(op_porte_son_nom(Op::DeleteName, "DeleteName"));
+static_assert(op_porte_son_nom(Op::DeclLexical, "DeclLexical"));
+static_assert(op_porte_son_nom(Op::InitLexical, "InitLexical"));
+static_assert(op_porte_son_nom(Op::GetProp, "GetProp"));
+static_assert(op_porte_son_nom(Op::SetProp, "SetProp"));
+static_assert(op_porte_son_nom(Op::DeleteProp, "DeleteProp"));
+static_assert(op_porte_son_nom(Op::Jump, "Jump"));
+static_assert(op_porte_son_nom(Op::JumpIfFalse, "JumpIfFalse"));
+static_assert(op_porte_son_nom(Op::JumpIfTrue, "JumpIfTrue"));
+static_assert(op_porte_son_nom(Op::JumpIfFalseKeep, "JumpIfFalseKeep"));
+static_assert(op_porte_son_nom(Op::JumpIfTrueKeep, "JumpIfTrueKeep"));
+static_assert(op_porte_son_nom(Op::Call, "Call"));
+static_assert(op_porte_son_nom(Op::CallEval, "CallEval"));
+static_assert(op_porte_son_nom(Op::New, "New"));
+static_assert(op_porte_son_nom(Op::InitElem, "InitElem"));
+static_assert(op_porte_son_nom(Op::SetArrayLength, "SetArrayLength"));
+static_assert(op_porte_son_nom(Op::InitProp, "InitProp"));
+static_assert(op_porte_son_nom(Op::InitGetter, "InitGetter"));
+static_assert(op_porte_son_nom(Op::InitSetter, "InitSetter"));
+static_assert(op_porte_son_nom(Op::Closure, "Closure"));
+static_assert(op_porte_son_nom(Op::TryBegin, "TryBegin"));
+static_assert(op_porte_son_nom(Op::PushCatchScope, "PushCatchScope"));
+static_assert(op_porte_son_nom(Op::ForInNext, "ForInNext"));
+static_assert(op_porte_son_nom(Op::Undef, "Undef") && op_porte_son_nom(Op::End, "End"));
+
 // La longueur totale d'une instruction (opcode + opérande).
 [[nodiscard]] constexpr size_t op_length(Op op) {
   switch (kOpInfo[static_cast<size_t>(op)].operande) {

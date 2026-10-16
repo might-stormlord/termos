@@ -61,6 +61,7 @@ std::string en_utf8(std::u16string_view s) {
 std::string nombre(double d) {
   if (std::isnan(d)) return "NaN";
   if (std::isinf(d)) return d < 0 ? "-Infinity" : "Infinity";
+  if (d == 0) return "0";   // -0 aussi : JavaScript écrit `0` (ES5.1 §9.8.1)
   char buf[40];
   if (d == std::floor(d) && std::fabs(d) < 1e21) {
     std::snprintf(buf, sizeof buf, "%.0f", d);

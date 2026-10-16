@@ -12,6 +12,7 @@
 // le programme, dans l'ordre de rencontre.
 #include "web/js/compiler.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -67,6 +68,9 @@ class Compilation {
  public:
   Compilation(Heap& h, const Ast& ast, CompileMode mode, Interrupt& in, CompileError& err)
       : h_(h), ast_(ast), mode_(mode), in_(in), err_(err) {}
+  ~Compilation() { rendre(); }
+  Compilation(const Compilation&) = delete;
+  Compilation& operator=(const Compilation&) = delete;
 
   [[nodiscard]] Chunk* compiler();
 
@@ -82,6 +86,12 @@ class Compilation {
   }
 
   uint32_t ici() const { return static_cast<uint32_t>(code_.size()); }
+  template <class T>
+  bool reserver(std::vector<T>& v, size_t n, size_t& compte);
+  void rendre() {
+    h_.decharge(compte_code_ + compte_lignes_);
+    compte_code_ = compte_lignes_ = 0;
+  }
   uint32_t emettre(Op op);                     // rend le pc de l'instruction
   void emettre_u8(Op op, uint32_t x);
   void emettre_u32(Op op, uint32_t x);
@@ -124,7 +134,7 @@ class Compilation {
   void rupture(uint32_t id);
   void retour(uint32_t id);
   void traverser(size_t jusqu_a);              // défait les contrôles au-dessus de `jusqu_a`
-  void traverser_un(size_t i);
+  void traverser_un(size_t i, uint32_t tenues_sous = 0);
   void ouvrir(Controle::Genre g, uint32_t tenues = 0) {
     Controle c;
     c.genre = g;
@@ -145,6 +155,10 @@ class Compilation {
   std::vector<Value> constantes_;
   std::vector<FunctionTemplate> gabarits_;
   std::vector<std::pair<uint32_t, uint32_t>> lignes_;
+  // CE QUE code_ ET lignes_ IMPUTENT AU TAS PENDANT LA COMPILATION, à leur
+  // capacité. Rendu au scellement (new_chunk recharge le montant final) ou
+  // par le destructeur sur un échec : la symétrie est celle du ~Heap.
+  size_t compte_code_ = 0, compte_lignes_ = 0;
   std::unordered_map<uint64_t, uint32_t> nombres_;
   TableDeTextes chaines_;
   TableDeTextes noms_;
@@ -157,9 +171,21 @@ class Compilation {
   std::unordered_set<Str*> vars_vues_;
 };
 
-// ⚠️ NON MESURÉE (§16.1) : le code d'un Chunk n'est chargé au tas qu'au
-// scellement ; cette borne l'empêche de grossir sans limite d'ici là.
-constexpr size_t kMaxCode = Heap::kHardBytes;
+// Fait de la place pour `n` éléments de plus en CHARGEANT le tas AVANT
+// d'allouer (croissance géométrique) : le bytecode est borné par le plafond du
+// tas PENDANT la compilation. ⚠️ Sans cela, les copies de `finally` imbriqués
+// (deux par niveau : 2^profondeur) grossissaient hors de tout plafond.
+template <class T>
+bool Compilation::reserver(std::vector<T>& v, size_t n, size_t& compte) {
+  if (v.size() + n <= v.capacity()) return true;
+  const size_t voulu = std::max({v.capacity() * 2, v.size() + n, size_t(64)});
+  if (!h_.charge(voulu * sizeof(T) - compte)) return false;
+  v.reserve(voulu);
+  const size_t tenu = v.capacity() * sizeof(T);
+  if (tenu > voulu * sizeof(T)) h_.charge_forced(tenu - voulu * sizeof(T));   // jamais sous-compté
+  compte = tenu;
+  return true;
+}
 
 void Compilation::echouer(std::u16string msg, uint32_t line, uint32_t col) {
   if (echec_) return;
@@ -179,9 +205,12 @@ uint32_t Compilation::emettre(Op op) {
       err_.interrupted = true;
     }
   }
-  if (code_.size() > kMaxCode) echouer(u"script trop volumineux : son bytecode dépasse le plafond du tas", ligne_, col_);
   const uint32_t pc = ici();
   if (echec_) return pc;
+  if (!reserver(code_, op_length(op), compte_code_) || !reserver(lignes_, 1, compte_lignes_)) {
+    echouer(u"script trop volumineux : son bytecode dépasse le plafond mémoire du moteur", ligne_, col_);
+    return pc;
+  }
   if (lignes_.empty() || lignes_.back().second != ligne_) {
     if (!lignes_.empty() && lignes_.back().first == pc) lignes_.back().second = ligne_;
     else lignes_.emplace_back(pc, ligne_);
@@ -895,8 +924,9 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
     case AstKind::For: {
       // ⚠️ UN SEUL maillon pour toute la boucle `for (let …)` : la liaison
       // PAR ITÉRATION d'ES2015 (une fermeture par tour) n'est pas faite --
-      // aucun opcode ne copie un maillon. Défaut connu, consigné au rapport
-      // de la tâche 6.
+      // aucun opcode ne copie un maillon. Le correctif a sa place : un opcode
+      // `RenewBlockScope` (tâche 8), émis avant la mise à jour, qui recopie
+      // le maillon courant dans un neuf. Consigné au rapport de la tâche 6.
       bool lexical = false;
       if (n.a != kNone && N(n.a).kind == AstKind::VarDecl) {
         const std::vector<uint32_t> tete{n.a};
@@ -1115,7 +1145,11 @@ void Compilation::corps_d_essai(uint32_t a, uint32_t param, uint32_t b) {
 }
 
 // Défait UN contrôle traversé par un saut sortant.
-void Compilation::traverser_un(size_t i) {
+// `tenues_sous` : ce qu'un `return` laisse sur la pile SOUS le niveau de
+// l'entrée (sa valeur, plus les valeurs des boucles traversées sans Pop) --
+// une copie de `finally` le voit comme une entrée Tenue, et un saut qu'elle
+// contient le retire.
+void Compilation::traverser_un(size_t i, uint32_t tenues_sous) {
   using G = Controle::Genre;
   switch (controles_[i].genre) {
     case G::Boucle:
@@ -1135,7 +1169,9 @@ void Compilation::traverser_un(size_t i) {
       std::vector<Controle> dessus(std::make_move_iterator(controles_.begin() + static_cast<std::ptrdiff_t>(i)),
                                    std::make_move_iterator(controles_.end()));
       controles_.resize(i);
+      if (tenues_sous > 0) ouvrir(Controle::Genre::Tenue, tenues_sous);
       instr(bloc_finale);
+      if (tenues_sous > 0) controles_.pop_back();
       for (Controle& c : dessus) controles_.push_back(std::move(c));
       return;
     }
@@ -1207,9 +1243,14 @@ void Compilation::retour(uint32_t id) {
       plus_bas = i;
       break;
     }
+  // La valeur de retour, plus `o clés i` de chaque for-in traversé (que le
+  // return ne dépile pas : la machine défait la trame) : tout cela est SOUS
+  // une copie de finally, qui doit le savoir pour ses propres sauts.
+  uint32_t tenues = 1;
   for (size_t i = controles_.size(); i-- > 0 && plus_bas < controles_.size() && i >= plus_bas;) {
     const G g = controles_[i].genre;
-    if (g == G::Portee || g == G::Essai || g == G::Finale) traverser_un(i);
+    if (g == G::Portee || g == G::Essai || g == G::Finale) traverser_un(i, tenues);
+    else tenues += controles_[i].tenues;
   }
   situer(n);
   emettre(Op::Return);
@@ -1232,6 +1273,7 @@ Chunk* Compilation::compiler() {
   // pendant qu'on la parcourt (fonctions imbriquées).
   for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
   if (echec_) return nullptr;
+  rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
   Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_));
   if (c == nullptr) epuise();
   return c;
