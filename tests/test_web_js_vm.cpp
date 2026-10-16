@@ -761,6 +761,8 @@ TEST(web_js_vm_let_and_const_follow_block_rules) {
   CHECK_EQ(ev(vm, u"function f(){ let a = 1; { let a = 2; a = 3 } return a } f()"), std::string("1"));
   CHECK_EQ(ev(vm, u"var fs = {}; for (let i = 0; i < 4; i++) { if (i % 2) continue; fs[i] = function(){ return i } }"
                   u" fs[0]() + ',' + fs[2]()"), std::string("0,2"));
+  CHECK_EQ(ev(vm, u"var cs = {}; for (let i = 0; i < 3; i++) { cs[i] = function(){ return i }; continue }"
+                  u" cs[0]() + cs[1]() + cs[2]()"), std::string("3"));   // `continue` passe par la copie
   CHECK_EQ(ev(vm, u"var hs = {}; for (let i = 0; i < 3; i++) { hs[i] = function(){ return i }; i += 0 }"
                   u" hs[0]() + hs[1]() + hs[2]()"), std::string("3"));
   CHECK_EQ(ev(vm, u"var s = ''; for (const k in { a: 1, b: 2 }) s += k; s"), std::string("ab"));
