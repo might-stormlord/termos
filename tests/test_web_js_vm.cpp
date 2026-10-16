@@ -764,6 +764,11 @@ TEST(web_js_vm_let_and_const_follow_block_rules) {
   CHECK_EQ(ev(vm, u"var hs = {}; for (let i = 0; i < 3; i++) { hs[i] = function(){ return i }; i += 0 }"
                   u" hs[0]() + hs[1]() + hs[2]()"), std::string("3"));
   CHECK_EQ(ev(vm, u"var s = ''; for (const k in { a: 1, b: 2 }) s += k; s"), std::string("ab"));
+  // La copie APRÈS L'INITIALISATION : une fermeture créée dans
+  // l'initialisation garde le maillon d'init, que le corps du 1er tour ne
+  // touche pas (ES2015 §13.7.4.8 ; node 20 : 0).
+  CHECK_EQ(ev(vm, u"var fi; for (let i = 0, g = function(){ return i }; i < 1; i++) { fi = g; i += 10 } fi()"),
+           std::string("0"));
 }
 
 // Le maillon LEXICAL DU PROGRAMME (décision du contrôleur, la spec se tait) :
