@@ -296,6 +296,25 @@ TEST(web_js_vm_appending_to_an_array_builds_no_key_string) {
            std::string("6zue"));
 }
 
+// LE CHEMIN RAPIDE D'AJOUT ET ecrire() S'ACCORDENT sur un tableau NON
+// extensible qui porte une propriété éparse PROPRE de clé dense().size() :
+// ecrire() l'écrit (elle existe, inscriptible), le chemin rapide l'ignorait.
+// Aucun appelant JS de preventExtensions en phase A : le gel se pose en C++.
+TEST(web_js_vm_appending_to_a_non_extensible_array_writes_its_own_sparse_index) {
+  Heap h;
+  Vm vm(h);
+  Arr* a = h.new_array(vm.intrinsics().array_proto);
+  REQUIRE(a != nullptr);
+  REQUIRE(a->put_index(h, 0, Value::number(10)));
+  REQUIRE(a->put_index(h, 5, Value::number(50)));   // épars : "5"
+  REQUIRE(a->put_index(h, 1, Value::number(11)));   // i == dense().size(), un indice >= 1 existe : "1" épars
+  REQUIRE(a->dense().size() == 1u);
+  a->prevent_extensions();
+  REQUIRE(vm.global()->add_own(h, h.intern(u"gele"), Value::object(a), kWritable | kEnumerable));
+  CHECK_EQ(ev(vm, u"gele[1] = 99; gele[1]"), std::string("99"));          // la propriété propre est écrite
+  CHECK_EQ(ev(vm, u"gele[2] = 7; gele[2]"), std::string("undefined"));   // l'ajout, lui, reste ignoré
+}
+
 TEST(web_js_vm_converts_strings_to_numbers_by_the_grammar) {
   Heap h;
   Vm vm(h);
