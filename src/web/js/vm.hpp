@@ -184,6 +184,7 @@ class Vm final : public RootSource {
   Env* env_lexical_ = nullptr;
   // L'Interrupt du dispatch en cours : un eval COMPILE au milieu d'une
   // instruction, et la compilation se consulte comme le reste (§15.1).
+  // Posé à l'entrée de dispatch(), remis à nullptr à CHACUNE de ses sorties.
   Interrupt* interruption_ = nullptr;
   Intrinsics intr_;
   // ⚠️ TAILLE FIXE, JAMAIS UN std::vector (§9.1) : les natifs recevront des

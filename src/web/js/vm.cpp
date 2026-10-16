@@ -530,6 +530,12 @@ Step Vm::verifier_couche_lexicale(Chunk* c, bool programme) {
 Step Vm::dispatch(Interrupt& in) {
   Heap::Execution ex(heap_);       // collect_when_idle() refuse pendant ce temps
   interruption_ = &in;             // la compilation d'un eval la consulte
+  // ... et JAMAIS au-delà : `in` appartient à l'appelant de eval()/resume(),
+  // et un pointeur laissé ici pendrait dès son retour (revue finale, m).
+  struct Oubli {
+    Interrupt*& p;
+    ~Oubli() { p = nullptr; }
+  } oubli{interruption_};
   for (;;) {
     in.poll();
     ++safepoints_;

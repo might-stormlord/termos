@@ -39,9 +39,16 @@ class Compiler {
   // (lexeur et analyseur à chaque jeton/nœud ; le compilateur à chaque
   // instruction). La compilation n'est PAS reprenable (§8 de la spec).
   //
-  // ⚠️ Rendre un Chunk* NU est LÉGAL parce qu'aucune Vm ne tourne pendant
-  // compile() : aucune collecte ne peut survenir (§9.2). L'appelant doit
-  // l'enraciner AVANT toute exécution.
+  // ⚠️ Rendre un Chunk* NU est LÉGAL parce qu'AUCUNE COLLECTE NE SURVIENT
+  // ENTRE LE RETOUR DE compile() ET L'ENRACINEMENT (§9.2). Pas parce
+  // qu'« aucune Vm ne tourne » -- c'est faux pour un eval direct :
+  // Vm::entrer_eval() compile AU MILIEU d'une instruction, sous dispatch().
+  // C'est sûr parce qu'aucune collecte ne tombe DANS une instruction (le
+  // point de sûreté est en tête de boucle, et collect_when_idle() refuse
+  // sous Heap::Execution), et Vm::eval() ne collecte qu'AVANT d'appeler
+  // compile(). L'appelant doit l'enraciner avant la fin de l'instruction
+  // (entrer_eval : dans la trame qu'il pousse) ou avant toute exécution
+  // (eval : programme_).
   [[nodiscard]] static Chunk* compile(Heap& h, std::u16string_view source, CompileMode mode,
                                       Interrupt& in, CompileError& err);
 };
