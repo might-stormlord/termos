@@ -892,5 +892,12 @@ TEST(web_js_vm_runs_the_scope_campaign_under_gc_torture) {
                   u" var k = h('q'); k(); k()"), std::string("qzz"));
   CHECK_EQ(ev(vm, u"let lt = { v: 3 }; eval('lt.v') + (function(){ var e = eval; return e('lt.v') })()"),
            std::string("6"));
+  // Un `arguments` qui SURVIT à sa trame et à son script, `callee` retiré :
+  // le maillon du paramètre et le NOM lié (`pz`, cité par aucun opcode) ne
+  // sont plus tenus que par l'objet lui-même (object.hpp, Args).
+  CHECK_EQ(ev(vm, u"var ar = (function(pz){ var x = arguments; delete x.callee; return x })('q'); 0"),
+           std::string("0"));
+  CHECK_EQ(ev(vm, u"var t = ''; for (var i = 0; i < 3; i++) { ar[0] = ar[0] + [i][0]; t = ar[0] } t"),
+           std::string("q012"));
   CHECK(h.collections_for_tests() > 200);   // 249 mesurées
 }
