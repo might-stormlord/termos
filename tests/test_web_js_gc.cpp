@@ -258,3 +258,15 @@ TEST(web_js_gc_the_threshold_stays_under_the_ceiling_and_a_refusal_is_a_pressure
   CHECK(!h.pressure());   // la collecte efface le refus
   h.remove_root_source(&r);
 }
+
+// set_limits_for_tests() EFFACE LE REFUS : un refus sous les anciennes bornes
+// ne dit rien des nouvelles, et laissé là il ferait collecter le premier
+// point de sûreté du cas suivant -- un rejeu pris pour un autre.
+TEST(web_js_gc_new_test_limits_clear_a_previous_refusal) {
+  Heap h;
+  h.set_limits_for_tests(64u * 1024u, 64u * 1024u);
+  CHECK(h.new_string(std::u16string(64u * 1024u, u'x')) == nullptr);   // 128 Kio : refusé
+  CHECK(h.pressure());
+  h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
+  CHECK(!h.pressure());
+}
