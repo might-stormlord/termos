@@ -642,7 +642,9 @@ namespace {
 //  - g, c : l'accesseur valueOf, puis la méthode qu'il rend (étapes 1 et 2
 //    d'une conversion : `recu` est consommé entre les deux) ;
 //  - ecrit : le mutateur d'un SetProp ;
-//  - cles : le for-in paresseux (le curseur n'avance qu'après la clé faite) ;
+//  - cles : le for-in paresseux (le curseur n'avance qu'après la clé faite ;
+//    dix clés : les premières tombent dans l'ombre de la charge transitoire
+//    de ForInPrepare, qui prendrait le refus à leur place) ;
 //  - evals : l'eval direct, COMPILÉ au milieu de l'instruction ;
 //  - wf : l'appel par `with` dont la fonction vient d'un accesseur (GetNameCall
 //    pousse la base AVANT l'appel interne, et la retire sur un échec).
@@ -652,14 +654,14 @@ const char16_t kBancDuRefusPrep[] =
     u" var a = { get valueOf(){ g++; return function(){ c++; return 1 } } };"
     u" var o = { set p(v){ ecrit++ } };"
     u" var w = { get f(){ return function(){ wf++ } } };"
-    u" var trois = [7, 8, 9];"
-    u" function tour(i){ t = t + (a + 1); o.p = 'x' + i; for (var k in trois) cles++;"
+    u" var dix = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];"
+    u" function tour(i){ t = t + (a + 1); o.p = 'x' + i; for (var k in dix) cles++;"
     u" eval('evals++'); with (w) f() }";
 const char16_t kBancDuRefusTotaux[] = u"g + ',' + c + ',' + ecrit + ',' + cles + ',' + evals + ',' + wf + ',' + t";
 
 std::string totaux_attendus(int n) {
   const std::string k = std::to_string(n);
-  return k + ',' + k + ',' + k + ',' + std::to_string(3 * n) + ',' + k + ',' + k + ',' + std::to_string(2 * n);
+  return k + ',' + k + ',' + k + ',' + std::to_string(10 * n) + ',' + k + ',' + k + ',' + std::to_string(2 * n);
 }
 }  // namespace
 
@@ -667,16 +669,17 @@ std::string totaux_attendus(int n) {
 // posé à `marge + delta` octets au-dessus des vivants. La marge couvre le
 // Chunk de la boucle et les temporaires d'un tour (à 4 Kio, 19 positions sur
 // 512 avortaient APRÈS leur rejeu : un vrai plafond, mesuré). delta balaie,
-// par pas de 16 octets, plus qu'un tour entier d'allocations (~3,4 Kio
+// par pas de 24 octets, plus qu'un tour entier d'allocations (~4,6 Kio
 // mesurés) : le PREMIER refus tombe donc tour à tour sur chaque allocation
-// du corps qui fait au moins 16 octets --
+// du corps d'au moins 24 octets -- toutes : la plus petite, une clé d'un
+// chiffre, en fait 34 (sizeof(Str) = 32, mesuré) --
 // la fermeture rendue par l'accesseur, la trame de la méthode, celle du
 // mutateur, la clé du for-in, le Chunk de l'eval, la trame de f… Sans le
 // balayage, un mur périodique ne frappait que huit sites (mesuré), jamais la
 // trame de la méthode : `recu` perdu au rejeu passait inaperçu.
 TEST(web_js_vm_a_refused_allocation_replays_no_side_effect_wherever_it_lands) {
-  constexpr size_t kMarge = 8192, kBalayage = 3584, kPas = 16;
-  constexpr int kTours = 6;   // 6 × 3,4 Kio > marge + balayage + un tour
+  constexpr size_t kMarge = 6144, kBalayage = 5120, kPas = 24;
+  constexpr int kTours = 4;   // 4 × 4,6 Kio > marge + balayage + un tour
   size_t rejeux = 0;
   int faux = 0;
   for (size_t delta = 0; delta < kBalayage; delta += kPas) {
@@ -696,45 +699,60 @@ TEST(web_js_vm_a_refused_allocation_replays_no_side_effect_wherever_it_lands) {
   std::printf("    [banc du refus] %zu positions, %zu rejeux\n", kBalayage / kPas, rejeux);
 }
 
-// LE REJEU ET L'INTERRUPTION : un arrêt toutes les 256 instructions (la
-// source répond toujours oui), et des rejeux en nombre. Une COÏNCIDENCE --
-// l'arrêt tombe sur le point de sûreté qui suit un Retry -- se reconnaît à
-// la collecte faite par CE point de sûreté : sur ce banc, seule une
-// instruction refusée la déclenche. Après resume(), l'instruction se
-// réexécute sans seconde collecte, et le résultat reste exact.
+namespace {
+// UN ARRÊT À CHAQUE COLLECTE : une source de racines dont le passage arme
+// l'arrêt de l'Interrupt en cours. Le point de sûreté collecte AVANT son test
+// d'arrêt (§9.2) : l'arrêt tombe donc sur le point de sûreté MÊME de la
+// collecte. N'enracine rien.
+struct Couperet final : RootSource {
+  Interrupt* in = nullptr;
+  size_t coups = 0;
+  void trace_roots(Tracer&) override {
+    if (in == nullptr) return;
+    in->request_stop();
+    ++coups;
+  }
+};
+}  // namespace
+
+// LE REJEU ET L'INTERRUPTION : sur le banc du refus, chaque collecte est celle
+// d'un rejeu ; le Couperet arrête la machine sur CHACUN de ces points de
+// sûreté -- entre le Retry et la réexécution. resume() réexécute alors
+// l'instruction (rejeu_ survit à l'arrêt : la collecte est faite), et le
+// résultat reste exact. Déterministe : pas de coïncidence à espérer.
 TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
   Heap h;
   Vm vm(h);
   CHECK_EQ(ev(vm, kBancDuRefusPrep), std::string("undefined"));
   const size_t mur = h.live_bytes_for_tests() + 16u * 1024u;   // un mur toutes les ~4 tours
   h.set_limits_for_tests(mur, mur);
-  size_t collectes_au_point = 0;
-  auto source = [&] {
-    collectes_au_point = h.collections_for_tests();   // lu AVANT la collecte du point de sûreté
-    return true;
-  };
-  Interrupt in(source);
-  // Des déchets VARIABLES d'un tour à l'autre : le mur glisse dans le corps.
-  Completion c = vm.eval(u"for (var i = 0; i < 1000; i++) { tour(i); var d = [];"
-                         u" for (var j = 0; j < i % 13; j++) d[j] = { j: j } } " +
-                         std::u16string(kBancDuRefusTotaux), in);
-  int reprises = 0, coincidences = 0;
+  Couperet couperet;
+  h.add_root_source(&couperet);
+  const size_t rejeux_avant = vm.retries_for_tests(), collectes_avant = h.collections_for_tests();
+  Interrupt in;
+  couperet.in = &in;
+  Completion c = vm.eval(u"for (var i = 0; i < 300; i++) tour(i); " + std::u16string(kBancDuRefusTotaux), in);
+  size_t reprises = 0;
   while (c.kind == Completion::Kind::Interrupted) {
     ++reprises;
-    if (h.collections_for_tests() > collectes_au_point) ++coincidences;
-    Interrupt suite(source);
+    Interrupt suite;
+    couperet.in = &suite;
     c = vm.resume(suite);
   }
+  couperet.in = nullptr;
+  h.remove_root_source(&couperet);
   REQUIRE(c.kind == Completion::Kind::Normal);
   std::string s;
   if (c.value.is_string())
     for (char16_t u : c.value.as_str()->view()) s += char(u);
-  CHECK_EQ(s, totaux_attendus(1000));
-  CHECK(reprises > 100);
-  CHECK(vm.retries_for_tests() > 100);
-  CHECK(coincidences >= 1);
-  std::printf("    [rejeu x interruption] reprises=%d rejeux=%zu coincidences=%d\n", reprises,
-              vm.retries_for_tests(), coincidences);
+  CHECK_EQ(s, totaux_attendus(300));
+  const size_t rejeux = vm.retries_for_tests() - rejeux_avant;
+  CHECK(rejeux > 50);
+  // UN ARRÊT PAR REJEU, et rien d'autre : chaque collecte de la boucle est
+  // celle d'un rejeu, et chacune a coupé la machine.
+  CHECK_EQ(h.collections_for_tests() - collectes_avant, rejeux);
+  CHECK_EQ(reprises, rejeux);
+  std::printf("    [rejeu x interruption] %zu rejeux, %zu reprises\n", rejeux, reprises);
   h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
 }
 
