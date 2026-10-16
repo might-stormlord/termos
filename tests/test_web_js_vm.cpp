@@ -381,6 +381,85 @@ TEST(web_js_vm_enumerates_for_in_keys_in_order_and_skips_deleted_ones) {
   CHECK_EQ(ev(vm, u"var s = ''; for (var k in function(){}) s += k; s"), std::string(""));   // prototype : non énumérable
 }
 
+// REVUE FINALE DE LA PHASE A, I4 : la partie dense d'un tableau n'est PAS
+// fabriquée en clés par ForInPrepare. Un `for (k in a) break` sur 20 000
+// éléments laisse le même nombre de cellules que sur 10 (aucune collecte
+// sous kSoftBytes : des clés fabriquées resteraient comptées).
+TEST(web_js_vm_for_in_over_a_large_array_does_not_build_its_keys_up_front) {
+  auto cellules = [](int n) {
+    Heap h;
+    Vm vm(h);
+    const std::string src = "var a = []; for (var i = 0; i < " + std::to_string(n) + "; i++) a[i] = i; 1";
+    if (ev(vm, std::u16string(src.begin(), src.end())) != "1") return size_t(0);
+    const size_t avant = h.cells_for_tests();
+    if (ev(vm, u"var s = ''; for (var k in a) { s = k; break } s") != "0") return size_t(0);
+    if (h.collections_for_tests() != 0) return size_t(0);
+    return h.cells_for_tests() - avant;
+  };
+  const size_t petit = cellules(10), grand = cellules(20000);
+  CHECK(petit > 0);
+  CHECK(grand > 0);
+  CHECK(grand < petit + 10);
+}
+
+// I4 : les indices paresseux gardent la sémantique -- l'ordre, un indice
+// supprimé ou tronqué sauté, un indice AJOUTÉ pendant la boucle non visité
+// (et la boucle FINIT), une chaîne, un tableau-prototype (le reliquat en
+// bloc, dédoublonné contre les propriétés propres).
+TEST(web_js_vm_for_in_synthesises_dense_indices_lazily_with_the_same_meaning) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var a = [5, 6, 7, 8, 9]; a.x = 1; var s = ''; for (var k in a) s += k; s"),
+           std::string("01234x"));
+  CHECK_EQ(ev(vm, u"var a = [5, 6, 7, 8, 9]; var s = ''; for (var k in a) { if (k == 1) delete a[3]; s += k } s"),
+           std::string("0124"));
+  CHECK_EQ(ev(vm, u"var a = [5, 6, 7, 8, 9]; var s = ''; for (var k in a) { if (k == 0) a.length = 2; s += k } s"),
+           std::string("01"));
+  CHECK_EQ(ev(vm, u"var a = [5, 6]; var s = ''; for (var k in a) { a[a.length] = 0; s += k } s + ',' + a.length"),
+           std::string("01,4"));
+  CHECK_EQ(ev(vm, u"var s = ''; for (var k in 'abc') s += k; s"), std::string("012"));
+  CHECK_EQ(ev(vm, u"function F(){} F.prototype = [1, 2, 3]; var o = new F(); o[0] = 5; o.y = 2;"
+                  u" var s = ''; for (var k in o) s += k; s"), std::string("0y12"));
+  CHECK_EQ(ev(vm, u"var a = [1, 2]; delete a[0]; var s = ''; for (var k in a) s += k; s"), std::string("1"));
+}
+
+// I4 : l'ensemble de dédoublonnage de ForInPrepare est CHARGÉ au tas (il
+// ne l'était pas) : sous un plafond qui n'a pas la place de ~64 octets par
+// nom, la boucle avorte nommément (Abort(Heap)) au lieu d'allouer hors compte.
+TEST(web_js_vm_for_in_charges_its_dedup_set_to_the_heap) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = {}; for (var i = 0; i < 3000; i++) o['k' + i] = i; 1"), std::string("1"));
+  const size_t vivants = h.live_bytes_for_tests();
+  const char16_t* boucle = u"var n = 0; for (var k in o) n++; n";
+  h.set_limits_for_tests(vivants + 400u * 1024u, vivants + 400u * 1024u);
+  CHECK_EQ(ev(vm, boucle), std::string("3000"));
+  h.set_limits_for_tests(vivants + 96u * 1024u, vivants + 96u * 1024u);
+  CHECK_EQ(ev(vm, boucle), std::string("ABORT"));
+  h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
+  CHECK_EQ(ev(vm, boucle), std::string("3000"));
+}
+
+// I4 : UNE clé examinée par instruction. Une clé sautée RÉEXÉCUTE ForInNext,
+// donc le point de sûreté passe entre deux sauts : tronquer un tableau de
+// N éléments pendant la boucle coûte ~N instructions, pas une instruction
+// de N recherches (l'ancienne boucle interne : écart nul entre 10 et 1 000).
+TEST(web_js_vm_for_in_skips_one_deleted_key_per_instruction) {
+  auto points = [](int n) {
+    Heap h;
+    Vm vm(h);
+    const std::string src = "var a = []; for (var i = 0; i < " + std::to_string(n) + "; i++) a[i] = i; 1";
+    if (ev(vm, std::u16string(src.begin(), src.end())) != "1") return size_t(0);
+    const size_t avant = vm.safepoints_for_tests();
+    if (ev(vm, u"var n = 0; for (var k in a) { if (n++ == 0) a.length = 1 } n") != "1") return size_t(0);
+    return vm.safepoints_for_tests() - avant;
+  };
+  const size_t petit = points(10), grand = points(1000);
+  CHECK(petit > 0);
+  CHECK(grand >= petit + 990);
+  CHECK(grand <= petit + 1000);
+}
+
 TEST(web_js_vm_coerces_the_left_operand_of_in_and_computed_keys) {
   Heap h;
   Vm vm(h);
