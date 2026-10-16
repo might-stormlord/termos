@@ -342,6 +342,13 @@ Value Vm::make_error(ErrorKind k, std::u16string_view message) {
 
 // --- eval, resume --------------------------------------------------------------
 
+// LE SECOND POINT DE COLLECTE, CÔTÉ MACHINE (§10.4 bis) : HORS de dispatch()
+// seulement -- Heap::Execution le vérifie, la collecte refuserait dessous.
+// Un seul site d'appel, pour que la commande n° 5 du §25.3 compte les
+// appelants de production et non les usages : eval() s'en sert avant de
+// compiler, puis pour recompiler ou rejouer la remontée après un refus.
+void Vm::collecter_au_repos() { (void)heap_.collect_when_idle(); }
+
 Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   if (in_flight()) abandon();
   if (naufrage_) return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
@@ -351,7 +358,7 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   // CHAQUE eval() suivant avortait à la compilation (revue finale, I2). Sûr :
   // rien ne s'exécute ici (abandon() vient de vider la pile et les trames),
   // et Heap::Execution le vérifie -- la collecte refuserait sous dispatch().
-  if (heap_.pressure()) (void)heap_.collect_when_idle();
+  if (heap_.pressure()) collecter_au_repos();
   steps_ = 0;
   cause_ = AbortCause::None;
   resultat_ = Value();
@@ -361,7 +368,7 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
     // COLLECTER ET RECOMPILER, UNE FOIS (§9.2) : le refus a posé la pression,
     // mais le seuil réarmé a pu laisser des déchets sous lui. La compilation
     // n'a aucun effet observable ; rien n'est en vol (abandon() ci-dessus).
-    (void)heap_.collect_when_idle();
+    collecter_au_repos();
     err = CompileError{};
     c = Compiler::compile(heap_, source, CompileMode::Program, in, err);
   }
@@ -387,7 +394,7 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
       // Refusé AVANT toute liaison (refus_du_tas()) : HORS de dispatch(), le
       // point de collecte est collect_when_idle() -- `c` est enraciné par
       // programme_. Un second refus rend Aborted (rejeu_).
-      (void)heap_.collect_when_idle();
+      collecter_au_repos();
       st = verifier_couche_lexicale(c, true);
       if (st == Step::Next) st = remonter(c, env_global_, env_lexical_, false);
     }

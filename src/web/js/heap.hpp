@@ -50,7 +50,9 @@ class WeakHolder {
 // (Compiler::compile(), Obj), new_object, new_array, new_env, new_function,
 // new_intrinsic, new_arguments, pressure, Execution,
 // add/remove_root_source (la machine, tâche 7), collect_when_idle
-// (Vm::eval() avant de compiler ; WindowHeap s'y ajoutera en phase C, §10.4 bis).
+// (Vm::collecter_au_repos(), pour Vm::eval() : avant de compiler, puis pour
+// recompiler ou rejouer la remontée après un refus ; WindowHeap s'y ajoutera
+// en phase C, §10.4 bis).
 class Heap {
  public:
   // ⚠️ NON MESURÉES (§16.1). kHardBytes est le PLAFOND ; au-delà, les

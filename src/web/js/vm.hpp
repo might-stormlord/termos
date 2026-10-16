@@ -141,6 +141,7 @@ class Vm final : public RootSource {
   // --- outillage de vm.cpp ---------------------------------------------------
   struct Trouve;
   [[nodiscard]] Completion conclure(Step st);
+  void collecter_au_repos();                         // collect_when_idle(), HORS de dispatch()
   // LES DEUX ISSUES D'UNE ALLOCATION REFUSÉE (§9.2). ⚠️ LE CHOIX EST CELUI DE
   // L'APPELANT, et il se lit dans le code :
   //  - refus_du_tas() : AUCUN effet visible n'a encore eu lieu dans cette
@@ -150,7 +151,9 @@ class Vm final : public RootSource {
   //  - tas_epuise() : Abort(Heap) direct. Réservé aux sites qui ont DÉJÀ
   //    écrit quelque chose de visible -- un rejeu y REJOUERAIT un effet.
   //    `grep -n "tas_epuise()" src/web/js/vm.cpp` rend la liste des
-  //    exceptions nommées au §9.2.
+  //    exceptions nommées au §9.2 (remonter() après sa première liaison,
+  //    lever_apres_effet(), la forme inconnue d'appeler()), plus la
+  //    définition et le second refus de refus_du_tas().
   [[nodiscard]] Step refus_du_tas();
   [[nodiscard]] Step tas_epuise();
   [[nodiscard]] Step echec_empile(Empile e);
