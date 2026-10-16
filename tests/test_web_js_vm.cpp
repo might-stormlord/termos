@@ -758,6 +758,11 @@ TEST(web_js_vm_let_and_const_follow_block_rules) {
   CHECK(leve(h, vm, u"{ y = 1; let y }", ErrorKind::ReferenceError));
   CHECK(leve(h, vm, u"{ const k = 1; k = 2 }", ErrorKind::TypeError));
   CHECK_EQ(ev(vm, u"{ const k2 = 1; k2 + 1 }"), std::string("2"));
+  // Une redéclaration DANS UN BLOC (le maillon lexical du programme a son
+  // propre refus, à l'entrée) : sans ce refus, add_own poserait DEUX
+  // propriétés de même clé dans le maillon.
+  CHECK(leve(h, vm, u"{ let d1 = 1; const d1 = 2 }", ErrorKind::SyntaxError));
+  CHECK(leve(h, vm, u"function fd(p){ let p = 1 } fd()", ErrorKind::SyntaxError));
   CHECK_EQ(ev(vm, u"function f(){ let a = 1; { let a = 2; a = 3 } return a } f()"), std::string("1"));
   CHECK_EQ(ev(vm, u"var fs = {}; for (let i = 0; i < 4; i++) { if (i % 2) continue; fs[i] = function(){ return i } }"
                   u" fs[0]() + ',' + fs[2]()"), std::string("0,2"));
