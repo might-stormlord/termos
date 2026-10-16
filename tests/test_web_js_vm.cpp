@@ -1131,3 +1131,28 @@ TEST(web_js_vm_handlers_survive_interruptions) {
     for (char16_t u : c.value.as_str()->view()) s += char(u);
   CHECK_EQ(s, std::string("300,45150"));
 }
+
+// TryEnd FERME le gestionnaire : une erreur levée APRÈS un try fini, dans la
+// même trame, ne saute pas dans son catch (node 20 : debut,bon, puis THROW).
+TEST(web_js_vm_a_closed_try_no_longer_catches) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var r = 'debut'; function f(){ try { 1 } catch (e) { r = 'faux'; return } null.x }"
+                  u" try { f() } catch (e) { r = r + ',bon' } r"), std::string("debut,bon"));
+  CHECK_EQ(ev(vm, u"try {} catch (e) {} null.x"), std::string("THROW"));
+}
+
+// RÈGLE 3 : sp revient à son niveau du TryBegin. Une exception levée au
+// milieu d'une expression laisse sinon ses opérandes sur la pile, à chaque
+// tour : 25 000 tours × 3 valeurs dépassent kMaxStack (65 536 cases) ; et la
+// base qu'un appel par `with` pose avant son getter, une case par tour, sur
+// 70 000 tours. Node 20 : 25000, 70000.
+TEST(web_js_vm_a_caught_exception_leaves_the_operand_stack_where_its_try_found_it) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var n = 0; for (var i = 0; i < 25000; i++) { try { [1, 2, null.x] } catch (e) { n++ } } n"),
+           std::string("25000"));
+  CHECK_EQ(ev(vm, u"var o = { get f(){ throw 1 } }; var n = 0;"
+                  u" for (var i = 0; i < 70000; i++) with (o) { try { f() } catch (e) { n++ } } n"),
+           std::string("70000"));
+}
