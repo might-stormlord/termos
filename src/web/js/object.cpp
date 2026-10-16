@@ -171,11 +171,26 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
 
 bool Arr::remove_index(Heap& h, uint32_t i) {
   assert(i < dense_.size());
+  const size_t queue = dense_.size() - i - 1;
+  const size_t apres = props_.size() + queue;
+  if (apres > kMaxOwnProperties) return false;   // l'appelant a vérifié : RangeError chez lui
+  // TOUT CE QUI PEUT ÉCHOUER, AVANT LA PREMIÈRE COPIE : les clés, puis la
+  // place de props_ et de l'index, chargées. Un échec laisse le tableau
+  // INTACT (les clés déjà faites sont des déchets que la collecte reprend).
+  std::vector<Str*> cles;
+  cles.reserve(queue);   // TEMPORAIRE de l'opération, non chargé (comme gris_)
   for (size_t j = i + 1; j < dense_.size(); ++j) {
     const std::string dec = std::to_string(j);
-    const std::u16string wide(dec.begin(), dec.end());
-    Str* key = h.new_string(wide);
-    if (key == nullptr || !add_own(h, key, dense_[j], kDefaultData)) return false;
+    Str* key = h.new_string(std::u16string(dec.begin(), dec.end()));
+    if (key == nullptr) return false;
+    cles.push_back(key);
+  }
+  if (!reserve_charged(h, props_, apres)) return false;
+  if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
+  for (size_t k = 0; k < queue; ++k) {
+    const bool ok = add_own(h, cles[k], dense_[i + 1 + k], kDefaultData);   // dans la place réservée
+    assert(ok);
+    (void)ok;
   }
   dense_.resize(i);   // rétrécir ne change pas la capacité : la décharge reste juste
   return true;

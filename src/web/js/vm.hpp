@@ -89,6 +89,9 @@ class Vm final : public RootSource {
   // la même suite (§19.1) -- la profondeur est une faute DU SCRIPT, qu'il
   // peut rattraper (RangeError) ; le tas plein avorte (Abort(Heap)).
   enum class Empile : uint8_t { Ok, Profondeur, Tas };
+  // LES ÉTAPES D'UNE CONVERSION ToPrimitive (vm.cpp, to_primitive) : un
+  // accesseur PUIS une méthode, pour chacun des deux essais, plus « rien ».
+  static constexpr uint32_t kEtapesConversion = 5;
 
   [[nodiscard]] Step dispatch(Interrupt& in);
   [[nodiscard]] Step executer(Op op);                // le switch EXHAUSTIF
@@ -98,8 +101,8 @@ class Vm final : public RootSource {
   [[nodiscard]] Step op_return();                    // l'autre moitié du §9.4
   [[nodiscard]] Step lever(ErrorKind k, std::u16string_view message);   // pose exception_, rend Threw
   // ToPrimitive de la case `slot` (§9.4), avec indication de type : rend Next
-  // quand la case contient une primitive, Pushed quand un valueOf/toString est
-  // en vol, Threw sur TypeError.
+  // quand la case contient une primitive, Pushed quand un valueOf/toString (ou
+  // l'accesseur qui le porte) est en vol, Threw sur TypeError.
   [[nodiscard]] Step to_primitive(uint32_t slot, bool hint_string);
 
   // --- outillage de vm.cpp ---------------------------------------------------
@@ -107,10 +110,11 @@ class Vm final : public RootSource {
   [[nodiscard]] Completion conclure(Step st);
   [[nodiscard]] Step tas_epuise();
   [[nodiscard]] Step echec_empile(Empile e);
+  [[nodiscard]] Step echec_suppression(int s);   // -2 : RangeError ; -1 : Abort(Heap)
   [[nodiscard]] Step appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc,
                                    uint32_t etape);
   [[nodiscard]] Fun* creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v);
-  [[nodiscard]] bool remonter_programme(Chunk* c);
+  [[nodiscard]] Step remonter_programme(Chunk* c);
   [[nodiscard]] Trouve trouver(Obj* o, const Str* cle, bool chaine);
   [[nodiscard]] Step lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out);
   [[nodiscard]] Step ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur,

@@ -98,9 +98,9 @@ class Arr final : public Obj {
   // `delete a[i]` sur la partie DENSE (précondition i < dense().size()) : le
   // TROU déspécialise la queue -- les éléments i+1… deviennent des propriétés
   // ordinaires à clé décimale, la partie dense s'arrête à i. `length` ne
-  // change pas. Faux au plafond du tas : la queue peut alors être À MOITIÉ
-  // recopiée (une clé décimale ET sa case dense) ; la lecture prend la case
-  // dense, le script qui l'a demandé est avorté (Abort(Heap)).
+  // change pas. Faux au plafond du tas, ou si la queue dépasserait
+  // kMaxOwnProperties -- et alors le tableau est INTACT : tout ce qui peut
+  // échouer est fait avant la première copie.
   [[nodiscard]] bool remove_index(Heap& h, uint32_t i);
 
  private:

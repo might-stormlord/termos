@@ -581,6 +581,7 @@ TEST(web_js_compile_nested_finally_duplication_ends_in_a_named_error_within_the_
   CHECK(contient16(err.message, u"bytecode"));
   CHECK(contient16(err.message, u"plafond"));
   CHECK(!err.interrupted);
+  CHECK(err.heap);   // tour de corrections 1 de la tâche 7 : la machine en fait un Abort(Heap)
   CHECK(in.polls_for_tests() < (4u * 1024u * 1024u) / Interrupt::kPollInterval);
 }
 

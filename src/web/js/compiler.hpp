@@ -20,6 +20,10 @@ struct CompileError {
   std::u16string message;          // NOMMÉ : il devient une rangée visible
   uint32_t line = 0, col = 0;
   bool interrupted = false;
+  // LE TAS a manqué (une chaîne, un nom, le bytecode, le scellement) : ce
+  // n'est PAS une faute du script -- la machine en fait un Abort(Heap) (§19.1),
+  // jamais une SyntaxError. Le message reste nommé.
+  bool heap = false;
 };
 
 enum class CompileMode : uint8_t {

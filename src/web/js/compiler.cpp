@@ -79,7 +79,13 @@ class Compilation {
   const AstNode& N(uint32_t i) const { return ast_.nodes[i]; }
   std::u16string_view S(uint32_t i) const { return ast_.strings[i]; }
   void echouer(std::u16string msg, uint32_t line, uint32_t col);
-  void epuise() { echouer(u"mémoire du moteur épuisée pendant la compilation", ligne_, col_); }
+  void epuise() { echouer_tas(u"mémoire du moteur épuisée pendant la compilation"); }
+  // Un échec PAR LE TAS : err.heap posé, seulement si c'est le PREMIER échec.
+  void echouer_tas(std::u16string msg) {
+    if (echec_) return;
+    echouer(std::move(msg), ligne_, col_);
+    err_.heap = true;
+  }
   void situer(const AstNode& n) {
     ligne_ = n.line;
     col_ = n.col;
@@ -194,6 +200,7 @@ void Compilation::echouer(std::u16string msg, uint32_t line, uint32_t col) {
   err_.line = line;
   err_.col = col;
   err_.interrupted = false;
+  err_.heap = false;
 }
 
 // LE POLL DU COMPILATEUR : un par instruction émise (§15.1).
@@ -208,7 +215,7 @@ uint32_t Compilation::emettre(Op op) {
   const uint32_t pc = ici();
   if (echec_) return pc;
   if (!reserver(code_, op_length(op), compte_code_) || !reserver(lignes_, 1, compte_lignes_)) {
-    echouer(u"script trop volumineux : son bytecode dépasse le plafond mémoire du moteur", ligne_, col_);
+    echouer_tas(u"script trop volumineux : son bytecode dépasse le plafond mémoire du moteur");
     return pc;
   }
   if (lignes_.empty() || lignes_.back().second != ligne_) {

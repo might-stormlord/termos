@@ -415,6 +415,10 @@ TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
   CHECK_EQ(ev(vm, u"function r(n){ return n ? r(n - 1) : null.x } r(20)"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"var t = { valueOf: function(){ return 2 } }; (t == 2) + ',' + (3 > t) + `${1.5}`"),
            std::string("true,true1.5"));
+  // Tour de corrections 1 : la méthode rendue par un accesseur valueOf ne vit
+  // que dans `recu` entre l'accesseur et son appel -- une collecte tombe là.
+  CHECK_EQ(ev(vm, u"var a = { get valueOf(){ return function(){ return [3][0] } } }; a * 2"),
+           std::string("6"));
   CHECK(h.collections_for_tests() > 300);
 }
 
@@ -451,4 +455,115 @@ TEST(web_js_vm_a_frame_that_fills_the_operand_stack_is_a_range_error) {
   CHECK(c.value.as_obj()->prototype() == vm.intrinsics().error_proto[size_t(ErrorKind::RangeError)]);
   CHECK(!vm.in_flight());
   CHECK_EQ(ev(vm, u"1+1"), std::string("2"));
+}
+
+// --- tour de corrections 1 ------------------------------------------------------
+
+// §19.1 et décision 3 : un tas plein PENDANT LA COMPILATION est un Abort(Heap),
+// pas une SyntaxError -- les deux chemins du compilateur : une chaîne qui ne
+// s'alloue pas (epuise) et le bytecode qui ne se charge pas (reserver).
+// ⚠️ Il reste 2 Kio LIBRES : assez pour que make_error() réussisse. Un tas
+// PLEIN rendait déjà Abort, par l'échec de make_error -- un cas aveugle.
+TEST(web_js_vm_a_full_heap_during_compilation_is_an_abort_not_a_syntax_error) {
+  Heap h(2u * 1024u * 1024u);
+  Vm vm(h);
+  const size_t libre = 2u * 1024u * 1024u - h.live_bytes_for_tests() - 2048;
+  REQUIRE(h.charge(libre));
+  Interrupt in;
+  Completion c = vm.eval(u"'" + std::u16string(4000, u'x') + u"'", in);   // new_string échoue
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Heap);
+  std::u16string somme = u"1";
+  for (int i = 0; i < 2000; ++i) somme += u"+1";                         // aucune chaîne :
+  c = vm.eval(somme, in);                                                 // le bytecode ne se charge pas
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Heap);
+  CHECK_EQ(ev(vm, u"(1 + 2) + ''"), std::string("3"));   // ce qui tient compile toujours
+  h.decharge(libre);
+}
+
+// ES5.1 §8.12.8 : [[DefaultValue]] fait un [[Get]] de valueOf/toString -- un
+// ACCESSEUR est appelé, puis la fonction qu'il rend. Chacun une fois, dans
+// l'ordre de la source, la gauche entière avant la droite.
+TEST(web_js_vm_calls_a_valueof_defined_by_an_accessor_once_per_conversion) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = '';"
+                  u" var a = { get valueOf(){ log += 'a'; return function(){ log += 'A'; return 1 } } };"
+                  u" var b = { get valueOf(){ log += 'b'; return function(){ log += 'B'; return 2 } } };"
+                  u" var r = (a + b) + ',' + (a < b) + ',' + (b <= a); r + ',' + log"),
+           std::string("3,true,false,aAbBaAbBbBaA"));
+  // valueOf rend un objet : on passe à toString, accesseur lui aussi.
+  CHECK_EQ(ev(vm, u"var log = ''; var o = { valueOf: function(){ log += 'v'; return {} },"
+                  u" get toString(){ log += 't'; return function(){ log += 'T'; return 'x' } } };"
+                  u" var r = o + ''; r + log"), std::string("xvtT"));
+  // Clé calculée et unaire : le même mécanisme.
+  CHECK_EQ(ev(vm, u"var k = { get toString(){ return function(){ return 'p' } } }; var o = { p: 4 };"
+                  u" o[k] + -{ get valueOf(){ return function(){ return 1 } } }"), std::string("3"));
+  // Un accesseur qui rend une non-fonction : l'essai suivant, puis TypeError.
+  CHECK_EQ(ev(vm, u"({ get valueOf(){ return 1 }, toString: function(){ return 'S' } }) + ''"),
+           std::string("S"));
+  CHECK_EQ(ev(vm, u"({ get valueOf(){ return 1 }, get toString(){ return 2 } }) + ''"), std::string("THROW"));
+}
+
+// La même chose sous le harnais de reprise : ni l'accesseur ni l'appel ne sont
+// rejoués ni perdus quand un arrêt tombe entre les deux.
+TEST(web_js_vm_an_accessor_valueof_is_neither_lost_nor_replayed_across_interruptions) {
+  const std::u16string src =
+      u"var g = 0, c = 0; var a = { get valueOf(){ g++; return function(){ c++; return 10 } } };"
+      u" var x = 0; for (var i = 0; i < 1000; i++) x = a + 1; g + ',' + c";
+  Heap h;
+  Vm vm(h);
+  int k = 0;
+  auto source = [&] { return (++k % 3) == 0; };
+  Interrupt in(source);
+  Completion c = vm.eval(src, in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK(reprises > 0);
+  std::string s;
+  if (c.value.is_string())
+    for (char16_t u : c.value.as_str()->view()) s += char(u);
+  CHECK_EQ(s, std::string("1000,1000"));
+}
+
+// ES5.1 §10.5 étape 5.e : une déclaration de fonction globale ne remplace pas
+// une propriété NON configurable qui n'est pas une donnée inscriptible et
+// énumérable (TypeError) ; une propriété configurable devient {inscriptible,
+// énumérable, NON configurable}.
+TEST(web_js_vm_a_global_function_declaration_respects_existing_bindings) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function undefined(){}"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"typeof undefined"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"implicite = 1"), std::string("1"));       // configurable
+  CHECK_EQ(ev(vm, u"function implicite(){ return 2 } implicite() + ',' + delete implicite"),
+           std::string("2,false"));
+  const Property* p = vm.global()->find_own(h.intern(u"implicite"));
+  REQUIRE(p != nullptr);
+  CHECK(p->flags == (kWritable | kEnumerable));
+  // Une `var` d'un script précédent : non configurable, mais donnée
+  // inscriptible et énumérable -- la redéclaration est permise.
+  CHECK_EQ(ev(vm, u"var w = 1"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"function w(){} typeof w"), std::string("function"));
+}
+
+// `delete a[i]` qui manque de tas ne laisse PAS la queue à moitié recopiée :
+// tout ce qui peut échouer est alloué et réservé avant la première copie.
+TEST(web_js_an_array_hole_that_fails_on_the_heap_ceiling_leaves_the_array_intact) {
+  Heap h(1u * 1024u * 1024u);
+  Arr* a = h.new_array(nullptr);
+  REQUIRE(a != nullptr);
+  for (uint32_t i = 0; i < 200; ++i) REQUIRE(a->put_index(h, i, Value::number(i)));
+  const size_t libre = 1u * 1024u * 1024u - h.live_bytes_for_tests() - 3000;   // quelques clés, pas toutes
+  REQUIRE(h.charge(libre));
+  CHECK(!a->remove_index(h, 0));
+  CHECK_EQ(a->dense().size(), size_t(200));
+  CHECK_EQ(a->own_count(), size_t(0));
+  h.decharge(libre);
 }
