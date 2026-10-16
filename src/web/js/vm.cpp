@@ -340,6 +340,13 @@ Value Vm::make_error(ErrorKind k, std::u16string_view message) {
 Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   if (in_flight()) abandon();
   if (naufrage_) return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
+  // LE SECOND APPELANT DE PRODUCTION DE collect_when_idle() (§10.4 bis).
+  // La compilation alloue AVANT la première instruction, donc avant le point
+  // de sûreté : sans cette ligne, un Abort(Heap) laissait le tas plein et
+  // CHAQUE eval() suivant avortait à la compilation (revue finale, I2). Sûr :
+  // rien ne s'exécute ici (abandon() vient de vider la pile et les trames),
+  // et Heap::Execution le vérifie -- la collecte refuserait sous dispatch().
+  if (heap_.pressure()) (void)heap_.collect_when_idle();
   steps_ = 0;
   cause_ = AbortCause::None;
   resultat_ = Value();

@@ -39,6 +39,39 @@ void Tracer::trace(Cell* c) {
 
 Heap::Heap(size_t dur) : hard_(dur) {
   if (soft_ > hard_) soft_ = hard_;
+  seuil_ = soft_;
+}
+
+// LA POLITIQUE DU SEUIL, posée après chaque collecte d'après L, les octets
+// vivants qu'elle a laissés :
+//
+//     seuil = max(soft, min(2 L, L + (hard - L) / 2))
+//
+//  - 2 L : la croissance géométrique classique. Une collecte coûte O(L) ; la
+//    suivante n'a lieu qu'après au moins min(L, (hard - L) / 2) octets
+//    alloués, donc le coût de collecte par octet alloué est constant tant
+//    que le tas n'est pas près du plafond -- et une boucle qui N'ALLOUE PAS
+//    ne collecte plus du tout, quelle que soit la taille des vivants.
+//  - L + (hard - L) / 2 : le seuil reste STRICTEMENT sous le plafond (à mi-
+//    chemin de la marge restante), pour qu'une collecte ait encore sa chance
+//    avant que les fabriques ne refusent. Près du plafond, l'intervalle
+//    rétrécit et les collectes se rapprochent : c'est le prix d'un tas
+//    presque plein de VIVANTS, et l'issue reste Abort(Heap) au refus.
+//  - soft : le plancher. Sous lui, rien ne change par rapport au seuil
+//    fixe d'origine : un petit tas ne collecte qu'en franchissant kSoftBytes.
+//
+// L >= hard (possible par charge_forced) : seuil = hard, la pression reste
+// vraie et les fabriques refusent -- jamais de soustraction non signée.
+void Heap::rearmer() {
+  refus_ = false;
+  const size_t L = live_;
+  if (L >= hard_) {
+    seuil_ = hard_;
+    return;
+  }
+  const size_t mi_marge = L + (hard_ - L) / 2;
+  const size_t double_ = L > hard_ / 2 ? hard_ : 2 * L;   // pas d'enroulement
+  seuil_ = std::max(soft_, std::min(double_, mi_marge));
 }
 
 Heap::~Heap() {
@@ -55,7 +88,10 @@ Heap::~Heap() {
 }
 
 bool Heap::charge(size_t octets) {
-  if (live_ >= hard_ || octets > hard_ - live_) return false;   // refuse aussi au-dessus du plafond (pas d'enroulement)
+  if (live_ >= hard_ || octets > hard_ - live_) {   // refuse aussi au-dessus du plafond (pas d'enroulement)
+    refus_ = true;
+    return false;
+  }
   live_ += octets;
   return true;
 }
@@ -66,7 +102,10 @@ void Heap::decharge(size_t octets) {
 }
 
 void* Heap::allouer(size_t octets) {
-  if (live_ >= hard_ || octets > hard_ - live_) return nullptr;
+  if (live_ >= hard_ || octets > hard_ - live_) {
+    refus_ = true;
+    return nullptr;
+  }
   void* p = ::operator new(octets);
   live_ += octets;
   return p;
@@ -146,6 +185,7 @@ void Heap::remove_weak_holder(WeakHolder* w) {
 void Heap::set_limits_for_tests(size_t doux, size_t dur) {
   hard_ = dur;
   soft_ = doux > dur ? dur : doux;
+  seuil_ = soft_;
 }
 
 // LES ENFANTS D'UNE CELLULE. Jumeau de detruire() : switch EXHAUSTIF, aucune
@@ -271,6 +311,7 @@ void Heap::collect_garbage() {
     if (!c->marked_) { *lien = c->next_; detruire(c); }
     else { c->marked_ = false; lien = &c->next_; }
   }
+  rearmer();   // ⚠️ SANS LUI, la machine collecte à CHAQUE instruction dès que L > soft
 }
 
 bool Heap::collect_when_idle() {

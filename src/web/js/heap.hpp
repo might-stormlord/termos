@@ -43,14 +43,14 @@ class WeakHolder {
 
 [[nodiscard]] bool is_marked(const Cell* c);
 
-// ⚠️ ORPHELINE DÉCLARÉE (add/remove_weak_holder, collect_when_idle) : leur
-// appelant de production est le pont (phase C : la table d'enveloppeurs, et
-// WindowHeap avant un document neuf, §10.4 bis) ; retirer cette mention à son
-// arrivée. Les *_for_tests n'en auront jamais. Tout le reste a le sien :
-// new_string, intern, new_chunk, charge, decharge (Compiler::compile(), Obj),
-// new_object, new_array, new_env, new_function, new_intrinsic, new_arguments,
-// pressure, Execution,
-// add/remove_root_source (la machine, tâche 7).
+// ⚠️ ORPHELINE DÉCLARÉE (add/remove_weak_holder) : leur appelant de
+// production est le pont (phase C : la table d'enveloppeurs) ; retirer cette
+// mention à son arrivée. Les *_for_tests n'en auront jamais. Tout le reste a
+// le sien : new_string, intern, new_chunk, charge, decharge
+// (Compiler::compile(), Obj), new_object, new_array, new_env, new_function,
+// new_intrinsic, new_arguments, pressure, Execution,
+// add/remove_root_source (la machine, tâche 7), collect_when_idle
+// (Vm::eval() avant de compiler ; WindowHeap s'y ajoutera en phase C, §10.4 bis).
 class Heap {
  public:
   // ⚠️ NON MESURÉES (§16.1). kHardBytes est le PLAFOND ; au-delà, les
@@ -99,9 +99,16 @@ class Heap {
   // (ils testent live_ >= hard_ avant toute soustraction non signée).
   void charge_forced(size_t octets) { live_ += octets; }
 
-  // VRAI dès que kSoftBytes est franchi. Lu par la boucle de la machine
-  // (tâche 7), JAMAIS par une fabrique : une fabrique ne collecte jamais.
-  [[nodiscard]] bool pressure() const { return stress_ || live_ >= soft_; }
+  // VRAI dès que le SEUIL COURANT est franchi, ou qu'une allocation a été
+  // refusée depuis la dernière collecte. Lu par la boucle de la machine
+  // (tâche 7) et par Vm::eval() avant de compiler, JAMAIS par une fabrique :
+  // une fabrique ne collecte jamais.
+  //
+  // ⚠️ LE SEUIL SE RÉARME APRÈS CHAQUE COLLECTE (revue finale de la phase A,
+  // C1). Un seuil FIXE à kSoftBytes collectait à CHAQUE instruction dès que
+  // les VIVANTS dépassaient kSoftBytes (120 010 collectes pour une boucle de
+  // 10 000 tours). Voir rearmer() dans heap.cpp pour la politique.
+  [[nodiscard]] bool pressure() const { return stress_ || refus_ || live_ >= seuil_; }
 
   void add_root_source(RootSource* s);
   void remove_root_source(RootSource* s);   // ⚠️ un pont détruit qui oublie ceci
@@ -150,12 +157,21 @@ class Heap {
   size_t collections_ = 0;
   bool stress_ = false;
 
+  void rearmer();                        // pose seuil_ d'après les vivants (après collecte)
   void* allouer(size_t octets);          // nullptr au plafond
   void enfiler(Cell* c, size_t octets);  // pose bytes_/next_, compte
   void detruire(Cell* c);                // switch EXHAUSTIF sur cell_kind()
 
   Cell* toutes_ = nullptr;
   size_t live_ = 0, soft_ = kSoftBytes, hard_;
+  // LE SEUIL COURANT DE pressure() : soft_ tant qu'aucune collecte n'a eu
+  // lieu, puis réarmé par chaque collecte (rearmer()).
+  size_t seuil_ = kSoftBytes;
+  // Une allocation (ou une charge) a été REFUSÉE depuis la dernière collecte :
+  // le tas est plein de ce qu'aucune collecte n'a encore trié. Sans ce
+  // drapeau, un Abort(Heap) sous le seuil courant laissait un tas plein que
+  // rien ne vidait avant la compilation suivante (revue finale, I2).
+  bool refus_ = false;
   size_t cells_ = 0;
   // LA TABLE D'INTERNEMENT. Faible à partir de la tâche 3 (purgée au balayage).
   std::vector<Str*> interned_;          // hachage ouvert sur Str::hash()
