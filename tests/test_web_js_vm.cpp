@@ -917,3 +917,35 @@ TEST(web_js_vm_runs_the_scope_campaign_under_gc_torture) {
            std::string("q012"));
   CHECK(h.collections_for_tests() > 200);   // 249 mesurées
 }
+
+// --- tour de corrections 1 de la tâche 8 ------------------------------------
+
+// ES5.1 §11.2.3 : la BASE de la référence (l'objet du `with`) est fixée AVANT
+// GetValue. Un getter qui se supprime lui-même ne doit pas changer le `this`
+// de l'appel : une seconde recherche après son retour ne trouverait plus `f`
+// dans le maillon `with`, et donnerait le global (node 20 : true).
+TEST(web_js_vm_a_call_through_with_keeps_its_base_when_the_getter_deletes_itself) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o2 = { get f(){ delete o2.f; return function(){ return this === o2 } } };"
+                  u" var rr; with (o2) { rr = f() } rr"), std::string("true"));
+}
+
+// Annexe B.3.3 : une fonction déclarée dans un bloc n'est PAS remontée dans la
+// fonction englobante quand une déclaration lexicale de même nom l'en
+// empêcherait -- elle reste liée dans son bloc. Et ES2015 §9.2.12 étape 18 :
+// un corps qui déclare `let arguments` n'a pas d'objet `arguments`. Valeurs de
+// node 20.
+TEST(web_js_vm_a_block_function_is_not_hoisted_over_a_lexical_of_the_same_name) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(){ { function g(){} } let g = 1; return g } f()"), std::string("1"));
+  CHECK_EQ(ev(vm, u"{ function bf(){} } let bf = 1; bf"), std::string("1"));
+  CHECK_EQ(ev(vm, u"function fa(){ let arguments = 1; return arguments } fa(5)"), std::string("1"));
+  CHECK_EQ(ev(vm, u"function f2(){ var r; { let k = 5; function g(){ return k + 2 } r = g() } let g = 1; return r + g }"
+                  u" f2()"), std::string("8"));
+  CHECK_EQ(ev(vm, u"function f4(){ let g = 1; { { function g(){ return 9 } } } return g } f4()"), std::string("1"));
+  // La remontée ORDINAIRE d'une fonction de bloc tient toujours.
+  CHECK_EQ(ev(vm, u"function f3(){ { function g(){ return 2 } } return g() } f3()"), std::string("2"));
+  CHECK_EQ(ev(vm, u"{ function bh(){ return 3 } } bh()"), std::string("3"));
+}

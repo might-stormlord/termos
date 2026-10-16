@@ -115,6 +115,8 @@ class Compilation {
   void corps_de_fonction(const EnAttente& f);
   void ajouter_var(uint32_t chaine);
   bool declarer_lexicales(const std::vector<uint32_t>& instrs, bool tester_seulement);
+  std::vector<std::u16string_view> noms_lexicaux(const std::vector<uint32_t>& instrs) const;
+  bool nom_lexical_ouvert(std::u16string_view nom) const;
 
   // --- expressions ----------------------------------------------------------
   void expr(uint32_t id);
@@ -175,6 +177,13 @@ class Compilation {
   bool programme_ = true;                      // une instruction-expression fixe la complétion
   std::vector<Controle> controles_;
   std::unordered_set<Str*> vars_vues_;
+  // LES NOMS LEXICAUX (let/const) des portées OUVERTES de la fonction en
+  // cours, du corps (ou du programme) au bloc courant : une fonction de bloc
+  // homonyme de l'un d'eux n'est PAS remontée (annexe B.3.3).
+  std::vector<std::vector<std::u16string_view>> lexicales_;
+  // Les déclarations de fonction LIÉES À LEUR BLOC (instanciées à l'entrée du
+  // bloc) : instr() ne les remonte pas.
+  std::unordered_set<uint32_t> lies_au_bloc_;
 };
 
 // Fait de la place pour `n` éléments de plus en CHARGEANT le tas AVANT
@@ -331,12 +340,30 @@ bool Compilation::declarer_lexicales(const std::vector<uint32_t>& instrs, bool t
   return trouve;
 }
 
+std::vector<std::u16string_view> Compilation::noms_lexicaux(const std::vector<uint32_t>& instrs) const {
+  std::vector<std::u16string_view> noms;
+  for (uint32_t s : instrs) {
+    const AstNode& d = N(s);
+    if (d.kind != AstKind::VarDecl || d.op == AstOp::Var) continue;
+    for (uint32_t dc : d.list) noms.push_back(S(N(dc).str));
+  }
+  return noms;
+}
+
+bool Compilation::nom_lexical_ouvert(std::u16string_view nom) const {
+  for (const auto& niveau : lexicales_)
+    for (std::u16string_view x : niveau)
+      if (x == nom) return true;
+  return false;
+}
+
 void Compilation::corps_de_fonction(const EnAttente& f) {
   const AstNode& fn = N(f.noeud);
   g_ = f.gabarit;
   programme_ = false;
   controles_.clear();
   vars_vues_.clear();
+  lexicales_.clear();
   gabarits_[g_].entree = ici();
   situer(fn);
   if (fn.flags & kFunConciseBody) {
@@ -345,6 +372,11 @@ void Compilation::corps_de_fonction(const EnAttente& f) {
     return;
   }
   const AstNode& corps = N(fn.a);
+  lexicales_.push_back(noms_lexicaux(corps.list));
+  // `let arguments` au niveau du corps : pas d'objet `arguments` (ES2015
+  // §9.2.12 étape 18) -- sinon DeclLexical trouverait la liaison déjà posée.
+  for (std::u16string_view x : lexicales_.back())
+    if (x == u"arguments") gabarits_[g_].flags |= kFunLexicalArguments;
   declarer_lexicales(corps.list, false);
   suite(corps.list);
   emettre(Op::Undef);
@@ -738,18 +770,52 @@ void Compilation::suite(const std::vector<uint32_t>& instrs) {
   }
 }
 
-// UN BLOC : s'il déclare un let/const, un maillon déclaratif le temps du bloc.
+// UN BLOC : s'il déclare un let/const, ou une fonction LIÉE AU BLOC, un
+// maillon déclaratif le temps du bloc.
+//
+// LES FONCTIONS DE BLOC (annexe B.3.3). Par défaut, une déclaration de
+// fonction dans un bloc est REMONTÉE dans la fonction englobante (instr(),
+// FunctionDecl). SAUF si un let/const de même nom est déclaré dans une portée
+// ouverte entre le bloc et le corps (le bloc lui-même compris) : la remonter
+// ferait d'un code valide une redéclaration (`{ function g(){} } let g = 1`).
+// Elle reste alors liée DANS SON BLOC : une liaison let posée et initialisée
+// à l'entrée du bloc (DeclLexical, Closure, InitLexical), et sa fermeture voit
+// les let du bloc.
 void Compilation::bloc(const std::vector<uint32_t>& instrs) {
-  if (!declarer_lexicales(instrs, true)) {
+  lexicales_.push_back(noms_lexicaux(instrs));
+  std::vector<uint32_t> liees;
+  for (uint32_t s : instrs) {
+    const AstNode& d = N(s);
+    if (d.kind == AstKind::FunctionDecl && d.str != kNone && nom_lexical_ouvert(S(d.str))) {
+      liees.push_back(s);
+      lies_au_bloc_.insert(s);
+    }
+  }
+  if (lexicales_.back().empty() && liees.empty()) {
     suite(instrs);
+    lexicales_.pop_back();
     return;
   }
   emettre(Op::PushBlockScope);
   ouvrir(Controle::Genre::Portee);
   declarer_lexicales(instrs, false);
+  std::vector<uint32_t> gabarits;
+  for (uint32_t s : liees) {
+    situer(N(s));
+    const uint32_t pc = emettre(Op::DeclLexical);
+    ecrire_u32(pc + 1, cst_nom(S(N(s).str)));
+    if (!echec_) code_[pc + 5] = 0;   // let
+    gabarits.push_back(nouveau_gabarit(s));
+  }
+  for (size_t i = 0; i < liees.size(); ++i) {
+    situer(N(liees[i]));
+    emettre_u32(Op::Closure, gabarits[i]);
+    emettre_u32(Op::InitLexical, cst_nom(S(N(liees[i]).str)));
+  }
   suite(instrs);
   controles_.pop_back();
   emettre(Op::PopScope);
+  lexicales_.pop_back();
 }
 
 void Compilation::declaration(uint32_t id) {
@@ -790,9 +856,12 @@ void Compilation::instr(uint32_t id) {
       // l'englobante (ES5.1 §10.5). ⚠️ UNE DÉCLARATION DANS UN BLOC remonte de
       // même dans la fonction englobante : ES5.1 ne la permet pas, c'est un
       // CHOIX DE COMPATIBILITÉ avec le comportement des navigateurs. Sa portée
-      // est celle de l'englobante, PAS celle du bloc : elle ne voit pas un
-      // `let` du bloc (l'annexe B d'ES2015 la lierait au bloc -- écart dit au
-      // rapport de la tâche 8).
+      // est alors celle de l'englobante, PAS celle du bloc : elle ne voit pas
+      // un `let` du bloc (écart avec l'annexe B d'ES2015, au rapport de la
+      // tâche 8). SAUF quand un let/const homonyme est ouvert entre le bloc et
+      // le corps (annexe B.3.3) : alors bloc() l'a liée DANS SON BLOC, et elle
+      // n'est pas remontée.
+      if (lies_au_bloc_.count(id) != 0) return;
       const uint32_t g = nouveau_gabarit(id);
       gabarits_[g_].fonctions.push_back(g);
       return;
@@ -951,6 +1020,7 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
           emettre(Op::PushBlockScope);
           ouvrir(Controle::Genre::Portee);
           declarer_lexicales(tete, false);
+          lexicales_.push_back(noms_lexicaux(tete));
         }
         declaration(n.a);
         par_iteration = lexical && N(n.a).op == AstOp::Let;
@@ -989,6 +1059,7 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
       if (lexical) {
         controles_.pop_back();
         emettre(Op::PopScope);
+        lexicales_.pop_back();
       }
       return;
     }
@@ -1000,6 +1071,7 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
         nom_lie = N(tete.list[0]).str;
         lexical = tete.op != AstOp::Var;
         if (!lexical) ajouter_var(nom_lie);
+        else lexicales_.push_back({S(nom_lie)});
       }
       expr(n.b);
       situer(n);
@@ -1042,6 +1114,7 @@ void Compilation::boucle(uint32_t id, std::vector<std::u16string_view> etiquette
       if (lexical) {
         controles_.pop_back();
         emettre(Op::PopScope);
+        lexicales_.pop_back();
       }
       situer(n);
       emettre_u32(Op::Jump, debut);
@@ -1074,6 +1147,9 @@ void Compilation::aiguillage(uint32_t id, std::vector<std::u16string_view> etiqu
     ouvrir(Controle::Genre::Portee);
     for (uint32_t c : n.list) declarer_lexicales(N(c).list, false);
   }
+  lexicales_.emplace_back();
+  for (uint32_t c : n.list)
+    for (std::u16string_view x : noms_lexicaux(N(c).list)) lexicales_.back().push_back(x);
   std::vector<uint32_t> egal(n.list.size(), kNone);
   for (size_t i = 0; i < n.list.size(); ++i) {
     const AstNode& c = N(n.list[i]);
@@ -1109,6 +1185,7 @@ void Compilation::aiguillage(uint32_t id, std::vector<std::u16string_view> etiqu
   }
   if (!defaut) recoudre(vers_defaut, ici());
   fermer_cible(ici(), 0);
+  lexicales_.pop_back();
   if (lexical) {
     controles_.pop_back();
     emettre(Op::PopScope);
@@ -1303,6 +1380,7 @@ Chunk* Compilation::compiler() {
   // EN TÊTE du code, avant toute autre instruction : la machine les y lit
   // pour refuser une redéclaration AVANT d'exécuter quoi que ce soit.
   (void)mode_;
+  lexicales_.push_back(noms_lexicaux(prog.list));
   declarer_lexicales(prog.list, false);
   suite(prog.list);
   situer(prog);

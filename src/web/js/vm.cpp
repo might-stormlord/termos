@@ -592,8 +592,10 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   // OU contient un eval direct (D.2 m30 : l'occurrence peut vivre dans une
   // chaîne). Une FLÉCHÉE n'en a jamais : le sien se résout dans l'englobante,
   // que l'analyseur a marquée (ast_parser.cpp, marquer()).
+  // Et pas d'objet si le corps déclare `let arguments` (ES2015 §9.2.12 étape
+  // 18 ; le compilateur pose kFunLexicalArguments).
   if (!(g.flags & kFunArrow) && (g.flags & (kFunUsesArguments | kFunHasDirectEval)) &&
-      liaisons->find_own(atomes_[kArguments]) == nullptr) {
+      !(g.flags & kFunLexicalArguments) && liaisons->find_own(atomes_[kArguments]) == nullptr) {
     Args* a = creer_arguments(f, env, argv, argc);
     if (a == nullptr || !liaisons->add_own(heap_, atomes_[kArguments], Value::object(a), drapeaux))
       return Empile::Tas;
@@ -1078,6 +1080,23 @@ Step Vm::to_primitive(uint32_t slot, bool hint_string) {
 // déclaratif -> propriété PROPRE seule ; global et `with` -> avec prototypes.
 Step Vm::op_nom(Op op, Str* nom) {
   Frame& f = trames_.back();
+  if (f.etape == 1) {
+    // RETOUR DE L'ACCESSEUR : la valeur est dans `recu`. AUCUNE seconde
+    // recherche -- le getter a pu changer la chaîne (se supprimer, par
+    // exemple) ; la base de la référence a été fixée AVANT l'appel (ES5.1
+    // §11.2.3 : GetBase précède GetValue) et TENUE SUR LA PILE, qui
+    // l'enracine pendant que le getter tourne.
+    const Value v = f.recu;
+    f.recu = Value();
+    if (op == Op::GetNameCall) {
+      const Value base = pile_[sp_ - 1];   // poussée avant l'appel
+      pile_[sp_ - 1] = v;
+      pile_[sp_++] = base;
+    } else {
+      pile_[sp_++] = op == Op::TypeofName ? typeof_de(v) : v;
+    }
+    return Step::Next;
+  }
   Env* ou = nullptr;
   Trouve t;
   for (Env* e = f.env; e != nullptr; e = e->parent()) {
@@ -1087,13 +1106,11 @@ Step Vm::op_nom(Op op, Str* nom) {
       break;
     }
   }
+  // `with (o) { f() }` : `this` = o (§5.4, troisième colonne) ; un appel
+  // résolu ailleurs reçoit undefined, que push_frame fait global.
+  const Value base = (ou != nullptr && ou->env_kind() == EnvKind::With) ? objet(ou->object()) : Value();
   Value v;
-  if (f.etape == 1) {
-    // Retour de l'accesseur : la valeur est dans `recu` (la résolution
-    // ci-dessus ne sert plus qu'au `this` de GetNameCall).
-    v = f.recu;
-    f.recu = Value();
-  } else if (ou == nullptr) {
+  if (ou == nullptr) {
     if (op == Op::TypeofName) {
       pile_[sp_++] = Value::string(atomes_[kUndefined]);
       return Step::Next;
@@ -1102,7 +1119,15 @@ Step Vm::op_nom(Op op, Str* nom) {
   } else if (t.prop != nullptr && (t.prop->flags & kUninit)) {
     return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
   } else if (t.prop != nullptr && (t.prop->flags & kAccessor)) {
-    if (est_fonction(t.prop->getter)) return appel_interne(t.prop->getter, objet(ou->object()), sp_, 0, 1);
+    if (est_fonction(t.prop->getter)) {
+      // GetNameCall : la base est poussée AVANT l'appel (l'étape 1 la relit
+      // là) ; l'appelé prend sa pile au-dessus. Un échec SANS appel la retire.
+      const bool tenir = op == Op::GetNameCall;
+      if (tenir) pile_[sp_++] = base;
+      const Step st = appel_interne(t.prop->getter, objet(ou->object()), sp_, 0, 1);
+      if (tenir && st != Step::Pushed && st != Step::Returned) --sp_;
+      return st;
+    }
     v = Value();
   } else {
     v = t.valeur;
@@ -1112,9 +1137,7 @@ Step Vm::op_nom(Op op, Str* nom) {
     pile_[sp_++] = typeof_de(v);
   } else if (op == Op::GetNameCall) {
     pile_[sp_++] = v;
-    // `with (o) { f() }` : `this` = o (§5.4, troisième colonne) ; un appel
-    // résolu ailleurs reçoit undefined, que push_frame fait global.
-    pile_[sp_++] = (ou != nullptr && ou->env_kind() == EnvKind::With) ? objet(ou->object()) : Value();
+    pile_[sp_++] = base;
   } else {
     assert(op == Op::GetName);
     pile_[sp_++] = v;

@@ -78,6 +78,9 @@ enum FunFlag : uint8_t {
   kFunHasDirectEval = 16,       // le corps contient un appel `eval(…)` -- D.2 m30 : alors
                                 // `arguments` est construit même sans mention
   kFunConciseBody = 32,         // fléchée `x => expr` : a = l'expression, pas un Block
+  kFunLexicalArguments = 64,    // posé par le COMPILATEUR (pas l'analyseur) : le corps
+                                // déclare `let`/`const arguments` à son niveau -- alors pas
+                                // d'objet `arguments` (ES2015 §9.2.12 étape 18)
 };
 
 struct AstNode {
