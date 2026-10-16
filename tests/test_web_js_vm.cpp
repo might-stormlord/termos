@@ -870,6 +870,10 @@ TEST(web_js_vm_arguments_follows_the_mapping_rules) {
   CHECK_EQ(ev(vm, u"function f(a){ delete arguments[0]; a = 4; return arguments[0] } f(1)"),
            std::string("undefined"));
   CHECK_EQ(ev(vm, u"function f(a, a){ arguments[0] = 9; arguments[1] = 8; return a } f(1, 2)"), std::string("8"));
+  // L'indice 0 n'est PAS lié (son homonyme à droite l'est) : l'écrire ne
+  // touche pas `a` (node 20 : 8,9).
+  CHECK_EQ(ev(vm, u"function f(a, a){ arguments[1] = 8; arguments[0] = 9; return a + ',' + arguments[0] } f(1, 2)"),
+           std::string("8,9"));
   CHECK_EQ(ev(vm, u"function f(arguments){ return arguments } f(3)"), std::string("3"));
   CHECK_EQ(ev(vm, u"function f(){ var s = ''; for (var k in arguments) s += k; return s } f(5, 6)"),
            std::string("01"));
