@@ -918,10 +918,13 @@ for (;;) {
   const uint32_t pc_instr = pc_;               // ⚠️ LE POINT DE REPRISE (ci-dessous)
   const Op op = static_cast<Op>(code_[pc_++]);
   const Step st = executer(op);                // switch exhaustif, -Wswitch -Werror
-  if (st == Step::Pushed || st == Step::Interrupted) pc_ = pc_instr;
+  if (st == Step::Pushed || st == Step::Interrupted || st == Step::Retry) pc_ = pc_instr;
   ...
 }
 ```
+
+(`Step::Retry` : le rejeu sur refus du tas, plus bas — l'étape de la trame n'est **pas** remise à
+zéro.)
 
 ⚠️ **« La boucle réexécute la même instruction » ne se fait pas tout seul, et la première
 rédaction ne disait pas comment.** Quand un gestionnaire rend `Pushed` ou `Interrupted`, `pc_` a
@@ -929,7 +932,7 @@ déjà dépassé l'opcode **et ses opérandes** ; sans rembobinage, la passe sui
 d'opérande comme un opcode, et le `switch` exhaustif exécuterait une instruction arbitraire — en
 silence, en Release. D'où **deux règles**, qui vont ensemble :
 
-1. **`pc_instr` est relevé avant la lecture de l'opcode et restauré sur `Pushed`/`Interrupted`.**
+1. **`pc_instr` est relevé avant la lecture de l'opcode et restauré sur `Pushed`/`Interrupted`/`Retry`.**
    Pour une trame **appelante** suspendue sous un appelé, c'est ce `pc_instr` qui est rangé dans
    la trame (`Frame::pc_reprise`, tracée au §10.2 comme le reste de la trame).
 2. **Un gestionnaire qui peut rendre `Pushed` ou `Interrupted` ne touche ni `sp_` ni le contenu
@@ -958,28 +961,79 @@ Conséquences, toutes charge-portantes :
   compile **au milieu d'une instruction**, sous `dispatch()`. Légal **à cause de** la règle :
   aucune collecte dans une instruction, et `Vm::eval()` ne collecte qu'**avant** d'appeler
   `compile()` (§10.4 bis).
-- **Le dépassement du SEUIL COURANT est borné par UNE instruction**, soit au pire
-  `Str::kMaxLength` (16 Mio). ⚠️ **Le seuil courant n'est PAS `kSoftBytes`** (revue finale de la
-  phase A, C1) : un seuil fixe restait franchi pour toujours dès que les **vivants** le
+- **Le dépassement du SEUIL COURANT est borné par UNE instruction** — en général une cellule ou
+  une chaîne d'au plus `Str::kMaxLength` (16 Mio) ; pour les deux exceptions nommées plus bas
+  (`remove_index`, le reliquat de `ForInPrepare`), par le **plafond seul**. Jamais au-delà de
+  `kHardBytes` : au plafond, la fabrique rend `nullptr` (aux surplus de capacité près que
+  `charge_forced` compte d'office). ⚠️ **Le seuil courant n'est PAS `kSoftBytes`** (revue finale de
+  la phase A, C1) : un seuil fixe restait franchi pour toujours dès que les **vivants** le
   dépassaient, et la machine collectait alors à **chaque** instruction — 120 010 collectes
-  mesurées pour une boucle de 10 000 tours. Après chaque collecte, le seuil est **réarmé**
-  d'après L, les octets vivants laissés : `seuil = max(kSoftBytes, min(2 L, L + (kHardBytes − L) / 2))`
-  — la croissance géométrique (coût de collecte constant par octet alloué ; une boucle qui
-  n'alloue pas ne collecte plus), plafonnée à mi-chemin de la marge restante pour qu'une collecte
-  passe **avant** que les fabriques ne refusent, et jamais sous le plancher `kSoftBytes`. **Ce que
-  la règle ne garantit plus** : le seuil pouvant monter près de `kHardBytes`, une instruction peut
-  atteindre le plafond **avant** qu'une collecte ne passe, même si le tas contient des déchets ;
-  la fabrique rend alors `nullptr` et le script avorte (`Abort(Heap)`), jamais un dépassement du
-  plafond. Ce refus pose lui-même la pression (`Heap::refus_`), et `Vm::eval()` collecte avant de
-  compiler le script suivant (§10.4 bis). Cas : `web_js_gc_the_threshold_rearms_above_the_live_set_after_a_collection`,
+  mesurées pour une boucle de 10 000 tours. Après chaque collecte, le seuil est **réarmé** d'après
+  L, les octets vivants laissés : `seuil = max(kSoftBytes, min(2 L, L + (kHardBytes − L) / 2))` —
+  la croissance géométrique (coût de collecte constant par octet alloué ; une boucle qui n'alloue
+  pas ne collecte plus), plafonnée à mi-chemin de la marge restante pour qu'une collecte passe
+  **avant** que les fabriques ne refusent. Le plancher `kSoftBytes` ne rend le seuil fixe d'origine
+  que pour **L ≤ kSoftBytes / 2** (alors 2 L ≤ kSoftBytes) ; entre kSoftBytes / 2 et kSoftBytes,
+  le seuil peut le dépasser (L = 20 Mio : 40 Mio) — la collecte vient plus tard, jamais plus tôt.
+  Cas : `web_js_gc_the_threshold_rearms_above_the_live_set_after_a_collection`,
   `web_js_vm_a_live_set_above_the_soft_threshold_does_not_collect_every_instruction`.
+- ⚠️ **Le seuil seul ne suffit pas — COLLECTER ET REJOUER SUR REFUS** (revue finale, N1). L est
+  mesuré quand les **temporaires de pile vivent encore** ; le seuil peut donc s'asseoir près du
+  plafond, et l'instruction suivante qui alloue gros atteint le plafond **avant** qu'un point de
+  sûreté ne collecte, alors que le tas est plein de déchets. **Mesuré** : 46 Mio vivants, puis
+  `n += (x + k).length` avec un temporaire de 10 Mio par tour, plafond 64 Mio — le code d'avant le
+  réarmement finissait en 2,5–3,1 s, le seuil réarmé seul avortait (`Abort(Heap)`) ; deux autres
+  politiques de seuil essayées par la revue avortaient aussi. **La règle** : une instruction dont
+  une allocation est refusée **avant tout effet visible** — ni objet écrit, ni liaison, ni trame
+  poussée ou dépilée, ni gestionnaire, ni pile sous ses opérandes — rend `Step::Retry`
+  (`Vm::refus_du_tas()`). La boucle rembobine son pc **sans remettre son étape à zéro** ; le refus
+  a posé la pression (`Heap::refus_`), le point de sûreté collecte, l'instruction se réexécute.
+  **Une fois** : `Vm::rejeu_` dit qu'une collecte a déjà été faite pour elle, et un second refus
+  est un vrai `Abort(Heap)` ; un refus **sans** pression (une chaîne au-delà de `kMaxLength`, que
+  `new_string` refuse sans toucher au tas) avorte tout de suite, rejouer n'y changerait rien.
+  `rejeu_` **survit** à un arrêt (la collecte précède le test d'arrêt) : `resume()` réexécute
+  après elle. Le même scénario finit désormais en ~2,0–2,2 s. En Debug, `dispatch()` vérifie
+  qu'un `Retry` n'a changé ni la profondeur des trames, ni les gestionnaires, ni `sp_`.
+  **Les états partiels SÛRS à rejouer** : (a) une conversion déjà faite, écrite **en place** dans
+  la case de son opérande — la réexécution la saute (`to_primitive` teste « primitive ? » avant
+  toute étape) ; (b) l'étape d'un appel interne, que `appel_interne()` remet à sa valeur d'entrée
+  sur tout échec sans trame ; (c) `recu` **consommé** par `to_primitive` (la méthode rendue par
+  l'accesseur, l'objet rendu par une méthode) : il est **rendu** à la trame sur `Retry`, sinon
+  l'étape 1/3 prendrait `undefined` pour la méthode et l'étape 2/4 pour la valeur — une
+  conversion perdue en silence ; (d) la base de `GetNameCall` poussée avant l'appel du getter,
+  retirée sur tout échec sans trame ; (e) les capacités de vecteurs grossies (chargées) par une
+  réserve qui échoue ensuite — rien de visible. **Réordonnés pour pouvoir rejouer** :
+  `ForInNext` n'avance son curseur **qu'après** la clé fabriquée (avant, le rejeu sautait
+  l'indice) ; `Vm::remonter()` crée **toutes** les fermetures puis réserve la place des liaisons
+  (`Obj::reserve_own`, géométrique) **avant** sa première liaison. **Hors exécution** :
+  `Vm::eval()` recompile **une fois** après `collect_when_idle()` (par `Vm::collecter_au_repos()`) si la compilation est refusée
+  sous pression, et rejoue de même `verifier_couche_lexicale` + `remonter` refusés avant toute
+  liaison (`c` est enraciné par `programme_`) ; `entrer_eval` (un eval direct ou indirect, compilé
+  au milieu de `CallEval`/`Call`) rejoue par le point de sûreté — la compilation, la vérification
+  lexicale et le maillon neuf précèdent tout effet. **EXCEPTIONS NOMMÉES — Abort(Heap) direct, sans
+  rejeu** (`tas_epuise()`, `lever_apres_effet()` ; `grep -n "tas_epuise()" src/web/js/vm.cpp`
+  les liste) : dans `remonter()`, **après** sa première liaison, (i) un `add_own` refusé — il ne
+  peut plus l'être faute de tas, seulement sur `kMaxOwnProperties` ou un objet non extensible
+  (inatteignable en phase A) — et (ii) la `TypeError` de l'étape 5.e dont l'objet d'erreur ne
+  s'alloue pas : des liaisons déjà écrites seraient rejouées ; (iii) la forme de fonction
+  inconnue d'`appeler()` (inatteignable, `assert`) ; (iv) hors exécution, dans `Vm::eval()`, la
+  `SyntaxError` d'un script mal formé dont l'objet d'erreur ne s'alloue pas (aucune instruction ne
+  tourne : rien à rejouer par le point de sûreté). Cas :
+  `web_js_vm_big_temporaries_over_a_large_live_set_collect_on_refusal_and_complete` (le scénario
+  mesuré, à l'échelle 1/16), `web_js_vm_a_live_set_that_truly_exceeds_the_ceiling_still_aborts_on_the_heap`,
+  `web_js_vm_a_refused_allocation_replays_no_side_effect_wherever_it_lands` (le mur balayé sur
+  chaque allocation d'un corps qui compte ses effets), `web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect`,
+  `web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted`,
+  `web_js_vm_eval_collects_and_recompiles_once_when_compilation_is_refused`.
 - **Deux instructions restent proportionnelles à une donnée, sans point de sûreté interne —
   EXCEPTIONS NOMMÉES**, déclarées aussi au §15.2 : `delete a[i]` sur la partie dense
   (`Arr::remove_index` : O(longueur de la queue) — la queue est re-clée en propriétés), et le
   reliquat de `ForInPrepare` (les propriétés **propres** de chaque maillon de la chaîne, plus la
   partie dense d'un tableau qui sert de **prototype**). La partie dense de l'objet parcouru, elle,
   est **paresseuse** depuis la revue finale (I4) : `ForInNext` fabrique un indice par instruction,
-  et une clé sautée réexécute `ForInNext`, donc le point de sûreté passe entre deux sauts.
+  et une clé sautée réexécute `ForInNext`, donc le point de sûreté passe entre deux sauts. Toutes
+  deux allouent **avant** leur premier effet (`remove_index` fait ses clés et ses réserves avant la
+  première copie ; `ForInPrepare` n'écrit la pile qu'à la fin) : elles **rejouent** sur refus.
 - Propriété observable, et son cas : `collections_for_tests()` ne change **jamais** entre l'entrée
   et la sortie d'un appel `Foreign`. Cas : `web_js_no_collection_happens_inside_a_foreign_call`.
 
@@ -1273,10 +1327,12 @@ plafond, majoritairement en déchets, `new_object()` rend `nullptr` **pendant le
    de `PageBindings`. Elle **refuse** si une `Vm` de ce tas est dans `dispatch()` — le compteur
    `en_execution_` rend la propriété « une collecte ne survient jamais pendant qu'un natif tient
    un `Cell*` nu » **vérifiée à l'exécution**, pas seulement par discipline. Vérifiable aussi par
-   `grep` : `collect_when_idle` a **deux** appelants de production — `Vm::eval()`, en tête et sous
-   pression seulement, **avant de compiler** (revue finale de la phase A, I2 : sans lui, un
-   `Abort(Heap)` laissait le tas plein et chaque `eval()` suivant avortait **à la compilation**, qui
-   alloue avant le point de sûreté), et `window_heap.cpp` (phase C). « Un seul point de sûreté » reste vrai **de l'exécution** — la même
+   `grep` : `collect_when_idle` a **deux** appelants de production — `Vm::collecter_au_repos()`,
+   son seul site dans la machine, dont `Vm::eval()` se sert en tête et sous pression seulement,
+   **avant de compiler** (revue finale de la phase A, I2 : sans lui, un `Abort(Heap)` laissait le
+   tas plein et chaque `eval()` suivant avortait **à la compilation**, qui alloue avant le point de
+   sûreté), puis pour **recompiler** ou **rejouer la remontée** une fois après un refus (N1, §9.2) —,
+   et `window_heap.cpp` (phase C). « Un seul point de sûreté » reste vrai **de l'exécution** — la même
    distinction que le §15.1 fait pour `Interrupt`.
 2. **Un canal d'échec** : si, même après collecte, la construction ne peut pas allouer,
    `PageBindings` naît **dégradé** (`ready() == false`), et `HtmlPage` rend
@@ -2231,8 +2287,8 @@ enlève un paramètre qui n'aurait servi qu'à se tromper.
 | `document.write` → `insert_at()` | O(queue non consommée) par écriture | §22, risque n° 8 — c'est le quadratique **du J3** |
 | appariement d'un motif | jusqu'à exponentiel | §11.4 |
 | `compile()` | bornée **à l'entrée** par `kMaxScriptBytes` | refus nommé au-delà |
-| `delete a[i]` sur la partie dense → `Arr::remove_index()` | O(longueur de la queue) : chaque élément au-delà de i est re-clé en propriété (une clé décimale fabriquée par élément), **en une instruction** | `Obj::kMaxOwnProperties` → `RangeError` ; le plafond du tas → `Abort(Heap)`. **NON MESURÉE**. Exception nommée au §9.2 |
-| `ForInPrepare` (le reliquat) | O(propriétés **propres** de chaque maillon de la chaîne) + O(partie dense d'un tableau-**prototype**) ; l'ensemble de dédoublonnage est **chargé** au tas pour la durée de l'instruction | le plafond du tas → `Abort(Heap)`. La partie dense de l'objet parcouru (tableau ou chaîne) n'y est **plus** : `ForInNext` la fabrique à la demande, un indice par instruction (revue finale, I4). Exception nommée au §9.2 |
+| `delete a[i]` sur la partie dense → `Arr::remove_index()` | O(longueur de la queue) : chaque élément au-delà de i est re-clé en propriété (une clé décimale fabriquée par élément), **en une instruction** | `Obj::kMaxOwnProperties` → `RangeError` ; le plafond du tas → une collecte et un rejeu (rien n'est écrit avant la première copie), puis `Abort(Heap)`. **NON MESURÉE**. Exception nommée au §9.2 |
+| `ForInPrepare` (le reliquat) | O(propriétés **propres** de chaque maillon de la chaîne) + O(partie dense d'un tableau-**prototype**) ; l'ensemble de dédoublonnage est **chargé** au tas pour la durée de l'instruction | le plafond du tas → une collecte et un rejeu (la pile n'est écrite qu'à la fin), puis `Abort(Heap)`. La partie dense de l'objet parcouru (tableau ou chaîne) n'y est **plus** : `ForInNext` la fabrique à la demande, un indice par instruction (revue finale, I4). Exception nommée au §9.2 |
 
 ### 15.3 Dans quel état le DOM est laissé quand un script est interrompu
 
@@ -2836,7 +2892,7 @@ sur un script coupé au milieu de ses écritures.
 | `Completed` | fin normale | non | oui |
 | `Threw` | exception non rattrapée, ou erreur de syntaxe | **oui**, avec le message et la ligne | **oui** — un script cassé ne gèle pas la page |
 | `Interrupted` | `Interrupt::stopped()` | non | **NON** — c'est le seul cas |
-| `Aborted` | `kMaxSteps`, tas plein, script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
+| `Aborted` | `kMaxSteps`, tas plein (après une collecte et un rejeu de l'instruction refusée, §9.2), script > `kMaxScriptBytes` | **oui**, nommant la borne franchie | oui |
 | `Refused` | `<script src>` | **oui**, « aucun réseau avant le jalon 5a » | oui |
 
 ⚠️ **La pile pleine n'est PAS dans `Aborted`** — la première rédaction l'y mettait, contre le §9.1.
@@ -3355,7 +3411,7 @@ grep -rnE '^[^/]*\bdom::DomHost[[:space:]]+[a-z_]+[[:space:]]*;' src/ --include=
 
 # 5. UN SEUL POINT DE COLLECTE DE L'EXÉCUTION, UN SEUL PILOTE, UNE SEULE POUSSÉE DE TRAME.
 grep -rn "\.collect_garbage()" src/web/              # -> 1 ligne (le point de sûreté)
-grep -rn "collect_when_idle();" src/web/ | grep -v 'heap\.' | grep -v '//' # -> 2 lignes : vm.cpp (Vm::eval, revue finale de la phase A) et window_heap.cpp
+grep -rn "collect_when_idle();" src/web/ | grep -v 'heap\.' | grep -v '//' # -> 2 lignes : vm.cpp (Vm::collecter_au_repos, pour Vm::eval -- revue finale de la phase A) et window_heap.cpp (⚠️ aujourd'hui : 1 ligne, window_heap.cpp n'existe pas encore -- phase C)
 grep -rn "js_->run_script\|js_->continue_script" src/  # -> 2 lignes, html_page.cpp, hors du switch
 grep -rn "push_frame" src/                            # -> vm.cpp seul
 grep -rn "web/html" src/web/bind/                     # -> RIEN (⚠️ aujourd'hui : rc=2, le répertoire n'existe pas)
