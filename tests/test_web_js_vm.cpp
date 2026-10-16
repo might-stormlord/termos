@@ -756,6 +756,35 @@ TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
   h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
 }
 
+// UN VRAI PLAFOND, COUPÉ À CHAQUE REJEU, AVORTE QUAND MÊME : rejeu_ survit à
+// l'arrêt (la collecte faite pour l'instruction l'a été AVANT le test
+// d'arrêt). S'il s'effaçait à la reprise, chaque resume() offrirait un rejeu
+// neuf, la collecte couperait encore, et le script ne finirait jamais.
+TEST(web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted) {
+  Heap h;
+  h.set_limits_for_tests(2u * 1024u * 1024u, 4u * 1024u * 1024u);
+  Vm vm(h);
+  Couperet couperet;
+  h.add_root_source(&couperet);
+  Interrupt in;
+  couperet.in = &in;
+  Completion c = vm.eval(u"var s = 'x'; while (s.length < 4096) s = s + s;"
+                         u" var garde = []; for (var i = 0; ; i++) garde[i] = s + i", in);
+  size_t reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted && reprises < 1000) {
+    ++reprises;
+    Interrupt suite;
+    couperet.in = &suite;
+    c = vm.resume(suite);
+  }
+  couperet.in = nullptr;
+  h.remove_root_source(&couperet);
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Heap);
+  CHECK(reprises >= 1);   // l'arrêt a bien suivi au moins un rejeu
+  CHECK(reprises < 1000);
+}
+
 // LA COMPILATION DE Vm::eval() REFUSÉE SOUS LE SEUIL : des déchets laissés par
 // le script précédent, aucune pression (le seuil doux égale le plafond), et
 // un littéral qui ne tient qu'une fois les déchets rendus. eval() collecte
