@@ -30,6 +30,27 @@ std::u16string repete(std::u16string_view s, int n) {
   return r;
 }
 bool contient(const std::u16string& s, std::u16string_view m) { return s.find(m) != std::u16string::npos; }
+
+// L'ANALYSE SEULE, pour les chaînes de cent mille maillons : leur rendu en
+// S-expression coûtait autant que l'analyse en Debug (mesuré : 15,8 s de
+// rendu pour 15,8 s d'analyse sur la chaîne `?:`) et poussait le cas au-delà
+// du délai de 30 s. La FORME est vérifiée par une boucle sur l'épine, aussi
+// stricte que le rendu : le nombre exact de maillons, la nature de chacun,
+// et la feuille finale.
+bool analyser(std::u16string_view src, Ast& ast) {
+  AstParser p(src);
+  Interrupt in;
+  ParseError err;
+  return p.parse_program(ast, in, err);
+}
+// Un Ident dont le nom est `nom`.
+bool ident(const Ast& ast, uint32_t i, std::u16string_view nom) {
+  return i != kNone && ast.nodes[i].kind == AstKind::Ident && ast.strings[ast.nodes[i].str] == nom;
+}
+// `x` : Ident x ; `a` : ExprStmt(Ident a).
+bool instr_ident(const Ast& ast, uint32_t i, std::u16string_view nom) {
+  return i != kNone && ast.nodes[i].kind == AstKind::ExprStmt && ident(ast, ast.nodes[i].a, nom);
+}
 }  // namespace
 
 // LE FORMAT DE ast_to_sexpr_for_tests, fixé par ces cas : un programme, comme
@@ -138,8 +159,41 @@ TEST(web_js_parser_a_right_associative_chain_counts_as_nesting) {
 TEST(web_js_parser_a_long_left_associative_chain_is_NOT_refused) {
   // Du code minifié concatène des centaines de chaînes. Une épine gauche est
   // analysée par une BOUCLE : la refuser serait un faux refus.
-  CHECK(sx(u"a" + repete(u"+a", 100000)) != "ERREUR");
-  CHECK(sx(u"a" + repete(u".b", 100000)) != "ERREUR");
+  {
+    Ast ast;
+    CHECK(analyser(u"a" + repete(u"+a", 100000), ast));
+    const AstNode& prog = ast.nodes[ast.root];
+    CHECK(prog.list.size() == 1 && ast.nodes[prog.list[0]].kind == AstKind::ExprStmt);
+    // L'épine GAUCHE : chaque maillon Add a pour droite `a`, pour gauche le suivant.
+    uint32_t i = prog.list.empty() ? kNone : ast.nodes[prog.list[0]].a;
+    size_t maillons = 0;
+    bool bien_formes = true;
+    while (i != kNone && ast.nodes[i].kind == AstKind::Binary) {
+      bien_formes = bien_formes && ast.nodes[i].op == AstOp::Add && ident(ast, ast.nodes[i].b, u"a");
+      ++maillons;
+      i = ast.nodes[i].a;
+    }
+    CHECK_EQ(maillons, size_t(100000));
+    CHECK(bien_formes);
+    CHECK(ident(ast, i, u"a"));
+  }
+  {
+    Ast ast;
+    CHECK(analyser(u"a" + repete(u".b", 100000), ast));
+    const AstNode& prog = ast.nodes[ast.root];
+    uint32_t i = prog.list.empty() ? kNone : ast.nodes[prog.list[0]].a;
+    size_t maillons = 0;
+    bool bien_formes = true;
+    while (i != kNone && ast.nodes[i].kind == AstKind::Member) {
+      bien_formes = bien_formes && ast.strings[ast.nodes[i].str] == u"b";
+      ++maillons;
+      i = ast.nodes[i].a;
+    }
+    CHECK_EQ(maillons, size_t(100000));
+    CHECK(bien_formes);
+    CHECK(ident(ast, i, u"a"));
+  }
+  CHECK_EQ(sx(u"a+a+a"), std::string("(+ (+ a a) a)"));   // le rendu, sur une chaîne courte
 }
 
 TEST(web_js_parser_stops_on_an_interrupt) {
@@ -162,7 +216,30 @@ TEST(web_js_parser_a_long_conditional_else_chain_is_NOT_refused) {
   std::u16string src = u"function f(x){ return ";
   for (int i = 0; i < 100000; ++i) src += u"1===x?a:";
   src += u"b }";
-  CHECK(sx(src) != "ERREUR");
+  Ast ast;
+  CHECK(analyser(src, ast));
+  // function f(x){ return <épine> } : Program -> FunctionDecl -> Block -> Return.
+  const AstNode& prog = ast.nodes[ast.root];
+  uint32_t i = kNone;
+  if (prog.list.size() == 1 && ast.nodes[prog.list[0]].kind == AstKind::FunctionDecl) {
+    const AstNode& corps = ast.nodes[ast.nodes[prog.list[0]].a];
+    if (corps.list.size() == 1 && ast.nodes[corps.list[0]].kind == AstKind::Return) i = ast.nodes[corps.list[0]].a;
+  }
+  CHECK(i != kNone);
+  // L'ÉPINE DROITE, par une boucle : chaque maillon est `1===x ? a : <suivant>`.
+  size_t maillons = 0;
+  bool bien_formes = true;
+  while (i != kNone && ast.nodes[i].kind == AstKind::Conditional) {
+    const AstNode& q = ast.nodes[i];
+    const bool test = q.a != kNone && ast.nodes[q.a].kind == AstKind::Binary && ast.nodes[q.a].op == AstOp::StrictEq &&
+                      ast.nodes[ast.nodes[q.a].a].kind == AstKind::Number && ident(ast, ast.nodes[q.a].b, u"x");
+    bien_formes = bien_formes && test && ident(ast, q.b, u"a");
+    ++maillons;
+    i = q.c;
+  }
+  CHECK_EQ(maillons, size_t(100000));
+  CHECK(bien_formes);
+  CHECK(ident(ast, i, u"b"));   // le dernier sinon
   CHECK_EQ(sx(u"a?b:c?d:e?f:g"), std::string("(? a b (? c d (? e f g)))"));
 }
 
@@ -170,7 +247,23 @@ TEST(web_js_parser_a_long_else_if_chain_is_NOT_refused) {
   std::u16string src = u"if (x) a;";
   for (int i = 0; i < 100000; ++i) src += u" else if (x) a;";
   src += u" else b";
-  CHECK(sx(src) != "ERREUR");
+  Ast ast;
+  CHECK(analyser(src, ast));
+  const AstNode& prog = ast.nodes[ast.root];
+  CHECK_EQ(prog.list.size(), size_t(1));
+  // L'ÉPINE DES `else if`, par une boucle : chaque maillon est `if (x) a; else <suivant>`.
+  uint32_t i = prog.list.empty() ? kNone : prog.list[0];
+  size_t maillons = 0;
+  bool bien_formes = true;
+  while (i != kNone && ast.nodes[i].kind == AstKind::If) {
+    const AstNode& n = ast.nodes[i];
+    bien_formes = bien_formes && ident(ast, n.a, u"x") && instr_ident(ast, n.b, u"a");
+    ++maillons;
+    i = n.c;
+  }
+  CHECK_EQ(maillons, size_t(100001));   // le `if` de tête et ses cent mille `else if`
+  CHECK(bien_formes);
+  CHECK(instr_ident(ast, i, u"b"));     // le dernier `else`
   CHECK_EQ(sx(u"if (a) b; else if (c) d; else e"), std::string("(if a b (if c d e))"));
   CHECK_EQ(sx(u"if (a) b; else if (c) d"), std::string("(if a b (if c d))"));
 }
