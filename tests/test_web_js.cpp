@@ -260,8 +260,11 @@ TEST(web_js_set_length_stops_at_a_non_configurable_index_and_destroys_nothing_be
 }
 
 TEST(web_js_accounting_stays_symmetric_through_growth_removal_and_truncation) {
-  // Le assert de ~Heap (live_ == table d'internement seule) est l'assertion :
-  // il ne mord qu'en Debug.
+  // Le assert de ~Heap (live_ == table d'internement seule) est l'assertion
+  // en Debug. En RELEASE, où il ne mord pas, la fin du cas fait le même
+  // contrôle à la main (comme le cas de l'objet `arguments`) : rien n'est
+  // enraciné, la collecte rend tout, et il ne doit rester QUE la table
+  // d'internement -- 64 cases, le nom « x » purgé avec le reste.
   Heap h;
   PlainObj* o = h.new_object(nullptr);
   for (int i = 0; i < 300; ++i)
@@ -275,6 +278,9 @@ TEST(web_js_accounting_stays_symmetric_through_growth_removal_and_truncation) {
   (void)h.intern(u"x");
   (void)h.new_env(EnvKind::Declarative, nullptr, nullptr);
   CHECK(h.live_bytes_for_tests() > 0);
+  CHECK(h.collect_when_idle());
+  CHECK_EQ(h.cells_for_tests(), size_t(0));
+  CHECK_EQ(h.live_bytes_for_tests(), 64 * sizeof(Str*));
 }
 
 TEST(web_js_the_ceiling_still_refuses_once_live_bytes_exceed_it) {

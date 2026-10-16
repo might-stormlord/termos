@@ -1158,9 +1158,14 @@ TEST(web_js_vm_an_exception_unwinds_through_a_pending_coercion) {
   CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ throw 'v' } };"
                   u" try { a + 1 } catch (e) { e }"), std::string("v"));
   CHECK_EQ(ev(vm, u"1 + 1"), std::string("2"));   // la pile et les trames sont propres après
-  // La mutation (b) du brief : une SECONDE coercition, dans le même script
-  // puis au script suivant -- un `recu` écrit par la trame dépilée, ou une
-  // étape restée en vol, fausserait celle-ci (node 20 : v5, puis 5).
+  // Une SECONDE coercition, dans le même script puis au script suivant
+  // (node 20 : v5, puis 5). ⚠️ ELLE NE DISCRIMINE PAS la mutation (b) du
+  // brief (étape/recu non remis à zéro sur la trame qui rattrape) : la
+  // cible du catch est un PushCatchScope, qui rend Step::Next, et la boucle
+  // remet l'étape à zéro AVANT la coercition suivante -- l'étape restée en
+  // vol est effacée par la première instruction du catch, pas par la
+  // garde. Le cas qui la discrimine est
+  // web_js_vm_the_catching_frame_abandons_its_pending_instruction.
   CHECK_EQ(ev(vm, u"var c = { valueOf: function(){ return 4 } }; var r;"
                   u" try { a + 1 } catch (e) { r = e } r + (c + 1)"), std::string("v5"));
   CHECK_EQ(ev(vm, u"c + 1"), std::string("5"));

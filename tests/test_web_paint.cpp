@@ -189,12 +189,14 @@ TEST(web_paint_reading_mode_paints_nothing_for_a_style_inside_the_body) {
   //
   // ⚠️ RENOMMÉ ET `<script>` RETIRÉ DE LA FIXTURE PAR LA TÂCHE 9 : le nom
   // d'origine disait « style OU script », et c'était vrai jusqu'à cette
-  // tâche -- <script> est désormais un propriétaire de bloc ORDINAIRE (il
-  // gagne sa rangée « ⟨script ignoré⟩ », voir
-  // web_paint_reading_mode_says_a_script_was_ignored_instead_of_hiding_it),
-  // donc l'assertion « il ne peint rien » serait devenue FAUSSE si le nom et
-  // la fixture n'avaient pas bougé avec le comportement. `<style>` et
-  // `<title>` restent dans `is_skipped_name()`, inchangés.
+  // tâche -- <script> était alors devenu un propriétaire de bloc ORDINAIRE
+  // (il gagnait sa rangée « ⟨script ignoré⟩ »), donc l'assertion « il ne
+  // peint rien » serait devenue FAUSSE si le nom et la fixture n'avaient pas
+  // bougé avec le comportement. Depuis la tâche 0 du J3, cette rangée n'existe
+  // plus et <script> ne laisse AUCUNE trace (voir
+  // web_paint_reading_mode_leaves_no_trace_of_a_script) ; la fixture reste
+  // sans <script>, ce cas ne parle que de <style> et <title>, qui restent
+  // dans `is_skipped_name()`, inchangés.
   Analysee p("<body><p>avant</p><style>x{}</style>"
              "<title>T</title><p>apres</p></body>");
   DisplayList l;
