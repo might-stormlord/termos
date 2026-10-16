@@ -566,6 +566,148 @@ TEST(web_js_vm_a_live_set_above_the_soft_threshold_does_not_collect_every_instru
   CHECK(n <= 20);
 }
 
+// ============================================================================
+// REVUE FINALE DE LA PHASE A, N1 -- COLLECTER ET REJOUER SUR REFUS (§9.2).
+// Le seuil réarmé est mesuré pendant que les temporaires de pile vivent : il
+// peut s'asseoir près du plafond, et une instruction qui alloue gros atteint
+// le plafond avant tout point de sûreté. Une instruction refusée AVANT tout
+// effet visible est rembobinée ; le point de sûreté collecte ; elle se
+// réexécute. Une seule fois : un second refus est un vrai Abort(Heap).
+// ============================================================================
+
+// LE SCÉNARIO MESURÉ PAR LA REVUE (46 Mio vivants, temporaires de 10 Mio sous
+// un plafond de 64 Mio : Abort(Heap) au lieu de 2,5-3,1 s), À L'ÉCHELLE 1/16
+// : 2,9 Mio vivants, des temporaires de 640 Kio -- plus grands que
+// (plafond - vivants) / 2 --, plafond 4 Mio.
+TEST(web_js_vm_big_temporaries_over_a_large_live_set_collect_on_refusal_and_complete) {
+  Heap h;
+  h.set_limits_for_tests(2u * 1024u * 1024u, 4u * 1024u * 1024u);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var s = 'x'; while (s.length < 65536) s = s + s; var big = [];"
+                  u" for (var i = 0; i < 17; i++) big[i] = s + i; var x = s + s; x = x + x; x = x + s;"
+                  u" x.length"),
+           std::string("327680"));
+  CHECK(h.live_bytes_for_tests() > 2900u * 1024u);   // les vivants : big, s, x
+  const size_t avant = vm.retries_for_tests();
+  // 40 × (327 680 + longueur de k) : 10 k d'un chiffre, 30 de deux.
+  CHECK_EQ(ev(vm, u"var n = 0; for (var k = 0; k < 40; k++) { n += (x + k).length } n"),
+           std::string("13107270"));
+  CHECK(vm.retries_for_tests() > avant);   // c'est bien le rejeu qui a sauvé la boucle
+  CHECK_EQ(ev(vm, u"var n = 0; for (var k = 0; k < 40; k++) { n += (x + k).length } n"),
+           std::string("13107270"));
+}
+
+// UN VRAI PLAFOND RESTE UN Abort(Heap) : des vivants qui grandissent sans fin.
+// Le rejeu a lieu (une fois par instruction refusée), la collecte ne libère
+// rien d'utile, le second refus avorte. Le budget de pas borne un rejeu qui
+// ne s'arrêterait pas : il rendrait Abort(Steps), pas Abort(Heap).
+TEST(web_js_vm_a_live_set_that_truly_exceeds_the_ceiling_still_aborts_on_the_heap) {
+  Heap h;
+  h.set_limits_for_tests(2u * 1024u * 1024u, 4u * 1024u * 1024u);
+  Vm vm(h);
+  vm.set_max_steps_for_tests(50000);
+  Interrupt in;
+  const Completion c = vm.eval(u"var s = 'x'; while (s.length < 4096) s = s + s;"
+                               u" var garde = []; for (var i = 0; ; i++) garde[i] = s + i", in);
+  CHECK(c.kind == Completion::Kind::Abort);
+  CHECK(c.cause == AbortCause::Heap);
+  CHECK(vm.retries_for_tests() >= 1);
+  CHECK(!vm.in_flight());
+}
+
+namespace {
+// LE BANC DU REFUS : un tas dont le seuil doux ÉGALE le plafond, posé à
+// `marge` octets au-dessus des vivants. La pression ne vient alors QUE d'un
+// refus : CHAQUE collecte de la boucle est un rejeu, et le mur tombe sur une
+// instruction différente à chaque fois (les déchets varient d'un tour à
+// l'autre). Chaque compteur compte un effet de bord : un effet rejoué le
+// fait monter, un effet perdu le fait descendre.
+const char16_t kBancDuRefusPrep[] =
+    u"var g = 0, c = 0, ecrit = 0, cles = 0, evals = 0, t = 0;"
+    u" var a = { get valueOf(){ g++; return function(){ c++; return 1 } } };"
+    u" var o = { set p(v){ ecrit++ } };"
+    u" var trois = [7, 8, 9];"
+    u" function tour(i){ var d = []; for (var j = 0; j < i % 13; j++) d[j] = { j: j };"
+    u" t = t + (a + 1); o.p = 'x' + i; for (var k in trois) cles++; eval('evals++') }";
+const char16_t kBancDuRefusBoucle[] =
+    u"for (var i = 0; i < 1000; i++) tour(i);"
+    u" g + ',' + c + ',' + ecrit + ',' + cles + ',' + evals + ',' + t";
+const char kBancDuRefusAttendu[] = "1000,1000,1000,3000,1000,2000";   // t : 1000 × (1 + 1)
+}  // namespace
+
+// AUCUN EFFET DE BORD REJOUÉ NI PERDU : l'accesseur valueOf puis sa méthode
+// (étapes 1 et 2 d'une conversion -- `recu` consommé puis rendu au rejeu),
+// le mutateur, le for-in paresseux (le curseur n'avance qu'après la clé
+// fabriquée), l'eval direct (compilé au milieu de l'instruction).
+TEST(web_js_vm_a_refused_allocation_replays_no_side_effect) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, kBancDuRefusPrep), std::string("undefined"));
+  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u;
+  h.set_limits_for_tests(mur, mur);
+  CHECK_EQ(ev(vm, kBancDuRefusBoucle), std::string(kBancDuRefusAttendu));
+  CHECK(vm.retries_for_tests() > 100);
+  h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
+}
+
+// LE REJEU ET L'INTERRUPTION : un arrêt toutes les 256 instructions (la
+// source répond toujours oui), et des rejeux en nombre. Une COÏNCIDENCE --
+// l'arrêt tombe sur le point de sûreté qui suit un Retry -- se reconnaît à
+// la collecte faite par CE point de sûreté : sur ce banc, seule une
+// instruction refusée la déclenche. Après resume(), l'instruction se
+// réexécute sans seconde collecte, et le résultat reste exact.
+TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, kBancDuRefusPrep), std::string("undefined"));
+  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u;
+  h.set_limits_for_tests(mur, mur);
+  size_t collectes_au_point = 0;
+  auto source = [&] {
+    collectes_au_point = h.collections_for_tests();   // lu AVANT la collecte du point de sûreté
+    return true;
+  };
+  Interrupt in(source);
+  Completion c = vm.eval(kBancDuRefusBoucle, in);
+  int reprises = 0, coincidences = 0;
+  while (c.kind == Completion::Kind::Interrupted) {
+    ++reprises;
+    if (h.collections_for_tests() > collectes_au_point) ++coincidences;
+    Interrupt suite(source);
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  std::string s;
+  if (c.value.is_string())
+    for (char16_t u : c.value.as_str()->view()) s += char(u);
+  CHECK_EQ(s, std::string(kBancDuRefusAttendu));
+  CHECK(reprises > 100);
+  CHECK(vm.retries_for_tests() > 100);
+  CHECK(coincidences >= 1);
+  std::printf("    [rejeu x interruption] reprises=%d rejeux=%zu coincidences=%d\n", reprises,
+              vm.retries_for_tests(), coincidences);
+  h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
+}
+
+// LA COMPILATION DE Vm::eval() REFUSÉE SOUS LE SEUIL : des déchets laissés par
+// le script précédent, aucune pression (le seuil doux égale le plafond), et
+// un littéral qui ne tient qu'une fois les déchets rendus. eval() collecte
+// (collect_when_idle) et recompile, une fois.
+TEST(web_js_vm_eval_collects_and_recompiles_once_when_compilation_is_refused) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var garde = 1; garde"), std::string("1"));
+  const size_t mur = h.live_bytes_for_tests() + 256u * 1024u;
+  h.set_limits_for_tests(mur, mur);
+  CHECK_EQ(ev(vm, u"for (var i = 0; i < 2000; i++) { var d = { i: i } } i"), std::string("2000"));
+  REQUIRE(!h.pressure());
+  const size_t libre = mur - h.live_bytes_for_tests();
+  REQUIRE(libre < 128u * 1024u);   // les déchets tiennent plus de la moitié de la marge
+  const size_t n = libre / 2 + 4096;   // 2 octets par unité : plus que `libre`
+  CHECK_EQ(ev(vm, u"'" + std::u16string(n, u'y') + u"'.length"), std::to_string(n));
+  h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
+}
+
 // Une compilation interrompue n'est PAS reprenable (§8) : rien en vol.
 TEST(web_js_vm_an_interrupted_compilation_leaves_nothing_in_flight) {
   Heap h;
