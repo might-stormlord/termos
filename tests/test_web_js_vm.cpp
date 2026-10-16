@@ -371,8 +371,11 @@ TEST(web_js_vm_keeps_its_globals_from_one_script_to_the_next) {
 
 // Une fabrique du tas qui rend nullptr -> Abort(Heap), jamais une cellule
 // nulle dans une Value. Le tas reste PLEIN après l'abandon (aucune collecte
-// hors de dispatch, §9.2) : c'est le second point de collecte, HORS exécution
-// (collect_when_idle, §10.4 bis), qui rend la machine utilisable.
+// dans l'instruction qui a échoué, §9.2) : c'est Vm::eval() qui, sous
+// pression, collecte HORS exécution AVANT de compiler (collect_when_idle,
+// §10.4 bis) -- AUCUN appel manuel ici (revue finale, I2 : sans lui, chaque
+// eval suivant avortait à la compilation). Le refus d'allocation pose la
+// pression même sous le seuil courant.
 TEST(web_js_vm_aborts_on_the_heap_ceiling_and_stays_usable) {
   Heap h(4u * 1024u * 1024u);
   Vm vm(h);
@@ -381,8 +384,32 @@ TEST(web_js_vm_aborts_on_the_heap_ceiling_and_stays_usable) {
   CHECK(c.kind == Completion::Kind::Abort);
   CHECK(c.cause == AbortCause::Heap);
   CHECK(!vm.in_flight());
-  CHECK(h.collect_when_idle());
   CHECK_EQ(ev(vm, u"2 + 2"), std::string("4"));
+  CHECK_EQ(ev(vm, u"var s = ''; for (var i = 0; i < 50; i++) s = s + i; s.length"), std::string("90"));
+}
+
+// REVUE FINALE DE LA PHASE A, C1 : avec des vivants AU-DESSUS du seuil doux,
+// une boucle de N instructions fait O(1) collectes, pas ~N. Le seuil fixe en
+// faisait une par instruction (mesuré : 120 010 pour 10 000 tours).
+TEST(web_js_vm_a_live_set_above_the_soft_threshold_does_not_collect_every_instruction) {
+  Heap h;
+  h.set_limits_for_tests(64u * 1024u, Heap::kHardBytes);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var garde = []; for (var i = 0; i < 1000; i++) garde[i] = { n: i }; garde.length"),
+           std::string("1000"));
+  REQUIRE(h.live_bytes_for_tests() > 64u * 1024u);   // les vivants dépassent le seuil doux
+  // Une boucle qui n'alloue pas : ~12 000 instructions. (Le seuil fixe y
+  // collecte à chaque instruction : l'assertion rougit, pas le délai.)
+  size_t avant = h.collections_for_tests();
+  CHECK_EQ(ev(vm, u"var x = 0; for (var j = 0; j < 3000; j++) x = x + j; x"), std::string("4498500"));
+  CHECK(h.collections_for_tests() - avant <= 2);
+  // Une boucle qui alloue des déchets : des collectes, mais en nombre borné
+  // par les octets alloués, pas par les instructions.
+  avant = h.collections_for_tests();
+  CHECK_EQ(ev(vm, u"for (var j = 0; j < 3000; j++) { var d = { k: j } } j"), std::string("3000"));
+  const size_t n = h.collections_for_tests() - avant;
+  CHECK(n >= 1);
+  CHECK(n <= 20);
 }
 
 // Une compilation interrompue n'est PAS reprenable (§8) : rien en vol.

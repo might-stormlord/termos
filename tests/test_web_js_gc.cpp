@@ -186,3 +186,75 @@ TEST(web_js_gc_a_survivor_is_unmarked_so_it_dies_once_released) {
   CHECK(h.cells_for_tests() < avant);
   h.remove_root_source(&r);
 }
+
+// REVUE FINALE DE LA PHASE A, C1 : LE SEUIL SE RÉARME APRÈS UNE COLLECTE.
+// Un seuil FIXE à kSoftBytes laisse pressure() VRAI pour toujours dès que les
+// VIVANTS le dépassent -- la machine collecte alors à chaque instruction.
+// Après la collecte, le seuil doit être au-dessus des vivants, et redevenir
+// atteignable par des déchets : ni « jamais », ni « tout de suite ».
+TEST(web_js_gc_the_threshold_rearms_above_the_live_set_after_a_collection) {
+  Heap h;
+  h.set_limits_for_tests(64u * 1024u, 8u * 1024u * 1024u);
+  Racines r;
+  h.add_root_source(&r);
+  Arr* a = h.new_array(nullptr);
+  REQUIRE(a != nullptr);
+  r.tenues.push_back(a);
+  for (uint32_t i = 0; h.live_bytes_for_tests() < 256u * 1024u; ++i) {
+    Str* s = h.new_string(u"vivant");
+    REQUIRE(s != nullptr);
+    REQUIRE(a->put_index(h, i, Value::string(s)));
+  }
+  REQUIRE(h.collect_when_idle());
+  const size_t vivants = h.live_bytes_for_tests();
+  CHECK(vivants >= 256u * 1024u);   // rien n'est parti : tout est tenu
+  CHECK(!h.pressure());              // ⚠️ LE CŒUR : rouge avec le seuil fixe
+  // Des DÉCHETS ramènent la pression, après au moins les vivants une fois de
+  // plus (2 L) -- la croissance géométrique, pas une collecte par allocation.
+  size_t dechets = 0;
+  while (!h.pressure()) {
+    REQUIRE(h.new_string(u"dechet") != nullptr);
+    ++dechets;
+  }
+  CHECK(h.live_bytes_for_tests() >= 2 * vivants);
+  CHECK(dechets > 1000);
+  // Et la collecte suivante la retombe : les déchets partent, le seuil se réarme.
+  REQUIRE(h.collect_when_idle());
+  CHECK(!h.pressure());
+  CHECK_EQ(h.live_bytes_for_tests(), vivants);
+  h.remove_root_source(&r);
+}
+
+// Le seuil reste STRICTEMENT sous le plafond, et un refus d'allocation pose
+// la pression même sous le seuil (I2 : la compilation suivante doit trouver
+// un tas trié).
+TEST(web_js_gc_the_threshold_stays_under_the_ceiling_and_a_refusal_is_a_pressure) {
+  Heap h;
+  h.set_limits_for_tests(16u * 1024u, 1024u * 1024u);
+  Racines r;
+  h.add_root_source(&r);
+  Arr* a = h.new_array(nullptr);
+  REQUIRE(a != nullptr);
+  r.tenues.push_back(a);
+  for (uint32_t i = 0; h.live_bytes_for_tests() < 700u * 1024u; ++i)   // L > hard / 2
+    REQUIRE(a->put_index(h, i, Value::string(h.new_string(u"v"))));
+  REQUIRE(h.collect_when_idle());
+  CHECK(!h.pressure());
+  // Le seuil est à mi-chemin de la marge : des déchets le franchissent AVANT
+  // que le tas ne refuse.
+  bool refuse = false;
+  while (!h.pressure()) {
+    if (h.new_string(u"d") == nullptr) { refuse = true; break; }
+  }
+  CHECK(!refuse);
+  CHECK(h.live_bytes_for_tests() < 1024u * 1024u);
+  // Un refus franc (plus gros que la marge) : pression, même si le seuil
+  // n'était pas atteint juste après la collecte.
+  REQUIRE(h.collect_when_idle());
+  CHECK(!h.pressure());
+  CHECK(h.new_string(std::u16string(200u * 1024u, u'x')) == nullptr);
+  CHECK(h.pressure());
+  REQUIRE(h.collect_when_idle());
+  CHECK(!h.pressure());   // la collecte efface le refus
+  h.remove_root_source(&r);
+}
