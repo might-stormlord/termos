@@ -1,6 +1,7 @@
 // LA MACHINE À PILE (tâche 7 de la phase A du J3). Ce fichier n'inclut QUE
 // harness.hpp, web/js/js.hpp et web/engine/interrupt.hpp (règle des tests de
 // couches.py).
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include "harness.hpp"
@@ -219,6 +220,80 @@ TEST(web_js_vm_writes_a_number_as_its_shortest_round_trip) {
   CHECK_EQ(ev(vm, u"var p = 1, mauvais = 0; for (var i = 0; i < 1074; i++) { p = p / 2;"
                   u" if ((p + '') * 1 !== p) mauvais++ } mauvais + ',' + p"),
            std::string("0,5e-324"));
+}
+
+// REVUE FINALE DE LA PHASE A, I3 : LE CHEMIN ENTIER (|x| < 2^53, décimal
+// exact) et ses bords -- le signe, la borne 2^53 qui passe par le chemin
+// général, et les grands entiers qui ne sont plus exacts.
+TEST(web_js_vm_writes_an_integer_number_by_its_exact_path) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"7 + ''"), std::string("7"));
+  CHECK_EQ(ev(vm, u"-7 + ''"), std::string("-7"));
+  CHECK_EQ(ev(vm, u"9007199254740991 + ''"), std::string("9007199254740991"));
+  CHECK_EQ(ev(vm, u"-9007199254740991 + ''"), std::string("-9007199254740991"));
+  CHECK_EQ(ev(vm, u"9007199254740994 + ''"), std::string("9007199254740994"));
+  CHECK_EQ(ev(vm, u"123456789012345680000 + ''"), std::string("123456789012345680000"));
+  CHECK_EQ(ev(vm, u"-1e21 + ''"), std::string("-1e+21"));
+  CHECK_EQ(ev(vm, u"1.5 + ''"), std::string("1.5"));
+  CHECK_EQ(ev(vm, u"-0.5 + ''"), std::string("-0.5"));
+  CHECK_EQ(ev(vm, u"1e-300 * 1e-10 + ''"), std::string("1e-310"));
+  CHECK_EQ(ev(vm, u"1.7976931348623157e308 + ''"), std::string("1.7976931348623157e+308"));
+}
+
+// I3, LE COÛT : ToString d'un nombre coûtait ~13 µs (17 précisions × 3
+// candidats snprintf/strtod), soit ~11 fois la boucle qui ne convertit pas.
+// Mesure en RAPPORT, pas en millisecondes (la charge de la machine s'annule) ;
+// Release seulement -- sous ASan le rapport ne veut rien dire.
+TEST(web_js_vm_writing_a_number_costs_about_the_loop_that_does_not) {
+#ifdef NDEBUG
+  Heap h;
+  Vm vm(h);
+  auto mesure = [&](std::u16string_view src) {
+    double mn = 1e18;
+    for (int k = 0; k < 3; ++k) {
+      const auto a = std::chrono::steady_clock::now();
+      if (ev(vm, src) == "THROW") return -1.0;
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+      if (ms < mn) mn = ms;
+    }
+    return mn;
+  };
+  const double sans = mesure(u"var s; for (var i = 0; i < 50000; i++) s = i + 0.5; s");
+  const double avec = mesure(u"var s; for (var i = 0; i < 50000; i++) s = '' + (i + 0.5); s");
+  std::printf("  BANC nombre -> texte : 50 000 tours %.1f ms, sans conversion %.1f ms (rapport %.2f)\n", avec,
+              sans, avec / sans);
+  CHECK(sans > 0);
+  CHECK(avec < 5 * sans);   // l'ancienne recherche : ~11
+#endif
+}
+
+// I3, L'AJOUT EN QUEUE : `a[i] = v` à i == a.length ne fabrique AUCUNE clé
+// décimale. Le compte des cellules après un remplissage de 5 000 éléments
+// est celui d'un remplissage de 10 (aucune collecte sous kSoftBytes : une
+// clé fabriquée resterait comptée).
+TEST(web_js_vm_appending_to_an_array_builds_no_key_string) {
+  auto cellules = [](int n) {
+    Heap h;
+    Vm vm(h);
+    const std::string src = "var a = []; for (var i = 0; i < " + std::to_string(n) + "; i++) a[i] = i; a.length";
+    const std::u16string u(src.begin(), src.end());
+    if (ev(vm, u) != std::to_string(n)) return size_t(0);
+    if (h.collections_for_tests() != 0) return size_t(0);
+    return h.cells_for_tests();
+  };
+  const size_t petit = cellules(10), grand = cellules(5000);
+  CHECK(petit > 0);
+  CHECK(grand > 0);
+  CHECK(grand - petit < 10);
+  // Le même ajout par a[a.length], et un ajout APRÈS un indice épars (le
+  // chemin de la clé décimale, qui doit rester juste).
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var b = []; for (var i = 0; i < 100; i++) b[b.length] = i; b.length + ',' + b[99]"),
+           std::string("100,99"));
+  CHECK_EQ(ev(vm, u"var c = []; c[5] = 'e'; c[0] = 'z'; c[1] = 'u'; c.length + c[0] + c[1] + c[5]"),
+           std::string("6zue"));
 }
 
 TEST(web_js_vm_converts_strings_to_numbers_by_the_grammar) {
