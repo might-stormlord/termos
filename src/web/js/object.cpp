@@ -169,6 +169,10 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
   return true;
 }
 
+// ⚠️ EXCEPTION NOMMÉE (§9.2 et §15.2 de la spec, revue finale de la phase A) :
+// O(longueur de la queue) en UNE instruction, sans point de sûreté interne --
+// une clé décimale fabriquée par élément re-clé. Bornée par kMaxOwnProperties
+// et par le plafond du tas.
 bool Arr::remove_index(Heap& h, uint32_t i) {
   assert(i < dense_.size());
   const size_t queue = dense_.size() - i - 1;
