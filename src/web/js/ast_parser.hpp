@@ -33,9 +33,7 @@ class AstParser {
   // FAUX sur erreur ; `err` est alors TOUJOURS renseignée. Consulte `in` À
   // CHAQUE NŒUD (via le lexeur, à chaque jeton). La compilation n'est PAS
   // reprenable (§8) : une interruption ABANDONNE, et l'appelant recompile.
-  //
-  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est Compiler::compile()
-  // (tâche 6) ; retirer cette mention à son arrivée.
+  // Appelant de production : Compiler::compile() (tâche 6).
   [[nodiscard]] bool parse_program(Ast& out, Interrupt& in, ParseError& err);
   // Pour `new Function(p, corps)` (phase B) : la liste de paramètres et le
   // corps sont analysés comme ceux d'une fonction. `out.root` est alors un
