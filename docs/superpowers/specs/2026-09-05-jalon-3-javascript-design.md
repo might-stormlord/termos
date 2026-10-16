@@ -741,6 +741,18 @@ relit, et parmi les valides du même p, celui que §9.8.1 désigne (le plus proc
 **exponentiel si n > 21 ou n ≤ −6**, où 10ⁿ⁻¹ ≤ |x| < 10ⁿ — donc `1e21` s'écrit `1e+21` et `1e20`
 s'écrit en entier — et l'exposant **sans zéro de remplissage** (`1e-7`, jamais le `1e-07` de `%g`).
 
+⚠️ **Forme LIVRÉE, depuis la revue finale de la phase A (16 octobre 2026)** : la recherche par
+précisions coûtait **~13 µs par appel** (jusqu'à 17 × 3 `snprintf`/`strtod`) — `'' + i` sur
+100 000 tours : 1,3 à 1,5 s. Elle est remplacée par **deux chemins** : un entier de valeur absolue
+< 2⁵³ s'écrit en décimal **exact** (au plus 16 chiffres, donc jamais d'exposant), et le reste par
+`std::to_chars` au format scientifique **sans précision** — la plus courte représentation qui se
+relit et, parmi les plus courtes, la plus proche (C++17 [charconv.to.chars]), soit exactement ce
+que §9.8.1 désigne. Le reformatage ci-dessus (seuils d'exposant, `-0` → `"0"`, `NaN`, `Infinity`)
+est inchangé. **Équivalence vérifiée** contre le `repr` de Python (même définition) reformaté en
+JS : les 2 098 puissances de deux, 300 000 tirages de 64 bits finis et 40 000 entiers et
+demi-entiers — **0 différence**, et 0 avec l'ancienne forme. `'' + i` sur 100 000 tours :
+0,2 à 0,3 s.
+
 **Cas obligatoires** : `0.1+0.2`, `1e20`, `1e21`, `1e-6`, `1e-7`, `-0`, `NaN`, `Infinity`,
 `5e-324`, `2^53`, **`Math.pow(2,-24)` et `Math.pow(2,-44)`**. ⚠️ **L'aller-retour fuzzé ne suffit
 pas** : il ne teste que la **relecture**, jamais la **longueur**, donc il est aveugle au défaut
@@ -941,9 +953,33 @@ Conséquences, toutes charge-portantes :
   tenir un `js::Obj*` dans un local C++ à travers plusieurs allocations. Cette simplification
   supprime **en bloc** la famille de bogues la plus fournie de tout moteur JS.
 - **`compile()` peut rendre un `Chunk*` nu** à un local C++ avant que quoi que ce soit ne
-  l'enracine, parce qu'aucune `Vm` ne tourne à ce moment-là. Légal **à cause de** la règle.
-- **Le dépassement du seuil doux est borné par UNE instruction**, soit au pire `Str::kMaxLength`
-  (16 Mio) au-dessus de `kSoftBytes`, donc sous `kHardBytes`.
+  l'enracine, parce qu'**aucune collecte ne tombe entre ce retour et l'enracinement** — et non
+  parce qu'« aucune `Vm` ne tourne » : c'est faux pour un eval direct, que `Vm::entrer_eval()`
+  compile **au milieu d'une instruction**, sous `dispatch()`. Légal **à cause de** la règle :
+  aucune collecte dans une instruction, et `Vm::eval()` ne collecte qu'**avant** d'appeler
+  `compile()` (§10.4 bis).
+- **Le dépassement du SEUIL COURANT est borné par UNE instruction**, soit au pire
+  `Str::kMaxLength` (16 Mio). ⚠️ **Le seuil courant n'est PAS `kSoftBytes`** (revue finale de la
+  phase A, C1) : un seuil fixe restait franchi pour toujours dès que les **vivants** le
+  dépassaient, et la machine collectait alors à **chaque** instruction — 120 010 collectes
+  mesurées pour une boucle de 10 000 tours. Après chaque collecte, le seuil est **réarmé**
+  d'après L, les octets vivants laissés : `seuil = max(kSoftBytes, min(2 L, L + (kHardBytes − L) / 2))`
+  — la croissance géométrique (coût de collecte constant par octet alloué ; une boucle qui
+  n'alloue pas ne collecte plus), plafonnée à mi-chemin de la marge restante pour qu'une collecte
+  passe **avant** que les fabriques ne refusent, et jamais sous le plancher `kSoftBytes`. **Ce que
+  la règle ne garantit plus** : le seuil pouvant monter près de `kHardBytes`, une instruction peut
+  atteindre le plafond **avant** qu'une collecte ne passe, même si le tas contient des déchets ;
+  la fabrique rend alors `nullptr` et le script avorte (`Abort(Heap)`), jamais un dépassement du
+  plafond. Ce refus pose lui-même la pression (`Heap::refus_`), et `Vm::eval()` collecte avant de
+  compiler le script suivant (§10.4 bis). Cas : `web_js_gc_the_threshold_rearms_above_the_live_set_after_a_collection`,
+  `web_js_vm_a_live_set_above_the_soft_threshold_does_not_collect_every_instruction`.
+- **Deux instructions restent proportionnelles à une donnée, sans point de sûreté interne —
+  EXCEPTIONS NOMMÉES**, déclarées aussi au §15.2 : `delete a[i]` sur la partie dense
+  (`Arr::remove_index` : O(longueur de la queue) — la queue est re-clée en propriétés), et le
+  reliquat de `ForInPrepare` (les propriétés **propres** de chaque maillon de la chaîne, plus la
+  partie dense d'un tableau qui sert de **prototype**). La partie dense de l'objet parcouru, elle,
+  est **paresseuse** depuis la revue finale (I4) : `ForInNext` fabrique un indice par instruction,
+  et une clé sautée réexécute `ForInNext`, donc le point de sûreté passe entre deux sauts.
 - Propriété observable, et son cas : `collections_for_tests()` ne change **jamais** entre l'entrée
   et la sortie d'un appel `Foreign`. Cas : `web_js_no_collection_happens_inside_a_foreign_call`.
 
@@ -1237,7 +1273,10 @@ plafond, majoritairement en déchets, `new_object()` rend `nullptr` **pendant le
    de `PageBindings`. Elle **refuse** si une `Vm` de ce tas est dans `dispatch()` — le compteur
    `en_execution_` rend la propriété « une collecte ne survient jamais pendant qu'un natif tient
    un `Cell*` nu » **vérifiée à l'exécution**, pas seulement par discipline. Vérifiable aussi par
-   `grep` : `collect_when_idle` a **un** appelant de production, dans `window_heap.cpp`. « Un seul point de sûreté » reste vrai **de l'exécution** — la même
+   `grep` : `collect_when_idle` a **deux** appelants de production — `Vm::eval()`, en tête et sous
+   pression seulement, **avant de compiler** (revue finale de la phase A, I2 : sans lui, un
+   `Abort(Heap)` laissait le tas plein et chaque `eval()` suivant avortait **à la compilation**, qui
+   alloue avant le point de sûreté), et `window_heap.cpp` (phase C). « Un seul point de sûreté » reste vrai **de l'exécution** — la même
    distinction que le §15.1 fait pour `Interrupt`.
 2. **Un canal d'échec** : si, même après collecte, la construction ne peut pas allouer,
    `PageBindings` naît **dégradé** (`ready() == false`), et `HtmlPage` rend
@@ -2192,6 +2231,8 @@ enlève un paramètre qui n'aurait servi qu'à se tromper.
 | `document.write` → `insert_at()` | O(queue non consommée) par écriture | §22, risque n° 8 — c'est le quadratique **du J3** |
 | appariement d'un motif | jusqu'à exponentiel | §11.4 |
 | `compile()` | bornée **à l'entrée** par `kMaxScriptBytes` | refus nommé au-delà |
+| `delete a[i]` sur la partie dense → `Arr::remove_index()` | O(longueur de la queue) : chaque élément au-delà de i est re-clé en propriété (une clé décimale fabriquée par élément), **en une instruction** | `Obj::kMaxOwnProperties` → `RangeError` ; le plafond du tas → `Abort(Heap)`. **NON MESURÉE**. Exception nommée au §9.2 |
+| `ForInPrepare` (le reliquat) | O(propriétés **propres** de chaque maillon de la chaîne) + O(partie dense d'un tableau-**prototype**) ; l'ensemble de dédoublonnage est **chargé** au tas pour la durée de l'instruction | le plafond du tas → `Abort(Heap)`. La partie dense de l'objet parcouru (tableau ou chaîne) n'y est **plus** : `ForInNext` la fabrique à la demande, un indice par instruction (revue finale, I4). Exception nommée au §9.2 |
 
 ### 15.3 Dans quel état le DOM est laissé quand un script est interrompu
 
@@ -2364,14 +2405,15 @@ BANC gc petites cellules, mou : 524290 cellules vivantes, 36176018 octets compte
 BANC gc petites cellules, plafond dur : 1048578 cellules vivantes, 55574674 octets comptes (plafond dur 67108864), pause min 24.7 ms max 51.1 ms (budget 100 ms)
 ```
 
-**Ce que les chiffres portent.** Le remplissage « jusqu'au plafond » s'arrête à 55,6 Mio comptés
-sur 64 Mio (le doublement du vecteur dense du tableau est refusé avant) : ce n'est pas le plafond
+**Ce que les chiffres portent.** Le remplissage « jusqu'au plafond » s'arrête à 53,0 Mio comptés
+(55 574 674 octets) sur 64 Mio (le doublement du vecteur dense du tableau est refusé avant) : ce n'est pas le plafond
 atteint à l'octet. Le maximum le plus long mesuré est **123,2 ms, au-dessus du budget de 100 ms**
 du §14.3 du maître, sur le tas le plus peuplé et le plus lourd ; il **rouvre la question du
 ramasse-miettes incrémental mono-fil du §21** pour un tas proche du plafond. Sous `kSoftBytes`
-(où la collecte se déclenche normalement), le maximum mesuré est de 43,5 ms. **Seul le minimum est
-stable d'une série à l'autre** (26,3 à 33,6 ms au plafond ; le maximum du tas de grosses cellules
-est passé de 9,7 à 14,7 ms sur le même code selon la charge de la machine). Ces mesures **ne
+(où la collecte se déclenche normalement), le maximum mesuré est de 43,5 ms. **Le minimum est le
+moins dispersé d'une série à l'autre, sans être stable** (26,3 à 33,6 ms au plafond, soit ±12 % ;
+le maximum, lui, varie du simple au double — 48,2 à 123,2 ms au plafond — et celui du tas de
+grosses cellules est passé de 9,7 à 14,7 ms sur le même code selon la charge de la machine). Ces mesures **ne
 séparent pas l'effet du nombre de cellules de celui des octets** : à octets égaux (32 Mio), cinq
 fois plus de cellules donne un minimum voisin (13,3 contre 14,0 ms). **L'exécution en Debug
 (ASan) est une seule passe, sans le tas poussé au plafond, et n'est pas une mesure** ; sa ligne
@@ -3313,7 +3355,7 @@ grep -rnE '^[^/]*\bdom::DomHost[[:space:]]+[a-z_]+[[:space:]]*;' src/ --include=
 
 # 5. UN SEUL POINT DE COLLECTE DE L'EXÉCUTION, UN SEUL PILOTE, UNE SEULE POUSSÉE DE TRAME.
 grep -rn "\.collect_garbage()" src/web/              # -> 1 ligne (le point de sûreté)
-grep -rn "collect_when_idle" src/web/ | grep -v 'heap\.' # -> 1 ligne, window_heap.cpp
+grep -rn "collect_when_idle();" src/web/ | grep -v 'heap\.' | grep -v '//' # -> 2 lignes : vm.cpp (Vm::eval, revue finale de la phase A) et window_heap.cpp
 grep -rn "js_->run_script\|js_->continue_script" src/  # -> 2 lignes, html_page.cpp, hors du switch
 grep -rn "push_frame" src/                            # -> vm.cpp seul
 grep -rn "web/html" src/web/bind/                     # -> RIEN (⚠️ aujourd'hui : rc=2, le répertoire n'existe pas)
