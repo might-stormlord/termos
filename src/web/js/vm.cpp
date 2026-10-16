@@ -1500,38 +1500,76 @@ Step Vm::op_appel(Op op, uint32_t argc) {
 
 // ForInPrepare : o -> o clés 0. Les noms ÉNUMÉRABLES, prototypes compris,
 // SANS DOUBLON ; une propriété propre NON énumérable masque une héritée.
+//
+// ⚠️ LA PARTIE DENSE DE DÉPART EST PARESSEUSE (revue finale, I4). Les
+// indices 0..D-1 d'un tableau (sa partie dense) ou d'une chaîne ne sont PAS
+// fabriqués ici -- un million de clés décimales en UNE instruction, sans
+// point de sûreté --, mais un à un par ForInNext. D, relevé ICI, est rangé
+// en tête du tableau de clés : `clés[0] = D`, puis les clés ordinaires.
+// L'ordre est inchangé : les indices denses d'abord, puis les propriétés
+// propres, puis la chaîne des prototypes.
+//
+// ⚠️ CE QUI RESTE PROPORTIONNEL DANS CETTE INSTRUCTION (déclaré au §15.2 et
+// au §9.2) : les propriétés PROPRES de chaque maillon, et la partie dense
+// d'un tableau qui sert de PROTOTYPE (rare : `F.prototype = [...]`), sont
+// relevées en bloc. Borné par le plafond du tas -- les clés y sont déjà --
+// et l'ensemble de dédoublonnage est CHARGÉ au tas pour sa durée.
 Step Vm::op_for_in_prepare() {
   const Value v = pile_[sp_ - 1];
   Arr* cles = heap_.new_array(intr_.array_proto);
   if (cles == nullptr) return tas_epuise();
-  // Des vues sur des Str VIVANTES : aucune collecte dans une instruction (§9.2).
-  std::unordered_set<std::u16string_view> vues;
-  uint32_t n = 0;
-  auto voir = [&](Str* k, bool enumerable) -> bool {
-    if (!vues.insert(k->view()).second || !enumerable) return true;
-    return cles->put_index(heap_, n++, Value::string(k));
-  };
-  auto indices = [&](uint32_t combien) -> bool {
-    for (uint32_t i = 0; i < combien; ++i) {
-      Str* k = heap_.new_string(large(std::to_string(i)));
-      if (k == nullptr || !voir(k, true)) return false;
-    }
-    return true;
-  };
   Obj* depart = nullptr;
+  uint32_t d = 0;   // la partie dense paresseuse : indices 0..d-1
   if (v.is_string()) {
-    if (!indices(static_cast<uint32_t>(v.as_str()->length()))) return tas_epuise();
+    d = static_cast<uint32_t>(v.as_str()->length());
     depart = intr_.object_proto;
   } else if (v.is_object()) {
     depart = v.as_obj();
+    if (depart->cell_kind() == CellKind::Arr) d = static_cast<uint32_t>(static_cast<Arr*>(depart)->dense().size());
   } else if (!v.is_nullish()) {
     depart = intr_.object_proto;
   }
+  if (!cles->put_index(heap_, 0, Value::number(d))) return tas_epuise();
+  // L'ENSEMBLE DE DÉDOUBLONNAGE, CHARGÉ : une vue par nom propre de la
+  // chaîne, plus les indices denses des tableaux-prototypes.
+  // kOctetsParVue majore un nœud de std::unordered_set (lien, vue, hachage)
+  // plus sa case dans la table des seaux (reserve() : pas de rehachage).
+  constexpr size_t kOctetsParVue = 64;
+  size_t attendues = 1;
+  for (Obj* x = depart; x != nullptr; x = x->prototype()) {
+    attendues += x->own_count() + 1;
+    if (x != depart && x->cell_kind() == CellKind::Arr) attendues += static_cast<Arr*>(x)->dense().size();
+  }
+  if (!heap_.charge(attendues * kOctetsParVue)) return tas_epuise();
+  struct Decharge {
+    Heap& h;
+    size_t octets;
+    ~Decharge() { h.decharge(octets); }
+  } decharge{heap_, attendues * kOctetsParVue};
+  // Des vues sur des Str VIVANTES : aucune collecte dans une instruction (§9.2).
+  std::unordered_set<std::u16string_view> vues;
+  vues.reserve(attendues);
+  uint32_t n = 1;
+  // Un nom d'un PROTOTYPE masqué par un indice dense de départ : l'indice
+  // n'est pas dans `vues` (il n'est pas fabriqué), on le reconnaît au texte.
+  auto masque_par_le_dense = [&](const Str* k) {
+    uint32_t j = 0;
+    return indice_de_tableau(k, j) && j < d;
+  };
+  auto voir = [&](Str* k, bool enumerable) -> bool {
+    if (masque_par_le_dense(k) || !vues.insert(k->view()).second || !enumerable) return true;
+    return cles->put_index(heap_, n++, Value::string(k));
+  };
   for (Obj* x = depart; x != nullptr; x = x->prototype()) {
     if (x->cell_kind() == CellKind::Arr) {
       Arr* a = static_cast<Arr*>(x);
-      if (!indices(static_cast<uint32_t>(a->dense().size())) || !voir(atomes_[kLength], false))
-        return tas_epuise();
+      if (x != depart) {   // le reliquat déclaré : un tableau-prototype, en bloc
+        for (uint32_t i = 0; i < a->dense().size(); ++i) {
+          Str* k = heap_.new_string(large(std::to_string(i)));
+          if (k == nullptr || !voir(k, true)) return tas_epuise();
+        }
+      }
+      if (!voir(atomes_[kLength], false)) return tas_epuise();
     }
     for (size_t i = 0; i < x->own_count(); ++i) {
       const Property& p = x->own_at(i);
@@ -1546,14 +1584,37 @@ Step Vm::op_for_in_prepare() {
 
 // ForInNext : o clés i -> o clés i+1 k, ou saut à `sortie` (pile inchangée,
 // le compilateur dépile les trois). Une clé SUPPRIMÉE entre-temps est sautée.
+//
+// `i` parcourt d'abord les indices denses paresseux [0, D), puis les clés
+// ordinaires (clés[1 + i - D]). UNE clé examinée par instruction : une clé
+// sautée (supprimée) RÉEXÉCUTE l'instruction (pc rembobiné sur ip_), donc le
+// point de sûreté passe entre deux sauts -- mille clés supprimées ne font
+// pas une instruction de mille recherches.
 Step Vm::op_for_in_next(uint32_t sortie) {
   const Value o = pile_[sp_ - 3];
   Arr* cles = static_cast<Arr*>(pile_[sp_ - 2].as_obj());
-  uint32_t i = static_cast<uint32_t>(pile_[sp_ - 1].as_number());
-  while (i < cles->dense().size()) {
-    const Value k = cles->dense()[i++];
-    Str* cle = k.as_str();
-    bool encore = false;
+  const uint32_t i = static_cast<uint32_t>(pile_[sp_ - 1].as_number());
+  const uint32_t d = static_cast<uint32_t>(cles->dense()[0].as_number());
+  const size_t total = static_cast<size_t>(d) + cles->dense().size() - 1;
+  if (i >= total) {
+    trames_.back().pc = sortie;
+    return Step::Next;
+  }
+  pile_[sp_ - 1] = Value::number(i + 1);
+  Str* cle = nullptr;
+  bool encore = false;
+  if (i < d) {
+    // UN INDICE DENSE, FABRIQUÉ À LA DEMANDE. Toujours là pour une chaîne
+    // (immuable) et pour un indice encore dans la partie dense ; sinon (la
+    // partie dense a rétréci : `delete`, `length`), la recherche ordinaire.
+    const bool dense_encore =
+        o.is_string() || (o.is_object() && o.as_obj()->cell_kind() == CellKind::Arr &&
+                          i < static_cast<Arr*>(o.as_obj())->dense().size());
+    cle = heap_.new_string(large(std::to_string(i)));
+    if (cle == nullptr) return tas_epuise();
+    encore = dense_encore || (o.is_object() && trouver(o.as_obj(), cle, true).present);
+  } else {
+    cle = cles->dense()[1 + (i - d)].as_str();
     uint32_t j = 0;
     if (o.is_string()) {
       encore = (indice_de_tableau(cle, j) && j < o.as_str()->length()) ||
@@ -1563,14 +1624,12 @@ Step Vm::op_for_in_next(uint32_t sortie) {
     } else {
       encore = trouver(intr_.object_proto, cle, true).present;
     }
-    if (encore) {
-      pile_[sp_ - 1] = Value::number(i);
-      pile_[sp_++] = k;
-      return Step::Next;
-    }
   }
-  pile_[sp_ - 1] = Value::number(i);
-  trames_.back().pc = sortie;
+  if (!encore) {
+    trames_.back().pc = ip_;   // sautée : la MÊME instruction, après le point de sûreté
+    return Step::Next;
+  }
+  pile_[sp_++] = Value::string(cle);
   return Step::Next;
 }
 
