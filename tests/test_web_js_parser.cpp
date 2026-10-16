@@ -99,11 +99,11 @@ TEST(web_js_parser_flags_arguments_and_direct_eval) {
   Interrupt in;
   ParseError err;
   REQUIRE(p.parse_program(ast, in, err));
-  const Node& prog = ast.nodes[ast.root];
+  const AstNode& prog = ast.nodes[ast.root];
   REQUIRE_EQ(prog.list.size(), size_t(3));
-  const Node& f = ast.nodes[prog.list[0]];
-  const Node& g = ast.nodes[prog.list[1]];
-  const Node& h = ast.nodes[prog.list[2]];
+  const AstNode& f = ast.nodes[prog.list[0]];
+  const AstNode& g = ast.nodes[prog.list[1]];
+  const AstNode& h = ast.nodes[prog.list[2]];
   CHECK((f.flags & kFunHasDirectEval) != 0);
   CHECK((f.flags & kFunUsesArguments) == 0);    // l'occurrence est dans une CHAÎNE
   CHECK((g.flags & kFunUsesArguments) != 0);
@@ -152,4 +152,30 @@ TEST(web_js_parser_stops_on_an_interrupt) {
   ParseError err;
   CHECK(!p.parse_program(ast, in, err));
   CHECK(err.interrupted);
+}
+
+// UNE ÉPINE DROITE n'est pas une imbrication non plus : terser compile une
+// table de correspondance en UNE conditionnelle chaînée, et une suite de
+// `else if` est une boucle. Les refuser serait le même faux refus que pour
+// l'épine gauche. Seules la branche ALORS et un `else { if … }` imbriquent.
+TEST(web_js_parser_a_long_conditional_else_chain_is_NOT_refused) {
+  std::u16string src = u"function f(x){ return ";
+  for (int i = 0; i < 100000; ++i) src += u"1===x?a:";
+  src += u"b }";
+  CHECK(sx(src) != "ERREUR");
+  CHECK_EQ(sx(u"a?b:c?d:e?f:g"), std::string("(? a b (? c d (? e f g)))"));
+}
+
+TEST(web_js_parser_a_long_else_if_chain_is_NOT_refused) {
+  std::u16string src = u"if (x) a;";
+  for (int i = 0; i < 100000; ++i) src += u" else if (x) a;";
+  src += u" else b";
+  CHECK(sx(src) != "ERREUR");
+  CHECK_EQ(sx(u"if (a) b; else if (c) d; else e"), std::string("(if a b (if c d e))"));
+  CHECK_EQ(sx(u"if (a) b; else if (c) d"), std::string("(if a b (if c d))"));
+}
+
+TEST(web_js_parser_the_then_branch_of_a_conditional_still_counts_as_nesting) {
+  const ParseError e = erreur(repete(u"a?", 100000) + u"b" + repete(u":c", 100000));
+  CHECK(contient(e.message, u"imbrication"));
 }

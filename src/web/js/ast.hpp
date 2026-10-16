@@ -1,7 +1,7 @@
 // src/web/js/ast.hpp -- L'ARBRE JETABLE. Il ne vit pas dans le tas JS, il
 // n'est jamais visible d'un script, il est détruit à la fin de compile().
 //
-// ⚠️ C'EST UNE ARÈNE : `std::vector<Node>` et des indices `uint32_t`, jamais
+// ⚠️ C'EST UNE ARÈNE : `std::vector<AstNode>` et des indices `uint32_t`, jamais
 // des pointeurs possédants. Une chaîne gauche-associative de cent mille
 // opérandes (`a+a+a+…`, du code minifié) produit une épine gauche de cent
 // mille nœuds ; un arbre de `unique_ptr` la détruirait par cent mille appels
@@ -17,7 +17,7 @@ namespace sshos::web::js {
 
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 
-enum class NodeKind : uint8_t {
+enum class AstKind : uint8_t {
   // Expressions
   Number, String, Template, Regex, Ident, This, Null, True, False,
   // Template : list = morceaux, ALTERNÉS : String cuite, expression, String
@@ -80,8 +80,8 @@ enum FunFlag : uint8_t {
   kFunConciseBody = 32,         // fléchée `x => expr` : a = l'expression, pas un Block
 };
 
-struct Node {
-  NodeKind kind;
+struct AstNode {
+  AstKind kind;
   AstOp op = AstOp::None;
   uint8_t flags = 0;
   uint32_t a = kNone, b = kNone, c = kNone, d = kNone;
@@ -92,7 +92,7 @@ struct Node {
 };
 
 struct Ast {
-  std::vector<Node> nodes;
+  std::vector<AstNode> nodes;
   std::vector<std::u16string> strings;
   uint32_t root = kNone;
 };

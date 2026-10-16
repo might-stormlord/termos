@@ -254,9 +254,9 @@ class Descente {
   bool refuser_si_reserve();
 
   // --- Arène ----------------------------------------------------------------
-  uint32_t noeud(NodeKind k, uint32_t line, uint32_t col);
+  uint32_t noeud(AstKind k, uint32_t line, uint32_t col);
   uint32_t chaine(std::u16string s);
-  Node& n(uint32_t i) { return ast_.nodes[i]; }
+  AstNode& n(uint32_t i) { return ast_.nodes[i]; }
   [[nodiscard]] bool est_cible(uint32_t e) const;
   bool valider_cible(uint32_t e, uint32_t line, uint32_t col, bool affectation_simple);
   void marquer(uint8_t drapeau);
@@ -274,13 +274,14 @@ class Descente {
 
   // --- Fonctions ------------------------------------------------------------
   uint32_t fonction(bool declaration, uint32_t line, uint32_t col);
-  uint32_t fonction_apres_nom(NodeKind k, uint8_t drapeaux, uint32_t nom, uint32_t line, uint32_t col);
+  uint32_t fonction_apres_nom(AstKind k, uint8_t drapeaux, uint32_t nom, uint32_t line, uint32_t col);
   bool corps_de_fonction(uint32_t f, bool fleche);
   uint32_t fleche(uint32_t params, bool sans_in);
 
   // --- Expressions ----------------------------------------------------------
   uint32_t expression(bool sans_in);
   uint32_t affectation(bool sans_in);
+  uint32_t affectation_apres(uint32_t g, uint32_t line, uint32_t col, bool sans_in);
   uint32_t conditionnelle(bool sans_in);
   uint32_t binaire(bool sans_in);
   uint32_t unaire();
@@ -412,8 +413,8 @@ bool Descente::refuser_si_reserve() {
 
 // --- Arène ------------------------------------------------------------------
 
-uint32_t Descente::noeud(NodeKind k, uint32_t line, uint32_t col) {
-  Node nd;
+uint32_t Descente::noeud(AstKind k, uint32_t line, uint32_t col) {
+  AstNode nd;
   nd.kind = k;
   nd.line = line;
   nd.col = col;
@@ -427,14 +428,14 @@ uint32_t Descente::chaine(std::u16string s) {
 }
 
 bool Descente::est_cible(uint32_t e) const {
-  const NodeKind k = ast_.nodes[e].kind;
-  return k == NodeKind::Ident || k == NodeKind::Member || k == NodeKind::Index;
+  const AstKind k = ast_.nodes[e].kind;
+  return k == AstKind::Ident || k == AstKind::Member || k == AstKind::Index;
 }
 
 bool Descente::valider_cible(uint32_t e, uint32_t line, uint32_t col, bool affectation_simple) {
   if (est_cible(e)) return true;
-  const NodeKind k = n(e).kind;
-  if (affectation_simple && (k == NodeKind::ArrayLit || k == NodeKind::ObjectLit)) {
+  const AstKind k = n(e).kind;
+  if (affectation_simple && (k == AstKind::ArrayLit || k == AstKind::ObjectLit)) {
     echouer(u"la destructuration (`[a, b] =`, `{a, b} =`) n'existe pas au jalon 3", line, col);
   } else {
     echouer(u"cible d'affectation invalide", line, col);
@@ -457,7 +458,7 @@ void Descente::marquer(uint8_t drapeau) {
 bool Descente::programme() {
   ast_ = Ast{};
   if (!avancer()) return false;
-  const uint32_t prog = noeud(NodeKind::Program, 1, 1);
+  const uint32_t prog = noeud(AstKind::Program, 1, 1);
   bool strict = false;
   if (!suite_d_instructions(prog, true, strict)) return false;
   if (strict) n(prog).flags |= kFunStrict;
@@ -493,9 +494,9 @@ bool Descente::suite_d_instructions(uint32_t parent, bool jusqu_a_eof, bool& str
     const uint32_t s = instruction();
     if (echec_) return false;
     if (candidate) {
-      const Node& st = n(s);
-      const bool directive = st.kind == NodeKind::ExprStmt &&
-                             n(st.a).kind == NodeKind::String && n(st.a).line == l &&
+      const AstNode& st = n(s);
+      const bool directive = st.kind == AstKind::ExprStmt &&
+                             n(st.a).kind == AstKind::String && n(st.a).line == l &&
                              n(st.a).col == c;
       if (directive) {
         if (brute) strict = true;
@@ -517,7 +518,7 @@ uint32_t Descente::instruction() {
   if (cur_.tok == Tok::Punct) {
     if (est(Punct::LBrace)) return bloc();
     if (est(Punct::Semi)) {
-      const uint32_t e = noeud(NodeKind::Empty, l, c);
+      const uint32_t e = noeud(AstKind::Empty, l, c);
       avancer();
       return echec_ ? kNone : e;
     }
@@ -537,22 +538,36 @@ uint32_t Descente::instruction() {
         if (!avancer()) return kNone;
         return fonction(true, l, c);
       case Kw::If: {
-        if (!avancer() || !attendre(Punct::LParen, u"(")) return kNone;
-        const uint32_t t = expression(false);
-        if (!attendre(Punct::RParen, u")")) return kNone;
-        const uint32_t alors = instruction();
-        if (echec_) return kNone;
-        uint32_t sinon = kNone;
-        if (est(Kw::Else)) {
-          if (!avancer()) return kNone;
-          sinon = instruction();
+        // ⚠️ `else if … else if …` est une ÉPINE DROITE (du code généré en
+        // aligne des centaines) : lue par une BOUCLE, sans compter dans la
+        // borne, puis reliée dans l'arène. `else { if … }` (un bloc) et les
+        // branches ALORS restent des instructions imbriquées, comptées.
+        std::vector<uint32_t> chaine_si;
+        uint32_t il = l, ic = c;
+        for (;;) {
+          if (!avancer() || !attendre(Punct::LParen, u"(")) return kNone;
+          const uint32_t t = expression(false);
+          if (!attendre(Punct::RParen, u")")) return kNone;
+          const uint32_t alors = instruction();
           if (echec_) return kNone;
+          const uint32_t i = noeud(AstKind::If, il, ic);
+          n(i).a = t;
+          n(i).b = alors;
+          chaine_si.push_back(i);
+          if (!est(Kw::Else)) break;
+          if (!avancer()) return kNone;
+          if (est(Kw::If)) {
+            il = cur_.line;
+            ic = cur_.col;
+            continue;
+          }
+          const uint32_t sinon = instruction();
+          if (echec_) return kNone;
+          n(i).c = sinon;
+          break;
         }
-        const uint32_t i = noeud(NodeKind::If, l, c);
-        n(i).a = t;
-        n(i).b = alors;
-        n(i).c = sinon;
-        return i;
+        for (size_t k = 0; k + 1 < chaine_si.size(); ++k) n(chaine_si[k]).c = chaine_si[k + 1];
+        return chaine_si.front();
       }
       case Kw::For:
         return pour();
@@ -562,7 +577,7 @@ uint32_t Descente::instruction() {
         if (!attendre(Punct::RParen, u")")) return kNone;
         const uint32_t corps = instruction();
         if (echec_) return kNone;
-        const uint32_t w = noeud(NodeKind::While, l, c);
+        const uint32_t w = noeud(AstKind::While, l, c);
         n(w).a = t;
         n(w).b = corps;
         return w;
@@ -581,14 +596,14 @@ uint32_t Descente::instruction() {
         // ES2015 §11.9.1 (le web réel) : un `;` est toujours inséré après le
         // `)` d'un do-while, même sur la même ligne.
         if (est(Punct::Semi) && !avancer()) return kNone;
-        const uint32_t w = noeud(NodeKind::DoWhile, l, c);
+        const uint32_t w = noeud(AstKind::DoWhile, l, c);
         n(w).a = t;
         n(w).b = corps;
         return w;
       }
       case Kw::Continue:
       case Kw::Break: {
-        const NodeKind k = cur_.kw == Kw::Break ? NodeKind::Break : NodeKind::Continue;
+        const AstKind k = cur_.kw == Kw::Break ? AstKind::Break : AstKind::Continue;
         if (!avancer()) return kNone;
         const uint32_t b = noeud(k, l, c);
         // PRODUCTION RESTREINTE : l'étiquette doit être sur la même ligne.
@@ -605,7 +620,7 @@ uint32_t Descente::instruction() {
           return kNone;
         }
         if (!avancer()) return kNone;
-        const uint32_t r = noeud(NodeKind::Return, l, c);
+        const uint32_t r = noeud(AstKind::Return, l, c);
         // PRODUCTION RESTREINTE : `return\n1` rend undefined, puis `1;`.
         if (!est(Punct::Semi) && !est(Punct::RBrace) && cur_.tok != Tok::Eof &&
             !cur_.newline_before) {
@@ -622,7 +637,7 @@ uint32_t Descente::instruction() {
         if (!attendre(Punct::RParen, u")")) return kNone;
         const uint32_t corps = instruction();
         if (echec_) return kNone;
-        const uint32_t w = noeud(NodeKind::With, l, c);
+        const uint32_t w = noeud(AstKind::With, l, c);
         n(w).a = o;
         n(w).b = corps;
         return w;
@@ -640,7 +655,7 @@ uint32_t Descente::instruction() {
         const uint32_t e = expression(false);
         point_virgule();
         if (echec_) return kNone;
-        const uint32_t t = noeud(NodeKind::Throw, l, c);
+        const uint32_t t = noeud(AstKind::Throw, l, c);
         n(t).a = e;
         return t;
       }
@@ -649,7 +664,7 @@ uint32_t Descente::instruction() {
       case Kw::Debugger: {
         if (!avancer()) return kNone;
         point_virgule();
-        return echec_ ? kNone : noeud(NodeKind::Debugger, l, c);
+        return echec_ ? kNone : noeud(AstKind::Debugger, l, c);
       }
       default:
         if (refuser_si_reserve()) return kNone;
@@ -683,24 +698,24 @@ uint32_t Descente::instruction() {
   const bool commence_par_ident = cur_.tok == Tok::Ident;
   const uint32_t e = expression(false);
   if (echec_) return kNone;
-  if (commence_par_ident && n(e).kind == NodeKind::Ident && est(Punct::Colon)) {
+  if (commence_par_ident && n(e).kind == AstKind::Ident && est(Punct::Colon)) {
     if (!avancer()) return kNone;
     const uint32_t corps = instruction();
     if (echec_) return kNone;
-    const uint32_t lab = noeud(NodeKind::Labeled, l, c);
+    const uint32_t lab = noeud(AstKind::Labeled, l, c);
     n(lab).str = n(e).str;
     n(lab).a = corps;
     return lab;
   }
   point_virgule();
   if (echec_) return kNone;
-  const uint32_t s = noeud(NodeKind::ExprStmt, l, c);
+  const uint32_t s = noeud(AstKind::ExprStmt, l, c);
   n(s).a = e;
   return s;
 }
 
 uint32_t Descente::bloc() {
-  const uint32_t b = noeud(NodeKind::Block, cur_.line, cur_.col);
+  const uint32_t b = noeud(AstKind::Block, cur_.line, cur_.col);
   if (!attendre(Punct::LBrace, u"{")) return kNone;
   while (!echec_ && !est(Punct::RBrace)) {
     if (cur_.tok == Tok::Eof) {
@@ -716,7 +731,7 @@ uint32_t Descente::bloc() {
 }
 
 uint32_t Descente::declarations(AstOp op, bool sans_in, bool dans_un_for, uint32_t l, uint32_t c) {
-  const uint32_t d = noeud(NodeKind::VarDecl, l, c);
+  const uint32_t d = noeud(AstKind::VarDecl, l, c);
   n(d).op = op;
   for (;;) {
     if (est(Punct::LBrace) || est(Punct::LBracket)) {
@@ -728,7 +743,7 @@ uint32_t Descente::declarations(AstOp op, bool sans_in, bool dans_un_for, uint32
       echouer(u"nom de variable attendu");
       return kNone;
     }
-    const uint32_t decl = noeud(NodeKind::Declarator, cur_.line, cur_.col);
+    const uint32_t decl = noeud(AstKind::Declarator, cur_.line, cur_.col);
     n(decl).str = chaine(cur_.text);
     if (!avancer()) return kNone;
     if (est(Punct::Assign)) {
@@ -774,7 +789,7 @@ uint32_t Descente::pour() {
   }
   if (init != kNone && est(Kw::In)) {
     if (decl) {
-      const Node& d = n(init);
+      const AstNode& d = n(init);
       if (d.list.size() != 1 || n(d.list[0]).a != kNone) {
         echouer(u"`for (… in …)` n'admet qu'une variable, sans initialiseur", n(init).line,
                 n(init).col);
@@ -788,7 +803,7 @@ uint32_t Descente::pour() {
     if (!attendre(Punct::RParen, u")")) return kNone;
     const uint32_t corps = instruction();
     if (echec_) return kNone;
-    const uint32_t f = noeud(NodeKind::ForIn, l, c);
+    const uint32_t f = noeud(AstKind::ForIn, l, c);
     n(f).a = init;
     n(f).b = o;
     n(f).c = corps;
@@ -820,7 +835,7 @@ uint32_t Descente::pour() {
   if (!attendre(Punct::RParen, u")")) return kNone;
   const uint32_t corps = instruction();
   if (echec_) return kNone;
-  const uint32_t f = noeud(NodeKind::For, l, c);
+  const uint32_t f = noeud(AstKind::For, l, c);
   n(f).a = init;
   n(f).b = test;
   n(f).c = maj;
@@ -833,7 +848,7 @@ uint32_t Descente::aiguillage() {
   if (!avancer() || !attendre(Punct::LParen, u"(")) return kNone;
   const uint32_t d = expression(false);
   if (!attendre(Punct::RParen, u")") || !attendre(Punct::LBrace, u"{")) return kNone;
-  const uint32_t s = noeud(NodeKind::Switch, l, c);
+  const uint32_t s = noeud(AstKind::Switch, l, c);
   n(s).a = d;
   bool defaut = false;
   while (!est(Punct::RBrace)) {
@@ -855,7 +870,7 @@ uint32_t Descente::aiguillage() {
       return kNone;
     }
     if (!attendre(Punct::Colon, u":")) return kNone;
-    const uint32_t cas = noeud(NodeKind::Case, cl, cc);
+    const uint32_t cas = noeud(AstKind::Case, cl, cc);
     n(cas).a = test;
     while (!est(Punct::RBrace) && !est(Kw::Case) && !est(Kw::Default)) {
       if (cur_.tok == Tok::Eof) {
@@ -877,7 +892,7 @@ uint32_t Descente::essai() {
   if (!avancer()) return kNone;
   const uint32_t bl = bloc();
   if (echec_) return kNone;
-  const uint32_t t = noeud(NodeKind::Try, l, c);
+  const uint32_t t = noeud(AstKind::Try, l, c);
   n(t).a = bl;
   bool rattrape = false;
   if (est(Kw::Catch)) {
@@ -926,12 +941,12 @@ uint32_t Descente::fonction(bool declaration, uint32_t l, uint32_t c) {
     echouer(u"nom de fonction attendu");
     return kNone;
   }
-  return fonction_apres_nom(declaration ? NodeKind::FunctionDecl : NodeKind::Function,
+  return fonction_apres_nom(declaration ? AstKind::FunctionDecl : AstKind::Function,
                             declaration ? 0 : kFunExpression, nom, l, c);
 }
 
 // `(paramètres) { corps }`.
-uint32_t Descente::fonction_apres_nom(NodeKind k, uint8_t drapeaux, uint32_t nom, uint32_t l,
+uint32_t Descente::fonction_apres_nom(AstKind k, uint8_t drapeaux, uint32_t nom, uint32_t l,
                                       uint32_t c) {
   const uint32_t f = noeud(k, l, c);
   n(f).flags = drapeaux;
@@ -969,7 +984,7 @@ uint32_t Descente::fonction_apres_nom(NodeKind k, uint8_t drapeaux, uint32_t nom
 bool Descente::corps_de_fonction(uint32_t f, bool est_fleche) {
   Imbrication imb(*this);
   if (echec_) return false;
-  const uint32_t b = noeud(NodeKind::Block, cur_.line, cur_.col);
+  const uint32_t b = noeud(AstKind::Block, cur_.line, cur_.col);
   if (!attendre(Punct::LBrace, u"{")) return false;
   fonctions_.push_back({f, est_fleche, 0});
   bool strict = false;
@@ -990,14 +1005,14 @@ uint32_t Descente::fleche(uint32_t params, bool sans_in) {
     echouer(u"fin de ligne interdite devant `=>`");
     return kNone;
   }
-  const uint32_t f = noeud(NodeKind::Function, n(params).line, n(params).col);
+  const uint32_t f = noeud(AstKind::Function, n(params).line, n(params).col);
   n(f).flags = kFunArrow;
-  if (n(params).kind == NodeKind::Ident) {
+  if (n(params).kind == AstKind::Ident) {
     n(f).list.push_back(n(params).str);
-  } else if (n(params).kind == NodeKind::Sequence) {
+  } else if (n(params).kind == AstKind::Sequence) {
     for (size_t i = 0; i < n(params).list.size(); ++i) {
       const uint32_t p = n(params).list[i];
-      if (n(p).kind != NodeKind::Ident) {
+      if (n(p).kind != AstKind::Ident) {
         echouer(u"paramètre de fonction fléchée invalide (un identifiant seul est permis)",
                 n(p).line, n(p).col);
         return kNone;
@@ -1033,7 +1048,7 @@ uint32_t Descente::expression(bool sans_in) {
   const uint32_t premier = affectation(sans_in);
   if (echec_) return kNone;
   if (!est(Punct::Comma)) return premier;
-  const uint32_t s = noeud(NodeKind::Sequence, n(premier).line, n(premier).col);
+  const uint32_t s = noeud(AstKind::Sequence, n(premier).line, n(premier).col);
   n(s).list.push_back(premier);
   while (est(Punct::Comma)) {
     if (!avancer()) return kNone;
@@ -1051,6 +1066,13 @@ uint32_t Descente::affectation(bool sans_in) {
   const uint32_t l = cur_.line, c = cur_.col;
   const uint32_t g = conditionnelle(sans_in);
   if (echec_) return kNone;
+  return affectation_apres(g, l, c, sans_in);
+}
+
+// La suite d'une affectation dont la partie gauche (`g`, une
+// conditionnelle déjà lue, commencée en line:col) est connue : `=>`, un
+// opérateur d'affectation, ou rien.
+uint32_t Descente::affectation_apres(uint32_t g, uint32_t l, uint32_t c, bool sans_in) {
   if (est(Punct::Arrow)) return fleche(g, sans_in);
   const AstOp op = op_affectation(cur_);
   if (op == AstOp::None) return g;
@@ -1058,26 +1080,48 @@ uint32_t Descente::affectation(bool sans_in) {
   if (!avancer()) return kNone;
   const uint32_t d = affectation(sans_in);
   if (echec_) return kNone;
-  const uint32_t a = noeud(NodeKind::Assign, l, c);
+  const uint32_t a = noeud(AstKind::Assign, l, c);
   n(a).op = op;
   n(a).a = g;
   n(a).b = d;
   return a;
 }
 
+// LA CONDITIONNELLE. ⚠️ Sa branche SINON est une ÉPINE DROITE, et terser y
+// compile toute une table de correspondance (`1===x?a:2===x?b:…`, des
+// centaines de maillons) : elle est lue par une BOUCLE, sans compter dans la
+// borne, puis l'épine est reliée dans l'arène. La branche ALORS, elle,
+// imbrique vraiment (`a?a?…:c:c`) : affectation(), donc comptée.
 uint32_t Descente::conditionnelle(bool sans_in) {
   const uint32_t t = binaire(sans_in);
   if (echec_ || !est(Punct::Question)) return t;
-  if (!avancer()) return kNone;
-  const uint32_t alors = affectation(false);
-  if (!attendre(Punct::Colon, u":")) return kNone;
-  const uint32_t sinon = affectation(sans_in);
-  if (echec_) return kNone;
-  const uint32_t q = noeud(NodeKind::Conditional, n(t).line, n(t).col);
-  n(q).a = t;
-  n(q).b = alors;
-  n(q).c = sinon;
-  return q;
+  std::vector<uint32_t> chaine_q;
+  uint32_t test = t;
+  uint32_t queue = kNone;
+  for (;;) {
+    if (!avancer()) return kNone;   // `?`
+    const uint32_t alors = affectation(false);
+    if (!attendre(Punct::Colon, u":")) return kNone;
+    const uint32_t q = noeud(AstKind::Conditional, n(test).line, n(test).col);
+    n(q).a = test;
+    n(q).b = alors;
+    chaine_q.push_back(q);
+    // La branche SINON : une AssignmentExpression. Si elle commence par une
+    // conditionnelle, on boucle ; sinon on la termine comme une affectation.
+    const uint32_t l = cur_.line, c = cur_.col;
+    const uint32_t g = binaire(sans_in);
+    if (echec_) return kNone;
+    if (est(Punct::Question)) {
+      test = g;
+      continue;
+    }
+    queue = affectation_apres(g, l, c, sans_in);
+    if (echec_) return kNone;
+    break;
+  }
+  for (size_t k = 0; k + 1 < chaine_q.size(); ++k) n(chaine_q[k]).c = chaine_q[k + 1];
+  n(chaine_q.back()).c = queue;
+  return chaine_q.front();
 }
 
 // LES DIX NIVEAUX BINAIRES, sans AUCUNE récursion : une pile d'opérateurs
@@ -1097,7 +1141,7 @@ uint32_t Descente::binaire(bool sans_in) {
     const uint32_t b = valeurs.back();
     valeurs.pop_back();
     const uint32_t a = valeurs.back();
-    const uint32_t r = noeud(top.logique ? NodeKind::Logical : NodeKind::Binary, n(a).line, n(a).col);
+    const uint32_t r = noeud(top.logique ? AstKind::Logical : AstKind::Binary, n(a).line, n(a).col);
     n(r).op = top.op;
     n(r).a = a;
     n(r).b = b;
@@ -1146,7 +1190,7 @@ uint32_t Descente::unaire() {
   const uint32_t arg = unaire();
   if (echec_) return kNone;
   if (maj && !valider_cible(arg, n(arg).line, n(arg).col, false)) return kNone;
-  const uint32_t u = noeud(maj ? NodeKind::Update : NodeKind::Unary, l, c);
+  const uint32_t u = noeud(maj ? AstKind::Update : AstKind::Unary, l, c);
   n(u).op = op;
   n(u).a = arg;
   return u;
@@ -1160,7 +1204,7 @@ uint32_t Descente::postfixe() {
     const AstOp op = est(Punct::PlusPlus) ? AstOp::PostInc : AstOp::PostDec;
     if (!valider_cible(e, cur_.line, cur_.col, false)) return kNone;
     if (!avancer()) return kNone;
-    const uint32_t u = noeud(NodeKind::Update, n(e).line, n(e).col);
+    const uint32_t u = noeud(AstKind::Update, n(e).line, n(e).col);
     n(u).op = op;
     n(u).a = e;
     return u;
@@ -1179,7 +1223,7 @@ uint32_t Descente::gauche() {
         echouer(u"nom de propriété attendu après `.`");
         return kNone;
       }
-      const uint32_t m = noeud(NodeKind::Member, n(e).line, n(e).col);
+      const uint32_t m = noeud(AstKind::Member, n(e).line, n(e).col);
       n(m).a = e;
       n(m).str = chaine(cur_.text);
       if (!avancer()) return kNone;
@@ -1188,15 +1232,15 @@ uint32_t Descente::gauche() {
       if (!avancer()) return kNone;
       const uint32_t k = expression(false);
       if (!attendre(Punct::RBracket, u"]")) return kNone;
-      const uint32_t x = noeud(NodeKind::Index, n(e).line, n(e).col);
+      const uint32_t x = noeud(AstKind::Index, n(e).line, n(e).col);
       n(x).a = e;
       n(x).b = k;
       e = x;
     } else if (est(Punct::LParen)) {
       // ⚠️ Pas d'insertion de `;` devant `(` : `x\n(1)` est un APPEL.
-      const uint32_t appel = noeud(NodeKind::Call, n(e).line, n(e).col);
+      const uint32_t appel = noeud(AstKind::Call, n(e).line, n(e).col);
       n(appel).a = e;
-      if (n(e).kind == NodeKind::Ident && ast_.strings[n(e).str] == u"eval") {
+      if (n(e).kind == AstKind::Ident && ast_.strings[n(e).str] == u"eval") {
         marquer(kFunHasDirectEval);
       }
       if (!arguments_d_appel(appel)) return kNone;
@@ -1226,7 +1270,7 @@ uint32_t Descente::nouveau() {
         echouer(u"nom de propriété attendu après `.`");
         return kNone;
       }
-      const uint32_t m = noeud(NodeKind::Member, n(e).line, n(e).col);
+      const uint32_t m = noeud(AstKind::Member, n(e).line, n(e).col);
       n(m).a = e;
       n(m).str = chaine(cur_.text);
       if (!avancer()) return kNone;
@@ -1235,7 +1279,7 @@ uint32_t Descente::nouveau() {
       if (!avancer()) return kNone;
       const uint32_t k = expression(false);
       if (!attendre(Punct::RBracket, u"]")) return kNone;
-      const uint32_t x = noeud(NodeKind::Index, n(e).line, n(e).col);
+      const uint32_t x = noeud(AstKind::Index, n(e).line, n(e).col);
       n(x).a = e;
       n(x).b = k;
       e = x;
@@ -1246,7 +1290,7 @@ uint32_t Descente::nouveau() {
       break;
     }
   }
-  const uint32_t nw = noeud(NodeKind::New, l, c);
+  const uint32_t nw = noeud(AstKind::New, l, c);
   n(nw).a = e;
   if (est(Punct::LParen) && !arguments_d_appel(nw)) return kNone;
   return nw;
@@ -1272,18 +1316,18 @@ uint32_t Descente::primaire() {
   const uint32_t l = cur_.line, c = cur_.col;
   switch (cur_.tok) {
     case Tok::Ident: {
-      const uint32_t i = noeud(NodeKind::Ident, l, c);
+      const uint32_t i = noeud(AstKind::Ident, l, c);
       if (cur_.text == u"arguments") marquer(kFunUsesArguments);
       n(i).str = chaine(cur_.text);
       return avancer() ? i : kNone;
     }
     case Tok::Number: {
-      const uint32_t i = noeud(NodeKind::Number, l, c);
+      const uint32_t i = noeud(AstKind::Number, l, c);
       n(i).num = cur_.number;
       return avancer() ? i : kNone;
     }
     case Tok::String: {
-      const uint32_t i = noeud(NodeKind::String, l, c);
+      const uint32_t i = noeud(AstKind::String, l, c);
       n(i).str = chaine(cur_.text);
       return avancer() ? i : kNone;
     }
@@ -1293,19 +1337,19 @@ uint32_t Descente::primaire() {
     case Tok::Keyword:
       switch (cur_.kw) {
         case Kw::This: {
-          const uint32_t i = noeud(NodeKind::This, l, c);
+          const uint32_t i = noeud(AstKind::This, l, c);
           return avancer() ? i : kNone;
         }
         case Kw::Null: {
-          const uint32_t i = noeud(NodeKind::Null, l, c);
+          const uint32_t i = noeud(AstKind::Null, l, c);
           return avancer() ? i : kNone;
         }
         case Kw::True: {
-          const uint32_t i = noeud(NodeKind::True, l, c);
+          const uint32_t i = noeud(AstKind::True, l, c);
           return avancer() ? i : kNone;
         }
         case Kw::False: {
-          const uint32_t i = noeud(NodeKind::False, l, c);
+          const uint32_t i = noeud(AstKind::False, l, c);
           return avancer() ? i : kNone;
         }
         case Kw::Function:
@@ -1322,7 +1366,7 @@ uint32_t Descente::primaire() {
         case Punct::SlashAssign: {
           // Position d'OPÉRANDE : le `/` ouvre une expression régulière.
           if (!relire_en_regex()) return kNone;
-          const uint32_t i = noeud(NodeKind::Regex, l, c);
+          const uint32_t i = noeud(AstKind::Regex, l, c);
           n(i).str = chaine(cur_.text);
           n(i).a = chaine(cur_.flags);
           return avancer() ? i : kNone;
@@ -1337,7 +1381,7 @@ uint32_t Descente::primaire() {
               echouer(u"expression attendue entre `(` et `)`", l, c);
               return kNone;
             }
-            return noeud(NodeKind::Sequence, l, c);
+            return noeud(AstKind::Sequence, l, c);
           }
           const uint32_t e = expression(false);
           if (!attendre(Punct::RParen, u")")) return kNone;
@@ -1364,7 +1408,7 @@ uint32_t Descente::primaire() {
 }
 
 uint32_t Descente::tableau() {
-  const uint32_t t = noeud(NodeKind::ArrayLit, cur_.line, cur_.col);
+  const uint32_t t = noeud(AstKind::ArrayLit, cur_.line, cur_.col);
   if (!avancer()) return kNone;   // `[`
   while (!est(Punct::RBracket)) {
     if (est(Punct::Comma)) {
@@ -1383,7 +1427,7 @@ uint32_t Descente::tableau() {
 }
 
 uint32_t Descente::objet() {
-  const uint32_t o = noeud(NodeKind::ObjectLit, cur_.line, cur_.col);
+  const uint32_t o = noeud(AstKind::ObjectLit, cur_.line, cur_.col);
   if (!avancer()) return kNone;   // `{`
   while (!est(Punct::RBrace)) {
     const uint32_t pl = cur_.line, pc = cur_.col;
@@ -1411,14 +1455,14 @@ uint32_t Descente::objet() {
       return avancer();
     };
     if (!lire_cle()) return kNone;
-    const uint32_t p = noeud(NodeKind::Prop, pl, pc);
+    const uint32_t p = noeud(AstKind::Prop, pl, pc);
     if (accesseur_possible && !est(Punct::Colon) && !est(Punct::LParen) &&
         !est(Punct::Comma) && !est(Punct::RBrace)) {
       // `get nom() {…}` / `set nom(v) {…}`.
       if (!lire_cle()) return kNone;
       n(p).str = chaine(cle);
       n(p).op = est_get ? AstOp::Getter : AstOp::Setter;
-      const uint32_t f = fonction_apres_nom(NodeKind::Function, kFunExpression, kNone, pl, pc);
+      const uint32_t f = fonction_apres_nom(AstKind::Function, kFunExpression, kNone, pl, pc);
       if (echec_) return kNone;
       const size_t nb = n(f).list.size();
       if (est_get && nb != 0) {
@@ -1456,9 +1500,9 @@ uint32_t Descente::objet() {
 // substitution est relu par le lexeur comme suite du gabarit -- l'analyseur
 // seul sait qu'il ne ferme pas un bloc.
 uint32_t Descente::gabarit() {
-  const uint32_t t = noeud(NodeKind::Template, cur_.line, cur_.col);
+  const uint32_t t = noeud(AstKind::Template, cur_.line, cur_.col);
   auto morceau = [&]() {
-    const uint32_t s = noeud(NodeKind::String, cur_.line, cur_.col);
+    const uint32_t s = noeud(AstKind::String, cur_.line, cur_.col);
     n(s).str = chaine(cur_.text);
     n(t).list.push_back(s);
   };
@@ -1510,10 +1554,10 @@ bool Descente::corps_seul(const std::vector<uint32_t>& noms) {
   Imbrication imb(*this);
   if (echec_) return false;
   if (!avancer()) return false;
-  const uint32_t f = noeud(NodeKind::Function, 1, 1);
+  const uint32_t f = noeud(AstKind::Function, 1, 1);
   n(f).flags = kFunExpression;
   n(f).list = noms;
-  const uint32_t b = noeud(NodeKind::Block, 1, 1);
+  const uint32_t b = noeud(AstKind::Block, 1, 1);
   fonctions_.push_back({f, false, 0});
   bool strict = false;
   const bool ok = suite_d_instructions(b, true, strict);
@@ -1635,7 +1679,7 @@ class Rendu {
       x(l[i]);
     }
   }
-  void params(const Node& nd) {
+  void params(const AstNode& nd) {
     std::string s = "(";
     for (size_t i = 0; i < nd.list.size(); ++i) {
       if (i) s += " ";
@@ -1645,23 +1689,23 @@ class Rendu {
   }
 
   void developper(uint32_t i) {
-    const Node& nd = ast_.nodes[i];
+    const AstNode& nd = ast_.nodes[i];
     tmp_.clear();
     switch (nd.kind) {
-      case NodeKind::Number: t(nombre_en_chaine(nd.num)); break;
-      case NodeKind::String: t(citee(chaine(nd.str))); break;
-      case NodeKind::Template:
+      case AstKind::Number: t(nombre_en_chaine(nd.num)); break;
+      case AstKind::String: t(citee(chaine(nd.str))); break;
+      case AstKind::Template:
         t("(template");
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Regex: t("/" + chaine(nd.str) + "/" + chaine(nd.a)); break;
-      case NodeKind::Ident: t(chaine(nd.str)); break;
-      case NodeKind::This: t("this"); break;
-      case NodeKind::Null: t("null"); break;
-      case NodeKind::True: t("true"); break;
-      case NodeKind::False: t("false"); break;
-      case NodeKind::ArrayLit:
+      case AstKind::Regex: t("/" + chaine(nd.str) + "/" + chaine(nd.a)); break;
+      case AstKind::Ident: t(chaine(nd.str)); break;
+      case AstKind::This: t("this"); break;
+      case AstKind::Null: t("null"); break;
+      case AstKind::True: t("true"); break;
+      case AstKind::False: t("false"); break;
+      case AstKind::ArrayLit:
         t("(array");
         for (const uint32_t f : nd.list) {
           t(" ");
@@ -1670,12 +1714,12 @@ class Rendu {
         }
         t(")");
         break;
-      case NodeKind::ObjectLit:
+      case AstKind::ObjectLit:
         t("(object");
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Prop:
+      case AstKind::Prop:
         if (nd.op == AstOp::Init) {
           t("(" + chaine(nd.str) + " ");
         } else {
@@ -1684,8 +1728,8 @@ class Rendu {
         x(nd.a);
         t(")");
         break;
-      case NodeKind::Function:
-      case NodeKind::FunctionDecl:
+      case AstKind::Function:
+      case AstKind::FunctionDecl:
         if (nd.flags & kFunArrow) {
           t("(=> ");
         } else {
@@ -1696,39 +1740,39 @@ class Rendu {
         x(nd.a);
         t(")");
         break;
-      case NodeKind::Member:
+      case AstKind::Member:
         t("(. ");
         x(nd.a);
         t(" " + chaine(nd.str) + ")");
         break;
-      case NodeKind::Index: forme("index", {nd.a, nd.b}); break;
-      case NodeKind::Call:
-      case NodeKind::New:
-        t(nd.kind == NodeKind::Call ? "(call " : "(new ");
+      case AstKind::Index: forme("index", {nd.a, nd.b}); break;
+      case AstKind::Call:
+      case AstKind::New:
+        t(nd.kind == AstKind::Call ? "(call " : "(new ");
         x(nd.a);
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Unary:
-      case NodeKind::Update: forme(op_texte(nd.op), {nd.a}); break;
-      case NodeKind::Binary:
-      case NodeKind::Logical: forme(op_texte(nd.op), {nd.a, nd.b}); break;
-      case NodeKind::Conditional: forme("?", {nd.a, nd.b, nd.c}); break;
-      case NodeKind::Assign:
+      case AstKind::Unary:
+      case AstKind::Update: forme(op_texte(nd.op), {nd.a}); break;
+      case AstKind::Binary:
+      case AstKind::Logical: forme(op_texte(nd.op), {nd.a, nd.b}); break;
+      case AstKind::Conditional: forme("?", {nd.a, nd.b, nd.c}); break;
+      case AstKind::Assign:
         forme(nd.op == AstOp::Assign ? "=" : op_texte(nd.op) + "=", {nd.a, nd.b});
         break;
-      case NodeKind::Sequence:
+      case AstKind::Sequence:
         t("(,");
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Program: suite(nd.list); break;
-      case NodeKind::VarDecl:
+      case AstKind::Program: suite(nd.list); break;
+      case AstKind::VarDecl:
         t("(" + op_texte(nd.op));
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Declarator:
+      case AstKind::Declarator:
         if (nd.a == kNone) {
           t("(" + chaine(nd.str) + ")");
         } else {
@@ -1737,41 +1781,41 @@ class Rendu {
           t(")");
         }
         break;
-      case NodeKind::ExprStmt: x(nd.a); break;
-      case NodeKind::Block:
+      case AstKind::ExprStmt: x(nd.a); break;
+      case AstKind::Block:
         t(nd.list.empty() ? "(block" : "(block ");
         suite(nd.list);
         t(")");
         break;
-      case NodeKind::Empty: t("(empty)"); break;
-      case NodeKind::Debugger: t("(debugger)"); break;
-      case NodeKind::If:
+      case AstKind::Empty: t("(empty)"); break;
+      case AstKind::Debugger: t("(debugger)"); break;
+      case AstKind::If:
         if (nd.c == kNone) forme("if", {nd.a, nd.b});
         else forme("if", {nd.a, nd.b, nd.c});
         break;
-      case NodeKind::For: forme("for", {nd.a, nd.b, nd.c, nd.d}); break;
-      case NodeKind::ForIn: forme("for-in", {nd.a, nd.b, nd.c}); break;
-      case NodeKind::While: forme("while", {nd.a, nd.b}); break;
-      case NodeKind::DoWhile: forme("do-while", {nd.a, nd.b}); break;
-      case NodeKind::Continue:
-      case NodeKind::Break: {
-        std::string s = nd.kind == NodeKind::Break ? "(break" : "(continue";
+      case AstKind::For: forme("for", {nd.a, nd.b, nd.c, nd.d}); break;
+      case AstKind::ForIn: forme("for-in", {nd.a, nd.b, nd.c}); break;
+      case AstKind::While: forme("while", {nd.a, nd.b}); break;
+      case AstKind::DoWhile: forme("do-while", {nd.a, nd.b}); break;
+      case AstKind::Continue:
+      case AstKind::Break: {
+        std::string s = nd.kind == AstKind::Break ? "(break" : "(continue";
         if (nd.str != kNone) s += " " + chaine(nd.str);
         t(s + ")");
         break;
       }
-      case NodeKind::Return:
+      case AstKind::Return:
         if (nd.a == kNone) t("(return)");
         else forme("return", {nd.a});
         break;
-      case NodeKind::With: forme("with", {nd.a, nd.b}); break;
-      case NodeKind::Switch:
+      case AstKind::With: forme("with", {nd.a, nd.b}); break;
+      case AstKind::Switch:
         t("(switch ");
         x(nd.a);
         for (const uint32_t f : nd.list) { t(" "); x(f); }
         t(")");
         break;
-      case NodeKind::Case:
+      case AstKind::Case:
         if (nd.a == kNone) {
           t("(default");
         } else {
@@ -1782,13 +1826,13 @@ class Rendu {
         suite(nd.list);
         t(")");
         break;
-      case NodeKind::Labeled:
+      case AstKind::Labeled:
         t("(label " + chaine(nd.str) + " ");
         x(nd.a);
         t(")");
         break;
-      case NodeKind::Throw: forme("throw", {nd.a}); break;
-      case NodeKind::Try:
+      case AstKind::Throw: forme("throw", {nd.a}); break;
+      case AstKind::Try:
         t("(try ");
         x(nd.a);
         t(" " + chaine(nd.str) + " ");
