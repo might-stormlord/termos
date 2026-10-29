@@ -79,6 +79,21 @@ using Native = Completion (*)(Vm& vm, const Value& self, const Value* argv, size
 enum class NativeId : uint16_t {
   FunctionPrototype,      // Function.prototype lui-même : rend undefined (ES5.1 §15.3.4)
   ObjectProtoToString,    // ES5.1 §15.2.4.2
+  // --- 11c : Object et Object.prototype (ES5.1 §15.2) ---
+  Object,                       // §15.2.1.1, §15.2.2.1 -- DÉFINIT ObjectCtor
+  ObjectGetPrototypeOf,         // §15.2.3.2
+  ObjectGetOwnPropertyNames,    // §15.2.3.4
+  ObjectKeys,                   // §15.2.3.14
+  ObjectPreventExtensions,      // §15.2.3.10
+  ObjectSeal,                   // §15.2.3.8
+  ObjectFreeze,                 // §15.2.3.9
+  ObjectIsExtensible,           // §15.2.3.13
+  ObjectIsSealed,               // §15.2.3.11
+  ObjectIsFrozen,               // §15.2.3.12
+  ObjectProtoHasOwnProperty,    // §15.2.4.5
+  ObjectProtoIsPrototypeOf,     // §15.2.4.6
+  ObjectProtoPropertyIsEnumerable,   // §15.2.4.7
+  ObjectProtoValueOf,           // §15.2.4.4
   kCount
 };
 
@@ -103,12 +118,59 @@ struct NativeEntry {
 // --- les natifs : déclarés ici, définis dans natives_*.cpp ---------------------
 Completion nat_function_prototype(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_object_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_get_prototype_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_get_own_property_names(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_keys(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_prevent_extensions(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_seal(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_freeze(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_is_extensible(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_is_sealed(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_is_frozen(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_proto_has_own_property(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_proto_is_prototype_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_proto_property_is_enumerable(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_object_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::ObjectProtoToString, Porteur::ObjectProto, u"toString", nat_object_proto_to_string, nullptr, 0,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // `Object` : [[Call]] et [[Construct]] identiques (ToObject, ou un objet neuf).
+  {NativeId::Object, Porteur::Global, u"Object", nat_object, nat_object, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::ObjectCtor},
+  {NativeId::ObjectGetPrototypeOf, Porteur::ObjectCtor, u"getPrototypeOf", nat_object_get_prototype_of, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectGetOwnPropertyNames, Porteur::ObjectCtor, u"getOwnPropertyNames", nat_object_get_own_property_names,
+   nullptr, 1, Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectKeys, Porteur::ObjectCtor, u"keys", nat_object_keys, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectPreventExtensions, Porteur::ObjectCtor, u"preventExtensions", nat_object_prevent_extensions,
+   nullptr, 1, Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectSeal, Porteur::ObjectCtor, u"seal", nat_object_seal, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectFreeze, Porteur::ObjectCtor, u"freeze", nat_object_freeze, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectIsExtensible, Porteur::ObjectCtor, u"isExtensible", nat_object_is_extensible, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectIsSealed, Porteur::ObjectCtor, u"isSealed", nat_object_is_sealed, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectIsFrozen, Porteur::ObjectCtor, u"isFrozen", nat_object_is_frozen, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // ES5.1 §15.2.4.5 : ToString(V) (étape 1) AVANT ToObject(this) (étape 2) --
+  // l'argument converti par le répartiteur, le receveur BRUT (le natif fait
+  // ToObject lui-même, sans allouer).
+  {NativeId::ObjectProtoHasOwnProperty, Porteur::ObjectProto, u"hasOwnProperty", nat_object_proto_has_own_property,
+   nullptr, 1, Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectProtoIsPrototypeOf, Porteur::ObjectProto, u"isPrototypeOf", nat_object_proto_is_prototype_of,
+   nullptr, 1, Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectProtoPropertyIsEnumerable, Porteur::ObjectProto, u"propertyIsEnumerable",
+   nat_object_proto_property_is_enumerable, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ObjectProtoValueOf, Porteur::ObjectProto, u"valueOf", nat_object_proto_value_of, nullptr, 0,
+   Verif::Aucune, Coerce::ToObject, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
 static_assert(kNativeCount == static_cast<size_t>(NativeId::kCount), "un NativeId sans sa ligne NE COMPILE PAS");
@@ -153,9 +215,10 @@ inline constexpr LienDeConstructeur kLiensDeConstructeurs[] = {
 };
 
 // --- les aides des natifs (native.cpp) ------------------------------------------
-// ⚠️ `native_throw` (lever une erreur NOMMÉE) naît en 11c, avec son premier appelant
-// (`figer`) : la déclaration anticipée d'ErrorKind ci-dessus est pour elle.
 [[nodiscard]] Completion native_value(const Value& v);       // Normal
 [[nodiscard]] Completion native_heap_refusal();              // Abort(Heap) : le répartiteur décide du rejeu
+// LEVER : Throw avec l'erreur NOMMÉE, ou Abort(Heap) si elle ne s'alloue pas.
+// ⚠️ Comme native_heap_refusal : AVANT toute écriture sur un objet préexistant.
+[[nodiscard]] Completion native_throw(Vm& vm, ErrorKind k, std::u16string_view message);
 
 }  // namespace sshos::web::js

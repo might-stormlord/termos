@@ -13,4 +13,12 @@ Completion native_value(const Value& v) { return Completion{Completion::Kind::No
 // `rejouable` est réexécuté en entier après la collecte.
 Completion native_heap_refusal() { return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap}; }
 
+// make_error rend undefined au plafond : le refus est alors celui du tas, que le
+// répartiteur rejoue (l'erreur se fabrique avant tout effet).
+Completion native_throw(Vm& vm, ErrorKind k, std::u16string_view message) {
+  const Value e = vm.make_error(k, message);
+  if (e.is_undefined()) return native_heap_refusal();
+  return Completion{Completion::Kind::Throw, e, AbortCause::None};
+}
+
 }  // namespace sshos::web::js

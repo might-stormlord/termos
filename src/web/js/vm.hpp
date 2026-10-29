@@ -113,11 +113,31 @@ class Vm final : public RootSource {
   // Le nombre d'instructions REMBOBINÉES pour collecter (Step::Retry).
   [[nodiscard]] size_t retries_for_tests() const { return rejeux_; }
   void set_max_steps_for_tests(size_t n) { max_steps_ = n; }
-  // (L'énumération `Atome` reste PRIVÉE ici : elle passe à la partie publique,
-  // avec l'accesseur `atome()`, en 11c -- son premier appelant hors de la Vm.
-  // `to_object_for_natives` naît aussi en 11c, avec `Object(x)`.)
+  // LE CROCHET DE L'ASSERT D'ÉPOQUE (Debug ; sans effet en Release) : le
+  // prochain natif qui ÉCRIT sur un objet préexistant voit son retour Normal
+  // changé en Retry -- l'assert de dispatch() doit tomber. Lu par
+  // appeler_natif seul, sous #ifndef NDEBUG.
+  void force_retry_after_a_native_write_for_tests() { rejeu_force_ = true; }
   // O6 (§23.4) : le nombre d'appels de chaque natif. Livrés ICI, lus par la tâche 16.
   [[nodiscard]] const std::array<uint32_t, kNativeCount>& native_counts_for_tests() const { return natifs_; }
+
+  // LES NOMS QUE LA MACHINE ET LES NATIFS ÉCRIVENT, internés une fois et TRACÉS
+  // (la table d'internement est FAIBLE : non tracés, ils seraient purgés).
+  // ⚠️ L'énumération est PUBLIQUE : un natif rend `atome(kLength)` au lieu
+  // d'interner à chaque appel. Une tâche qui en ajoute un l'ajoute EN FIN, avant
+  // kAtomes, avec sa chaîne dans le tableau local du constructeur.
+  enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
+                         kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
+                         kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
+                         kAtomes };
+  [[nodiscard]] Str* atome(Atome a) const { return atomes_[a]; }
+  // ToObject pour un natif (Object(x), Object.prototype.valueOf) : la Box, ou
+  // nullptr au plafond. PRÉCONDITION : une primitive ni null ni undefined.
+  [[nodiscard]] Box* to_object_for_natives(const Value& primitive) { return envelopper(primitive); }
+  // La liaison qu'un indice LIÉ d'un `arguments` désigne (liaison_liee), pour
+  // le gel : la valeur à figer est celle de la liaison, pas celle, périmée, de
+  // la propriété.
+  [[nodiscard]] Property* liaison_liee_for_natives(Obj* o, const Str* cle) { return liaison_liee(o, cle); }
 
  private:
   // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
@@ -269,13 +289,7 @@ class Vm final : public RootSource {
   size_t steps_ = 0, max_steps_ = kMaxSteps, safepoints_ = 0;
   Chunk* programme_ = nullptr;     // le Chunk en cours, enraciné
 
-  // LES NOMS QUE LA MACHINE ÉCRIT ELLE-MÊME, internés une fois et TRACÉS
-  // (la table d'internement est FAIBLE : non tracés, ils seraient purgés).
-  enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
-                         kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
-                         kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
-                         kAtomes };
-  std::array<Str*, kAtomes> atomes_{};
+  std::array<Str*, kAtomes> atomes_{};   // l'énumération Atome, partie publique
   Value resultat_;                 // la complétion d'un programme fini, entre End et eval()
   AbortCause cause_ = AbortCause::None;
   uint32_t ip_ = 0;                // le premier octet de l'instruction en cours (lignes d'erreur)
@@ -288,6 +302,7 @@ class Vm final : public RootSource {
   size_t rejeux_ = 0;              // retries_for_tests()
   bool naufrage_ = false;          // le constructeur a manqué de tas : tout eval() avorte
   std::array<uint32_t, kNativeCount> natifs_{};      // O6
+  bool rejeu_force_ = false;       // force_retry_after_a_native_write_for_tests()
   // OÙ L'INSTALLATEUR POSE (Porteur -> objet) : TRACÉS. Remplis par le
   // constructeur AVANT installer_natifs() pour les objets qui existent déjà,
   // par l'installateur lui-même pour les `…Ctor` (champ `definit`).

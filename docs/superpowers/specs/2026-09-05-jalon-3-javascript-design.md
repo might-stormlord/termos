@@ -963,7 +963,7 @@ Conséquences, toutes charge-portantes :
   `compile()` (§10.4 bis).
 - **Le dépassement du SEUIL COURANT est borné par UNE instruction** — en général une cellule ou
   une chaîne d'au plus `Str::kMaxLength` (16 Mio) ; pour les deux exceptions nommées plus bas
-  (`remove_index`, le reliquat de `ForInPrepare`), par le **plafond seul**. Jamais au-delà de
+  (`remove_index` et `despecialiser`, le reliquat de `ForInPrepare`), par le **plafond seul**. Jamais au-delà de
   `kHardBytes` : au plafond, la fabrique rend `nullptr` (aux surplus de capacité près que
   `charge_forced` compte d'office). ⚠️ **Le seuil courant n'est PAS `kSoftBytes`** (revue finale de
   la phase A, C1) : un seuil fixe restait franchi pour toujours dès que les **vivants** le
@@ -1030,15 +1030,19 @@ Conséquences, toutes charge-portantes :
   chaque allocation d'un corps qui compte ses effets), `web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect`,
   `web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted`,
   `web_js_vm_eval_collects_and_recompiles_once_when_compilation_is_refused`.
-- **Deux instructions restent proportionnelles à une donnée, sans point de sûreté interne —
+- **Trois instructions restent proportionnelles à une donnée, sans point de sûreté interne —
   EXCEPTIONS NOMMÉES**, déclarées aussi au §15.2 : `delete a[i]` sur la partie dense
-  (`Arr::remove_index` : O(longueur de la queue) — la queue est re-clée en propriétés), et le
+  (`Arr::remove_index` : O(longueur de la queue) — la queue est re-clée en propriétés),
+  `Object.freeze`/`Object.seal` d'un tableau (`Arr::despecialiser`, tâche 11c de la phase B :
+  O(partie dense) — toute la partie dense est re-clée, sur le patron de `remove_index` ; puis
+  les drapeaux, O(propriétés propres), sans allocation), et le
   reliquat de `ForInPrepare` (les propriétés **propres** de chaque maillon de la chaîne, plus la
   partie dense d'un tableau qui sert de **prototype**). La partie dense de l'objet parcouru, elle,
   est **paresseuse** depuis la revue finale (I4) : `ForInNext` fabrique un indice par instruction,
   et une clé sautée réexécute `ForInNext`, donc le point de sûreté passe entre deux sauts. Toutes
-  deux allouent **avant** leur premier effet (`remove_index` fait ses clés et ses réserves avant la
-  première copie ; `ForInPrepare` n'écrit la pile qu'à la fin) : elles **rejouent** sur refus.
+  trois allouent **avant** leur premier effet (`remove_index` et `despecialiser` font leurs clés et
+  leurs réserves avant la première copie ; `ForInPrepare` n'écrit la pile qu'à la fin) : elles
+  **rejouent** sur refus.
 - Propriété observable, et son cas : `collections_for_tests()` ne change **jamais** entre l'entrée
   et la sortie d'un appel `Foreign`. Cas : `web_js_no_collection_happens_inside_a_foreign_call`.
 
@@ -2293,6 +2297,7 @@ enlève un paramètre qui n'aurait servi qu'à se tromper.
 | appariement d'un motif | jusqu'à exponentiel | §11.4 |
 | `compile()` | bornée **à l'entrée** par `kMaxScriptBytes` | refus nommé au-delà |
 | `delete a[i]` sur la partie dense → `Arr::remove_index()` | O(longueur de la queue) : chaque élément au-delà de i est re-clé en propriété (une clé décimale fabriquée par élément), **en une instruction** | `Obj::kMaxOwnProperties` → `RangeError` ; le plafond du tas → une collecte et un rejeu (rien n'est écrit avant la première copie), puis `Abort(Heap)`. **NON MESURÉE**. Exception nommée au §9.2 |
+| `Object.freeze`/`seal` d'un tableau → `Arr::despecialiser()` (tâche 11c) | O(partie dense) : chaque élément dense est re-clé en propriété (une clé décimale fabriquée par élément), puis O(propriétés propres) pour les drapeaux, **en une instruction** | le plafond du tas, ou `Obj::kMaxOwnProperties` dépassé → une collecte et un rejeu (rien n'est écrit avant la première copie : R6), puis `Abort(Heap)`. **NON MESURÉE**. Exception nommée au §9.2 |
 | `ForInPrepare` (le reliquat) | O(propriétés **propres** de chaque maillon de la chaîne) + O(partie dense d'un tableau-**prototype**) ; l'ensemble de dédoublonnage est **chargé** au tas pour la durée de l'instruction | le plafond du tas → une collecte et un rejeu (la pile n'est écrite qu'à la fin), puis `Abort(Heap)`. La partie dense de l'objet parcouru (tableau ou chaîne) n'y est **plus** : `ForInNext` la fabrique à la demande, un indice par instruction (revue finale, I4). Exception nommée au §9.2 |
 
 ### 15.3 Dans quel état le DOM est laissé quand un script est interrompu

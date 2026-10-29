@@ -26,15 +26,15 @@ struct Property {
   uint8_t flags;
 };
 
-// ⚠️ ORPHELINE DÉCLARÉE (set_prototype, prevent_extensions) : la machine
-// (tâche 7) appelle tout le reste d'Obj, Arr et Env ; leur futur appelant est
-// la bibliothèque (phase B : Object.setPrototypeOf / __proto__,
-// Object.preventExtensions) -- retirer cette mention à son arrivée.
 class Obj : public Cell {
  public:
+  // ⚠️ AUCUN MUTATEUR DU PROTOTYPE (R7) : ni setPrototypeOf ni __proto__ ne sont
+  // ES5.1 (§20.3) ; Object.create pose le prototype À LA CRÉATION. Sans appelant
+  // de production possible, il ne pourrait que créer un cycle que trouver() et
+  // describe_exception() parcourraient sans fin.
   [[nodiscard]] Obj* prototype() const { return proto_; }
-  void set_prototype(Obj* p);  // compte l'époque Debug (object.cpp)
   [[nodiscard]] bool extensible() const { return extensible_; }
+  // Appelants : Object.preventExtensions, seal, freeze (natives_object.cpp).
   void prevent_extensions();   // compte l'époque Debug (object.cpp)
 
   // RECHERCHE DE PROPRIÉTÉ PROPRE. Par pointeur si les deux clés sont
@@ -58,6 +58,21 @@ class Obj : public Cell {
   [[nodiscard]] bool reserve_own(Heap& h, size_t n);
   [[nodiscard]] size_t own_count() const { return props_.size(); }
   [[nodiscard]] const Property& own_at(size_t i) const { return props_[i]; }   // ORDRE D'INSERTION
+  // LA SEULE ÉCRITURE D'UN NATIF SUR UNE PROPRIÉTÉ EXISTANTE de ses attributs
+  // (Global Constraints : jamais un champ) ; `p` appartient à CET objet. Appelle
+  // Heap::note_write(this) : l'époque Debug la compte (R6).
+  void set_own_attributes(Property* p, uint8_t flags, Value value, Value getter, Value setter);
+  // LES CLÉS PROPRES DANS L'ORDRE D'ÉNUMÉRATION (Object.keys, getOwnPropertyNames,
+  // for-in) : les clés d'INDICE de props_ en ordre NUMÉRIQUE croissant, puis les
+  // autres en ordre d'insertion (le comportement des navigateurs ; ES5.1 se tait,
+  // §20.2). Des positions dans props_. `nb_indices` (sortie) : le nombre de clés
+  // d'indice EN TÊTE du vecteur -- le POINT DE COUPURE. Les propriétés VIRTUELLES
+  // (partie dense d'un Arr, `length`, indices d'une Box String) n'y sont pas :
+  // l'appelant met les indices virtuels EN TÊTE, puis les `nb_indices` premières
+  // positions, puis `length` (getOwnPropertyNames), puis le reste.
+  // ⚠️ Le vecteur rendu est un TEMPORAIRE de l'opération, non chargé (comme les
+  // clés de remove_index) : borné par kMaxOwnProperties.
+  [[nodiscard]] std::vector<uint32_t> own_keys_in_order(size_t& nb_indices) const;
 
   static constexpr size_t kMaxOwnProperties = 1u << 20;
   // SEUIL DE L'INDEX (§21 de la spec) : au-delà, une table de hachage ouverte
@@ -74,11 +89,17 @@ class Obj : public Cell {
   // refuse à la classe dérivée).
   void reindex();
   [[nodiscard]] bool push_property(Heap& h, const Property& p);
+  // Ajout INTERNE, qui IGNORE `extensible_` : re-clé d'une partie dense
+  // (remove_index, despecialiser) -- la propriété existait déjà, sous une autre
+  // forme. ⚠️ PROTÉGÉ et non privé (le brief le voulait privé) : ses deux
+  // appelants sont des membres d'Arr, la classe dérivée.
+  [[nodiscard]] bool reinserer(Heap& h, Str* key, Value v, uint8_t flags);
   std::vector<Property> props_;
   std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
 
  private:
   friend class Heap;
+  [[nodiscard]] bool inserer(Heap& h, const Property& p);   // push_property sans extensible_
   Obj* proto_;
   bool extensible_ = true;
 };
@@ -113,6 +134,18 @@ class Arr final : public Obj {
   // kMaxOwnProperties -- et alors le tableau est INTACT : tout ce qui peut
   // échouer est fait avant la première copie.
   [[nodiscard]] bool remove_index(Heap& h, uint32_t i);
+  // `length` NON INSCRIPTIBLE (Object.freeze, defineProperty(a, "length",
+  // {writable: false})) : ES5.1 §15.4.5.1 étape 4.b -- écrire un indice >=
+  // length est REFUSÉ, et `a.length = n` aussi.
+  [[nodiscard]] bool length_writable() const { return length_ecrivable_; }
+  void make_length_readonly();   // compte l'époque
+  // LA PARTIE DENSE [depuis, size) DEVIENT des propriétés ordinaires à clé
+  // décimale, kDefaultData, SANS trou (le gel, le scellement ; defineProperty sur
+  // un indice, 12b). Faux au plafond du tas ou au-delà de kMaxOwnProperties --
+  // et le tableau est alors INTACT : clés et réserves AVANT la première copie,
+  // exactement comme remove_index. O(size - depuis) en une instruction :
+  // EXCEPTION NOMMÉE au §15.2, comme remove_index.
+  [[nodiscard]] bool despecialiser(Heap& h, uint32_t depuis);
 
  private:
   friend class Heap;
@@ -120,6 +153,7 @@ class Arr final : public Obj {
   ~Arr() = default;   // privé : seul Heap détruit
   std::vector<Value> dense_;
   uint32_t length_ = 0;
+  bool length_ecrivable_ = true;
 };
 
 // UN MAILLON DE PORTÉE (§5.4 de la spec, précision du 6 septembre) : PAS un
@@ -215,6 +249,9 @@ class Args final : public Obj {
   [[nodiscard]] Env* env() const { return env_; }
   [[nodiscard]] const std::vector<Str*>& mapped() const { return mapped_; }
   void unmap(size_t i);   // compte l'époque Debug (object.cpp)
+  // DÉLIER PAR NOM : la clé d'indice `key` (si c'en est une) cesse de suivre son
+  // paramètre (le gel, ES5.1 §10.6 [[DefineOwnProperty]] étape 5.b.ii).
+  void unmap_key(const Str* key);
  private:
   friend class Heap;
   Args(Obj* proto, Env* env) : Obj(CellKind::Args, proto), env_(env) {}

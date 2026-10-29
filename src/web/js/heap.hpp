@@ -161,10 +161,21 @@ class Heap {
   [[nodiscard]] size_t interned_for_tests() const { return interned_count_; }
 
   // L'ÉPOQUE DES ÉCRITURES SUR OBJETS PRÉEXISTANTS (Debug ; vide en Release).
-  // Appelée par CHAQUE mutateur d'Obj/Arr/Args/Box (object.cpp), statique parce
-  // que plusieurs n'ont pas de Heap& (remove_own, prevent_extensions, unmap).
-  // La machine marque le début de chaque instruction ; l'assert de Retry de
-  // dispatch() exige que l'époque n'ait pas bougé (§9.2 : « aucun effet visible »).
+  // CE QU'ELLE COMPTE, exactement : (1) chaque mutateur d'Obj/Arr/Args
+  // (object.cpp : push_property et donc add_own/add_accessor/reinserer,
+  // remove_own, put_index, set_length, remove_index, despecialiser,
+  // prevent_extensions, make_length_readonly, set_own_attributes, unmap) ;
+  // (2) chaque écriture de CHAMP que la machine fait elle-même dans vm.cpp --
+  // `value`, `flags`, `getter`, `setter` d'une Property, et la case dense du
+  // chemin direct d'op_elem -- chacune précédée d'un note_write du PORTEUR de
+  // la propriété (`grep -n "note_write" src/web/js/vm.cpp`). Elle ne compte PAS
+  // la pile, les trames, les gestionnaires, exception_ ni l'environnement : les
+  // autres asserts de Retry de dispatch() les tiennent.
+  // Statique parce que plusieurs mutateurs n'ont pas de Heap& (remove_own,
+  // prevent_extensions, unmap). La machine marque le début de chaque
+  // instruction ; l'assert de Retry de dispatch() exige que l'époque n'ait pas
+  // bougé (§9.2 : « aucun effet visible »), et celui d'appeler_natif l'exige
+  // d'un natif qui rend Interrupted.
   // ⚠️ STATIQUES (décision contestée n° 5) : les rangs sont communs à tous les
   // tas, croissants -- une instruction ne voit qu'un tas, la comparaison tient.
   static void note_write(const Cell* c) {

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <string>
+#include <utility>
 
 #include "web/js/heap.hpp"
 
@@ -98,11 +99,6 @@ Property* Obj::find_own(const Str* key) {
 // L'ÉPOQUE DEBUG (R6, heap.hpp) : CHAQUE mutateur la compte, au moment où il
 // ÉCRIT -- après tout ce qui peut échouer, jamais à l'entrée : un mutateur qui
 // refuse faute de tas n'a rien écrit, et son appelant a le droit de rejouer.
-void Obj::set_prototype(Obj* p) {
-  Heap::note_write(this);
-  proto_ = p;
-}
-
 void Obj::prevent_extensions() {
   Heap::note_write(this);
   extensible_ = false;
@@ -114,6 +110,45 @@ void Args::unmap(size_t i) {
   mapped_[i] = nullptr;
 }
 
+void Args::unmap_key(const Str* key) {
+  uint32_t i = 0;
+  if (parse_array_index(key, i)) unmap(i);
+}
+
+void Arr::make_length_readonly() {
+  Heap::note_write(this);
+  length_ecrivable_ = false;
+}
+
+void Obj::set_own_attributes(Property* p, uint8_t flags, Value value, Value getter, Value setter) {
+  assert(p >= props_.data() && p < props_.data() + props_.size() && "une propriété d'un AUTRE objet");
+  Heap::note_write(this);
+  p->flags = flags;
+  p->value = value;
+  p->getter = getter;
+  p->setter = setter;
+}
+
+std::vector<uint32_t> Obj::own_keys_in_order(size_t& nb_indices) const {
+  std::vector<std::pair<uint32_t, uint32_t>> indices;   // (indice, position)
+  std::vector<uint32_t> r;
+  r.reserve(props_.size());
+  for (size_t j = 0; j < props_.size(); ++j) {
+    uint32_t k = 0;
+    if (parse_array_index(props_[j].key, k)) indices.emplace_back(k, static_cast<uint32_t>(j));
+  }
+  // Deux clés d'indice ne sont jamais égales (find_own avant chaque ajout) :
+  // le tri n'a pas besoin d'être stable.
+  std::sort(indices.begin(), indices.end());
+  for (const auto& [k, j] : indices) r.push_back(j);
+  nb_indices = indices.size();
+  for (size_t j = 0; j < props_.size(); ++j) {
+    uint32_t k = 0;
+    if (!parse_array_index(props_[j].key, k)) r.push_back(static_cast<uint32_t>(j));
+  }
+  return r;
+}
+
 void Obj::reindex() {
   if (index_.empty()) return;
   std::fill(index_.begin(), index_.end(), 0u);   // taille inchangée : aucune allocation
@@ -121,7 +156,19 @@ void Obj::reindex() {
 }
 
 bool Obj::push_property(Heap& h, const Property& p) {
-  if (!extensible_ || props_.size() >= kMaxOwnProperties) return false;
+  if (!extensible_) return false;
+  return inserer(h, p);
+}
+
+bool Obj::reinserer(Heap& h, Str* key, Value v, uint8_t flags) {
+  return inserer(h, Property{key, v, Value::undefined(), Value::undefined(),
+                             static_cast<uint8_t>(flags & ~kAccessor)});
+}
+
+// L'AJOUT LUI-MÊME, sans regarder extensible_ (push_property le regarde,
+// reinserer non).
+bool Obj::inserer(Heap& h, const Property& p) {
+  if (props_.size() >= kMaxOwnProperties) return false;
   if (!room_for_one(h, props_)) return false;
   const size_t apres = props_.size() + 1;
   const bool refaire = apres > kIndexThreshold && index_.size() < index_size_for(apres);
@@ -227,12 +274,45 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);   // même pour une queue vide : dense_ rétrécit
+  // reinserer et non add_own : un tableau NON EXTENSIBLE se re-clé quand même
+  // (la propriété existait déjà, dans la partie dense).
   for (size_t k = 0; k < queue; ++k) {
-    const bool ok = add_own(h, cles[k], dense_[i + 1 + k], kDefaultData);   // dans la place réservée
+    const bool ok = reinserer(h, cles[k], dense_[i + 1 + k], kDefaultData);   // dans la place réservée
     assert(ok);
     (void)ok;
   }
   dense_.resize(i);   // rétrécir ne change pas la capacité : la décharge reste juste
+  return true;
+}
+
+// ⚠️ EXCEPTION NOMMÉE (§9.2 et §15.2 de la spec), sur le patron de
+// remove_index : O(size - depuis) en UNE instruction, sans point de sûreté
+// interne. Les clés d'abord, puis la place de props_ et de l'index, chargées ;
+// un échec laisse le tableau INTACT. Les indices denses sont tous < depuis ou
+// copiés ici : props_ ne porte aucune clé d'indice < dense_.size() (put_index
+// et remove_index le garantissent), donc aucun doublon.
+bool Arr::despecialiser(Heap& h, uint32_t depuis) {
+  if (depuis >= dense_.size()) return true;   // rien à faire, rien d'écrit
+  const size_t queue = dense_.size() - depuis;
+  const size_t apres = props_.size() + queue;
+  if (apres > kMaxOwnProperties) return false;
+  std::vector<Str*> cles;
+  cles.reserve(queue);   // TEMPORAIRE de l'opération, non chargé (comme gris_)
+  for (size_t j = depuis; j < dense_.size(); ++j) {
+    const std::string dec = std::to_string(j);
+    Str* key = h.new_string(std::u16string(dec.begin(), dec.end()));
+    if (key == nullptr) return false;
+    cles.push_back(key);
+  }
+  if (!reserve_charged(h, props_, apres)) return false;
+  if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
+  Heap::note_write(this);
+  for (size_t k = 0; k < queue; ++k) {
+    const bool ok = reinserer(h, cles[k], dense_[depuis + k], kDefaultData);   // dans la place réservée
+    assert(ok);
+    (void)ok;
+  }
+  dense_.resize(depuis);   // rétrécir ne change pas la capacité : la décharge reste juste
   return true;
 }
 

@@ -511,7 +511,10 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
     Str* nom = c->gabarits[g.fonctions[n]].nom;
     if (!objet) {
       if (Property* p = cible->find_own(nom)) {
-        if (p->flags & kWritable) p->value = Value::function(fn);   // SetMutableBinding
+        if (p->flags & kWritable) {   // SetMutableBinding
+          Heap::note_write(cible);
+          p->value = Value::function(fn);
+        }
       } else if (!cible->add_own(heap_, nom, Value::function(fn), liaison)) {
         return tas_epuise();
       }
@@ -529,6 +532,7 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
         return lie ? lever_apres_effet(ErrorKind::TypeError, m) : lever(ErrorKind::TypeError, m);
       }
       if (t.porteur == cible) {
+        Heap::note_write(cible);
         t.prop->value = Value::function(fn);
         lie = true;
         continue;
@@ -538,6 +542,7 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
     // propriété PROPRE devient {inscriptible, énumérable, configurable selon
     // le code} -- NON configurable pour un script.
     if (t.present && t.porteur == cible && t.prop != nullptr) {
+      Heap::note_write(cible);
       t.prop->value = Value::function(fn);
       t.prop->getter = t.prop->setter = Value();
       t.prop->flags = liaison;
@@ -713,14 +718,20 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   const uint8_t drapeaux = kWritable | kEnumerable;
   for (size_t i = 0; i < g.parametres.size(); ++i) {
     const Value v = i < argc ? pile_[argv + i] : Value::undefined();
-    if (Property* p = liaisons->find_own(g.parametres[i])) p->value = v;   // doublon : le DERNIER gagne
+    if (Property* p = liaisons->find_own(g.parametres[i])) {   // doublon : le DERNIER gagne
+      Heap::note_write(liaisons);   // un maillon NEUF : l'époque ne bouge pas
+      p->value = v;
+    }
     else if (!liaisons->add_own(heap_, g.parametres[i], v, drapeaux)) return Empile::Tas;
   }
   for (uint32_t gi : g.fonctions) {
     Fun* fn = creer_fonction(ch, gi, env, Value());
     if (fn == nullptr) return Empile::Tas;
     Str* nom = ch->gabarits[gi].nom;
-    if (Property* p = liaisons->find_own(nom)) p->value = Value::function(fn);   // l'emporte sur un paramètre
+    if (Property* p = liaisons->find_own(nom)) {   // l'emporte sur un paramètre
+      Heap::note_write(liaisons);
+      p->value = Value::function(fn);
+    }
     else if (!liaisons->add_own(heap_, nom, Value::function(fn), drapeaux)) return Empile::Tas;
   }
   // `arguments` (ES5.1 §10.5 étapes 6-7), APRÈS les fonctions et AVANT les
@@ -1047,9 +1058,20 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
   // pointe dans pile_, taille fixe, jamais réallouée (§9.1).
   const Value recv = (this_slot == kHorsPile || construit) ? this_v : pile_[this_slot];
   ++natifs_[f->native_index()];
+#ifndef NDEBUG
+  const uint64_t epoque_natif = Heap::write_epoch();
+#endif
   const Completion c = (construit ? e.construire : e.fn)(*this, recv, &pile_[argv], argc, *interruption_);
   switch (c.kind) {
     case Completion::Kind::Normal:
+#ifndef NDEBUG
+      // LE CROCHET DE L'ASSERT D'ÉPOQUE (force_retry_after_a_native_write_for_tests) :
+      // un natif qui a ÉCRIT voit son succès changé en Retry -- dispatch() doit tomber.
+      if (rejeu_force_ && Heap::write_epoch() != epoque_natif) {
+        rejeu_force_ = false;
+        return Step::Retry;
+      }
+#endif
       if (retour == RetourVers::Recu) {
         // UN APPEL INTERNE RENDU SANS TRAME (le précédent : entrer_eval) :
         // l'appelant RÉEXÉCUTE son instruction, pc rembobiné ici, étape intacte, et lit `recu`.
@@ -1064,7 +1086,10 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
       exception_ = c.value;
       return Step::Threw;
     case Completion::Kind::Interrupted:
-      return Step::Interrupted;   // AVANT tout effet visible (Global Constraints) : rejouée en entier
+      // AVANT tout effet visible (Global Constraints) : l'instruction sera
+      // rejouée en entier, et un effet déjà fait le serait deux fois.
+      assert(Heap::write_epoch() == epoque_natif && "un natif interrompu après une écriture sur un objet préexistant");
+      return Step::Interrupted;
     case Completion::Kind::Abort:
       return e.rejouable ? refus_du_tas() : tas_epuise();
   }
@@ -1388,6 +1413,9 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
   if (o->cell_kind() == CellKind::Arr) {
     Arr* a = static_cast<Arr*>(o);
     if (same_text(cle, atomes_[kLength])) {
+      // `length` NON INSCRIPTIBLE (le gel) : ignoré, en non strict -- AVANT la
+      // validation de la valeur (ES5.1 §8.12.5 étape 1 : [[CanPut]] d'abord).
+      if (!a->length_writable()) return Step::Next;
       // ⚠️ Un objet n'est PAS converti ici (ToNumber pourrait appeler du JS) :
       // refusé nommément, comme une longueur invalide.
       const double d = v.is_object() ? std::nan("") : primitive_en_nombre(v);
@@ -1398,6 +1426,10 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
       return Step::Next;
     }
     uint32_t i = 0;
+    // ES5.1 §15.4.5.1 étape 4.b : un indice >= length quand `length` est non
+    // inscriptible est REFUSÉ (silencieux en non strict) -- même sur une propriété
+    // propre : il n'en existe aucune à un indice >= length.
+    if (indice_de_tableau(cle, i) && i >= a->length() && !a->length_writable()) return Step::Next;
     if (indice_de_tableau(cle, i) && (i < a->dense().size() || a->find_own(cle) == nullptr)) {
       if (i >= a->dense().size() && !a->extensible()) return Step::Next;
       if (!a->put_index(heap_, i, v)) return refus_du_tas();
@@ -1417,9 +1449,13 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
     if (p->flags & kUninit)
       return lever(ErrorKind::ReferenceError, std::u16string(cle->view()) + u" n'est pas initialisé");
     if (p->flags & kWritable) {
+      Heap::note_write(o);
       p->value = v;
       // `arguments[0] = 5` change `a` : l'écriture passe AUSSI par la liaison.
-      if (Property* l = liaison_liee(o, cle)) l->value = v;
+      if (Property* l = liaison_liee(o, cle)) {
+        Heap::note_write(static_cast<Args*>(o)->env()->object());
+        l->value = v;
+      }
     }
     return Step::Next;
   }
@@ -1657,7 +1693,10 @@ Step Vm::op_set_name(Str* nom) {
           return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
         if (p->flags & kConst)
           return lever(ErrorKind::TypeError, std::u16string(nom->view()) + u" est une constante");
-        if (p->flags & kWritable) p->value = pile_[sp_ - 1];   // non inscriptible : ignoré (non strict)
+        if (p->flags & kWritable) {   // non inscriptible : ignoré (non strict)
+          Heap::note_write(o);
+          p->value = pile_[sp_ - 1];
+        }
         return Step::Next;
       }
       continue;
@@ -1700,8 +1739,13 @@ Step Vm::op_elem(Op op) {
       nombre_indice(k.as_number(), i)) {
     Arr* a = static_cast<Arr*>(o.as_obj());
     if (i < a->dense().size() && op != Op::DeleteElem) {
-      if (op == Op::GetElem) pile_[base] = a->dense()[i];
-      else a->dense()[i] = pile_[sp_ - 1], pile_[base] = pile_[sp_ - 1];
+      if (op == Op::GetElem) {
+        pile_[base] = a->dense()[i];
+      } else {
+        Heap::note_write(a);
+        a->dense()[i] = pile_[sp_ - 1];
+        pile_[base] = pile_[sp_ - 1];
+      }
       sp_ = base + 1;
       return Step::Next;
     }
@@ -1718,7 +1762,9 @@ Step Vm::op_elem(Op op) {
     // Arr sont des données ordinaires (en phase A, seuls put_index et
     // remove_index en créent, kDefaultData) : la phase B (defineProperty)
     // devra garder ce chemin. put_index échoue sans rien écrire : Retry.
-    if (op == Op::SetElem && i == a->dense().size() && a->extensible()) {
+    // ⚠️ ET `length` INSCRIPTIBLE (11c) : sinon un indice >= length est refusé
+    // (ES5.1 §15.4.5.1 étape 4.b), ce qu'ecrire() fait.
+    if (op == Op::SetElem && i == a->dense().size() && a->extensible() && a->length_writable()) {
       if (!a->put_index(heap_, i, pile_[sp_ - 1])) return refus_du_tas();
       pile_[base] = pile_[sp_ - 1];
       sp_ = base + 1;
@@ -2007,8 +2053,12 @@ Step Vm::op_for_in_prepare() {
       }
       if (!voir(atomes_[kLength], false)) return refus_du_tas();
     }
-    for (size_t i = 0; i < x->own_count(); ++i) {
-      const Property& p = x->own_at(i);
+    // UN SEUL ORDRE avec Object.keys (décision contestée n° 2 (d)) : les clés
+    // d'indice en ordre numérique, puis les autres en ordre d'insertion. Le point
+    // de coupure ne sert pas ici : `length` n'est pas énumérable.
+    size_t nb_indices = 0;
+    for (uint32_t j : x->own_keys_in_order(nb_indices)) {
+      const Property& p = x->own_at(j);
       if (!voir(p.key, (p.flags & kEnumerable) && !(p.flags & kUninit))) return refus_du_tas();
     }
   }
@@ -2153,6 +2203,7 @@ Step Vm::executer(Op op) {
       Property* p = f.env->object()->find_own(nom());
       assert(p != nullptr);
       if (p == nullptr) return lever(ErrorKind::SyntaxError, u"liaison lexicale introuvable (défaut interne)");
+      Heap::note_write(f.env->object());
       p->value = pile_[--sp_];
       p->flags = static_cast<uint8_t>(p->flags & ~kUninit);
       return Step::Next;
@@ -2393,6 +2444,7 @@ Step Vm::executer(Op op) {
       Obj* o = pile_[sp_ - 2].as_obj();
       Str* x = nom();
       if (Property* p = o->find_own(x)) {
+        Heap::note_write(o);
         p->value = pile_[sp_ - 1];
         p->getter = p->setter = Value();
         p->flags = kDefaultData;
@@ -2410,6 +2462,7 @@ Step Vm::executer(Op op) {
       const Value fn = pile_[sp_ - 1];
       const bool get = op == Op::InitGetter;
       if (Property* p = o->find_own(x)) {
+        Heap::note_write(o);
         if (!(p->flags & kAccessor)) {
           p->value = p->getter = p->setter = Value();
           p->flags = kEnumerable | kConfigurable | kAccessor;
