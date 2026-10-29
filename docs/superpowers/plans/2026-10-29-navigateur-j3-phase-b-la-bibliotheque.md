@@ -55,10 +55,10 @@ retenue par ce plan. Le reste est porté tel quel, chaque ruling à sa tâche.
    BootstrapImage&)`. Elle sert aussi la phase C (une amorce par fenêtre).
 2. **R2, la découpe — AFFINÉE.** (a) 11a est scindée : **11a** « la cellule `Box` et les
    primitives », **11b** « le répartiteur des natifs » ; les 11b à 11e du brief deviennent **11c à
-   11f**. (b) `Object.getOwnPropertyDescriptor` passe de 11c à **12a** : ES5.1 §15.2.3.3 contrôle
+   11f**. (b) `Object.getOwnPropertyDescriptor` passe de 11c à **12b** : ES5.1 §15.2.3.3 contrôle
    le TYPE de `O` (étape 1) **avant** `ToString(P)` (étape 2), et le répartiteur convertit les
    arguments avant d'entrer dans le natif — l'ordre exact exige un habillage JS. (c)
-   `String.prototype.split` passe de 11e à **12a** pour la même raison : ES5.1 §15.5.4.14 convertit
+   `String.prototype.split` passe de 11e à **12b** pour la même raison : ES5.1 §15.5.4.14 convertit
    `limit` (étape 5) **avant** `separator` (étape 8). (d) L'ordre de for-in (indices croissants
    d'abord) passe de 12b à **11c**, avec `Object.keys` : UN SEUL ordre, une seule fonction. (e) La
    fin de phase (R13) est une tâche à part, **17b** ; test262 est **17a**. (f) Le 12a du brief
@@ -245,14 +245,14 @@ utilisateur — chacune a son cas dans la tâche qui possède le code :
    11d.
 2. **`Array.prototype.push` sur un tableau gelé, et sur un tableau dont un indice est un
    accesseur** — `TypeError` sans rien écrire, et le mutateur appelé avec la bonne valeur ; le
-   chemin rapide ne doit PAS les prendre. → tâche **12b**
+   chemin rapide ne doit PAS les prendre. → tâche **12c**
    (`web_js_array_push_on_a_frozen_or_accessor_array_takes_the_generic_path`).
 3. **`JSON.parse` de 100 000 `[`, et `JSON.stringify` d'un cycle** — une `SyntaxError` nommée (et
    jamais un SIGSEGV, y compris sous ASan Debug), et une `TypeError` (jamais une boucle). → tâche
    **13**.
 4. **Un `Object.defineProperty` dont le descripteur a un `get` qui LÈVE** — l'exception remonte et
    l'objet cible est **intact** (aucune propriété posée) : le descripteur est lu EN ENTIER, en JS,
-   avant le seul appel à `%DefineOwn`. → tâche **12a**
+   avant le seul appel à `%DefineOwn`. → tâche **12b**
    (`web_js_define_property_reads_the_whole_descriptor_before_writing`).
 5. **Un natif interrompu en boucle** — `indexOf` sur 8 Mi unités avec un `Stop` qui tombe DANS le
    natif : il rend la main (`Interrupted`), la reprise rend le bon résultat, et rien n'est rejoué
@@ -1624,7 +1624,7 @@ TEST(web_js_lib_the_debug_write_epoch_counts_only_preexisting_objects) {
 **Pourquoi ici** (§12.1, colonne C++ : « pure lecture de structure ») : et parce que le gel ferme
 trois reports de la phase A — `remove_index` sous `preventExtensions`, le chemin rapide d'ajout
 face au gel, et l'orpheline `prevent_extensions` (R7). `Object.create`, `defineProperty(ies)` et
-`getOwnPropertyDescriptor` sont en **12a** (décision contestée n° 2).
+`getOwnPropertyDescriptor` sont en **12b** (décision contestée n° 2).
 
 **Files :**
 - Modify : `src/web/js/object.hpp/.cpp` (`Arr::length_writable`, `make_length_readonly`,
@@ -2209,7 +2209,7 @@ TEST(web_js_function_calls_survive_the_gc_torture) {
 ### Task 11e : `String` et `String.prototype` (colonne C++)
 
 **Pourquoi** (§12.1 : « pure manipulation de `Str` ») ; et les deux entrées n° 1 et n° 5 de la
-Review Focus vivent ici. **Hors de cette tâche** : `split` et `replace` (12a, habillages JS —
+Review Focus vivent ici. **Hors de cette tâche** : `split` et `replace` (12b, habillages JS —
 décision contestée n° 2) ; `match`, `search` et toute forme à MOTIF (satellite : refus nommé).
 
 **Files :** Create `src/web/js/natives_string.cpp`, `tests/test_web_js_string.cpp` ; Modify
@@ -3346,11 +3346,15 @@ dernière gagne.
 
 **`JSON.stringify`** = JS (§15.12.3 : `Str`, `JO`, `JA`, `toJSON`, le remplaçant fonction ou liste,
 `space` nombre ou chaîne tronqué à 10) ; la citation d'une chaîne (`Quote`) est un natif,
-`%JsonQuote(s)` (`in.poll()`, `kMaxLength` → RangeError ; un substitut ISOLÉ s'écrit tel quel —
-ES5.1 ne le transforme pas en `\uD800` : la spec dit « substituts isolés → `\uD800` littéral, comme
-ES5.1 l'exige » au §12.5, et ES5.1 §15.12.3 `Quote` ne les échappe PAS ; **vérifier le texte de
-la norme à l'implémentation et dire lequel des deux tient** — c'est une citation à éprouver, pas à
-recopier). La **détection de cycle** : une pile `stack` (liste interne de l'amorce, recherche
+`%JsonQuote(s)` (`in.poll()`, `kMaxLength` → RangeError ; un substitut ISOLÉ s'écrit **échappé**,
+`\ud800` en minuscules). ⚠️ **Ruling du contrôleur (29 octobre 2026)** : ES5.1 §15.12.3 `Quote`
+n'échappe que `"`, `\` et les unités < U+0020 — la phrase du §12.5 « comme ES5.1 l'exige » est une
+**attribution fausse**. Le comportement voulu par la spec (l'échappement) est celui d'ES2019
+(« JSON.stringify bien formé »), que tous les navigateurs actuels appliquent, et qui garde la
+sortie convertible en UTF-8 sans perte au pont. **Retenu : échapper**, avec un commentaire sur
+place qui le dit écart DÉLIBÉRÉ à ES5.1 aligné sur les navigateurs ; 17b corrige l'attribution du
+§12.5 et ajoute la ligne au §20.1. Cas : `JSON.stringify('\uD800')` rend `'"\\ud800"'`, et une
+paire valide `'\uD83D\uDE00'` s'écrit telle quelle. La **détection de cycle** : une pile `stack` (liste interne de l'amorce, recherche
 linéaire), un objet déjà présent → **TypeError** (étape 1 de `JO`/`JA`). Les morceaux s'assemblent
 par `%JoinStrings` (jamais par concaténation en boucle : 12c).
 
@@ -3395,6 +3399,18 @@ TEST(web_js_json_stringify_detects_cycles_and_follows_es51) {
   CHECK_EQ(ev(vm, u"JSON.stringify({ toJSON: function(){ return 5 } }) + JSON.stringify(NaN) + JSON.stringify(void 0)"),
            std::string("5nullundefined"));
   CHECK_EQ(ev(vm, u"var x = {}; JSON.stringify([x, x])"), std::string("[{},{}]"));   // partagé n'est PAS cyclique
+}
+
+// RULING DU CONTRÔLEUR (29 octobre) : un substitut ISOLÉ s'écrit échappé (ES2019,
+// les navigateurs) ; une PAIRE valide s'écrit telle quelle. Mesuré par longueurs
+// pour ne pas dépendre des niveaux d'échappement : `"\ud800"` = 8 unités.
+TEST(web_js_json_stringify_escapes_a_lone_surrogate_and_keeps_a_pair) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var s = JSON.stringify('\\uD800'); s.length + s.charAt(1) + s.charAt(2) + s.charAt(3)"),
+           std::string("8\\ud"));
+  CHECK_EQ(ev(vm, u"JSON.stringify('a\\uDC00b').length"), std::string("10"));
+  CHECK_EQ(ev(vm, u"JSON.stringify('\\uD83D\\uDE00').length"), std::string("4"));
 }
 
 TEST(web_js_json_survives_the_gc_torture) {
