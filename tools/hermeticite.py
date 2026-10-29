@@ -42,10 +42,12 @@ def sous_modules_non_declares(racine):
     sous-répertoire n'était mesuré par RIEN (satellite R1). Tout sous-répertoire
     de web/js ou web/bind qui porte un .cpp doit être un module de AUTORISE."""
     out = []
+    src = os.path.join(racine, "src")
     for m in ("web/js", "web/bind"):
-        for d in sorted(glob.glob(os.path.join(racine, "src", m, "*", ""))):
-            rel = os.path.relpath(d, os.path.join(racine, "src")).replace(os.sep, "/").rstrip("/")
-            if glob.glob(os.path.join(d, "*.cpp")) and rel not in AUTORISE:
+        # os.walk : TOUTE la profondeur (src/web/js/regex/sub/w.cpp, passe 1).
+        for d, _sous, fs in sorted(os.walk(os.path.join(src, m))):
+            rel = os.path.relpath(d, src).replace(os.sep, "/")
+            if any(f.endswith(".cpp") for f in fs) and rel not in AUTORISE:
                 out.append(rel)
     return out
 
@@ -90,7 +92,9 @@ def verifier(racine, module):
         for chemin in d:
             if chemin.startswith("src/"):
                 mesure += 1
-            if not chemin.startswith("src/web/"):
+            # ⚠️ web/js/regex : « de src/ » (contrainte du satellite), pas « de
+            # src/web/ » -- la feuille n'atteint rien de common/, render/, ...
+            if not chemin.startswith("src/" if module == "web/js/regex" else "src/web/"):
                 continue
             if not any(re.search(p, chemin) for p in AUTORISE[module]):
                 fautes.append((os.path.relpath(cpp, racine), chemin))
@@ -112,6 +116,8 @@ def essai():
     try:
         for d in ("src/web/dom", "src/web/js", "src/web/js/regex", "src/web/bind", "src/web/engine"):
             os.makedirs(os.path.join(racine, d))
+        os.makedirs(os.path.join(racine, "src/common"))
+        open(os.path.join(racine, "src/common/x.hpp"), "w").close()
         for h in ("web/dom/host.hpp", "web/engine/interrupt.hpp", "web/js/heap.hpp", "web/js/casse.hpp"):
             open(os.path.join(racine, "src", h), "w").close()
         with open(os.path.join(racine, "src/web/js/a.cpp"), "w") as f:
@@ -124,6 +130,8 @@ def essai():
             f.write('#include "web/js/heap.hpp"\n')
         with open(os.path.join(racine, "src/web/js/regex/d.cpp"), "w") as f:
             f.write('#include "web/js/casse.hpp"\n')
+        with open(os.path.join(racine, "src/web/js/regex/f.cpp"), "w") as f:
+            f.write('#include "common/x.hpp"\n')
         import io
         import contextlib
         sortie = io.StringIO()
@@ -138,6 +146,9 @@ def essai():
             ok = False
         if "c.cpp atteint" not in texte:
             print("ECHEC DE L'EPREUVE : c.cpp (web/js/heap.hpp) n'est PAS ressorti")
+            ok = False
+        if "f.cpp atteint" not in texte:
+            print("ECHEC DE L'EPREUVE : f.cpp (common/x.hpp, hors web/) n'est PAS ressorti")
             ok = False
         if "d.cpp atteint" in texte:
             print("ECHEC DE L'EPREUVE : d.cpp (casse.hpp seul) refuse A TORT")
@@ -177,12 +188,18 @@ def essai():
         os.makedirs(os.path.join(racine, "src/web/js/autre"))
         with open(os.path.join(racine, "src/web/js/autre/e.cpp"), "w") as f:
             f.write("")
+        os.makedirs(os.path.join(racine, "src/web/js/regex/sub"))
+        with open(os.path.join(racine, "src/web/js/regex/sub/w.cpp"), "w") as f:
+            f.write("")
         sortie2 = io.StringIO()
         with contextlib.redirect_stdout(sortie2):
             rc_main = main(["--racine", racine])
         if rc_main == 0 or "src/web/js/autre" not in sortie2.getvalue():
             print("ECHEC DE L'EPREUVE : un sous-repertoire non declare (web/js/autre) ne fait pas "
                   "rendre main() non nul en le nommant (rc=%d)" % rc_main)
+            ok = False
+        if "src/web/js/regex/sub" not in sortie2.getvalue():
+            print("ECHEC DE L'EPREUVE : src/web/js/regex/sub/w.cpp (2 niveaux) n'est pas nomme")
             ok = False
         if not ok:
             print(texte)

@@ -185,6 +185,13 @@ def couche(chemin_relatif):
     return parts[0]
 
 
+def _relatif(inc):
+    """Un segment ".." OU "." : « web/js/./regex/regex.hpp » est le même fichier
+    que « web/js/regex/regex.hpp », mais couche() y lit la couche "web/js" et
+    l'arête était jetée par le filtre de couche identique (revue R1, passe 1)."""
+    return ".." in inc.split("/") or "." in inc.split("/")
+
+
 def scan(racine):
     """Toutes les arêtes (fichier, couche_source, couche_incluse, include)
     que portent les `#include "..."` de src/, source et destination
@@ -222,7 +229,7 @@ def scan(racine):
                 # garde l'include tel qu'écrit pour refus(), mais un ".." ne
                 # passe JAMAIS le filtre de couche identique.
                 c_vers = couche(inc)
-                if c_de != c_vers or ".." in inc.split("/"):
+                if c_de != c_vers or _relatif(inc):
                     aretes.append((rel, c_de, c_vers, inc))
     # ⚠️ TROU N° 2 : tests/ ÉTAIT HORS DE PORTÉE. Seuls les tests/test_web_js*.cpp
     # sont balayés (test_web_bind*.cpp a le droit de tout voir), sous la couche
@@ -283,9 +290,11 @@ def _js_interdit(a, b):
 
 def _regex_interdit(a, b):
     """§25.1 : web/js/regex est une FEUILLE -- de web/, elle ne voit que trois
-    en-têtes de web/js et interrupt.hpp (EN_TETES) ; et seul web/js l'inclut
+    en-têtes de web/js et interrupt.hpp (EN_TETES), et de src/ rien du tout ; et seul web/js l'inclut
     (web/bind passe par la façade, les tests aussi : _test_js_interdit)."""
-    if a == "web/js/regex" and b.startswith("web/") and b not in ("web/js", "web/engine"):
+    # ⚠️ PAS DE `b.startswith("web/")` : la contrainte du satellite dit « de src/ »,
+    # et la feuille n'inclut rien d'autre (common/, render/, ...) non plus.
+    if a == "web/js/regex" and b not in ("web/js", "web/engine"):
         return True
     return b == "web/js/regex" and a != "web/js"
 
@@ -356,7 +365,7 @@ def refus(aretes):
     for f, a, b, inc in aretes:
         if (a, b) in EXEMPTE:
             continue
-        if ".." in inc.split("/"):
+        if _relatif(inc):
             # ⚠️ UN INCLUDE RELATIF EST REFUSÉ SANS EXAMEN, ET C'EST LA SEULE
             # RÉPONSE HONNÊTE : `couche()` déduit la couche du CHEMIN, et
             # "../engine/page.hpp" n'en a pas -- elle rendait `".."`, une
@@ -476,6 +485,19 @@ def essai():
         # ... et elle n'est incluse QUE par web/js (le pont passe par web/js/js.hpp).
         ("src/web/bind/faux.cpp", "web/bind", "web/js/regex", "web/js/regex/regex.hpp",
          "arete interdite"),
+        # Revue R1, passe 1 : la clause ENTRANTE de _regex_interdit doit avoir un
+        # positif que _bind_interdit n'attrape pas (web/dom -> la feuille).
+        ("src/web/dom/faux.cpp", "web/dom", "web/js/regex", "web/js/regex/regex.hpp",
+         "arete interdite"),
+        # ... l'entree EN_TETES de web/engine (page.hpp est hors table)...
+        ("src/web/js/regex/faux.cpp", "web/js/regex", "web/engine", "web/engine/page.hpp",
+         "en-tete hors table (R-C1)"),
+        # ... la feuille ne voit rien de src/ hors de web/ ("de src/", pas "de web/")...
+        ("src/web/js/regex/faux.cpp", "web/js/regex", "common", "common/overloaded.hpp",
+         "arete interdite"),
+        # ... et l'orthographe "." est refusee comme "..".
+        ("src/web/js/faux.cpp", "web/js", "web/js", "web/js/./regex/regex.hpp",
+         "include relatif : couche indeterminable"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
@@ -548,6 +570,10 @@ def essai_disque():
         # le correctif de couche() (un tuple en memoire porte deja sa couche).
         with open(os.path.join(racine, "src/web/js/regex/faux.cpp"), "w") as f:
             f.write('#include "web/js/heap.hpp"\n')
+        with open(os.path.join(racine, "src/web/js/regex/faux_common.cpp"), "w") as f:
+            f.write('#include "common/overloaded.hpp"\n')
+        with open(os.path.join(racine, "src/web/js/faux_point.cpp"), "w") as f:
+            f.write('#include "web/js/./regex/regex.hpp"\n')
         with open(os.path.join(racine, "tests/test_web_js_faux.cpp"), "w") as f:
             f.write('#include "web/dom/document.hpp"\n')
         aretes, _n = scan(racine)
@@ -555,7 +581,8 @@ def essai_disque():
         # ⚠️ scan() rend les chemins de src/ RELATIFS À src/ ("web/js/faux.cpp",
         # le format historique de la sortie --strict) et ceux de tests/
         # relatifs à la RACINE. Le brief écrivait "src/web/js/faux.cpp" : faux.
-        attendus = {"web/js/faux.cpp", "tests/test_web_js_faux.cpp", "web/js/regex/faux.cpp"}
+        attendus = {"web/js/faux.cpp", "tests/test_web_js_faux.cpp", "web/js/regex/faux.cpp",
+                   "web/js/regex/faux_common.cpp", "web/js/faux_point.cpp"}
         trouves = {f for f, *_r in v}
         if trouves != attendus:
             print("ECHEC DE L'EPREUVE SUR DISQUE : attendu %s, obtenu %s"
