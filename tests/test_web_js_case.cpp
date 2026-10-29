@@ -27,6 +27,10 @@ TEST(web_js_case_maps_beyond_ascii) {
   CHECK_EQ(min(u"Ǆǅ"), std::string("ǆǆ"));   // Ǆ ǅ -> ǆ ǆ
   CHECK_EQ(maj(u"ǅ"), std::string("Ǆ"));
   CHECK_EQ(maj(u"āă"), std::string("ĀĂ"));   // une plage À PAS 2
+  // L'AUTRE moitié de l'alternance n'a pas de mapping dans ce sens : sans le pas,
+  // Ā (U+0100) deviendrait ÿ (U+00FF), la source juste avant la plage.
+  CHECK_EQ(maj(u"ĀĂ"), std::string("ĀĂ"));
+  CHECK_EQ(min(u"āă"), std::string("āă"));
 }
 
 TEST(web_js_case_applies_the_unconditional_expansions) {
@@ -58,6 +62,10 @@ TEST(web_js_case_canonicalize_has_its_two_clauses) {
   CHECK(canonicaliser(u'K') == u'K');   // K (Kelvin) : déjà majuscule
   CHECK(canonicaliser(u'ß') == u'ß');   // ß : majuscule de DEUX unités
   CHECK(canonicaliser(u'1') == u'1');
+  // Majuscule de DEUX unités dont la première est >= 128 : seule la clause
+  // « longueur != 1 » les retient (ß, dont la première unité est S, passe par l'autre).
+  CHECK(canonicaliser(u'ŉ') == u'ŉ');   // ŉ -> ʼN
+  CHECK(canonicaliser(u'ΐ') == u'ΐ');   // ΐ -> Ϊ́ (3 unités)
 }
 
 TEST(web_js_case_is_bounded_and_interruptible) {
