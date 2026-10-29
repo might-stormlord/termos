@@ -33,9 +33,9 @@ struct Property {
 class Obj : public Cell {
  public:
   [[nodiscard]] Obj* prototype() const { return proto_; }
-  void set_prototype(Obj* p) { proto_ = p; }
+  void set_prototype(Obj* p);  // compte l'époque Debug (object.cpp)
   [[nodiscard]] bool extensible() const { return extensible_; }
-  void prevent_extensions() { extensible_ = false; }
+  void prevent_extensions();   // compte l'époque Debug (object.cpp)
 
   // RECHERCHE DE PROPRIÉTÉ PROPRE. Par pointeur si les deux clés sont
   // internées, par contenu sinon -- les clés CALCULÉES ne sont jamais
@@ -153,7 +153,9 @@ enum class FunForm : uint8_t {
   Script,        // gabarit d'un Chunk + chaîne de portée
   Intrinsic,     // reconnue par le RÉPARTITEUR, qui pousse lui-même la trame (§12.1) ;
                  // ni chunk, ni gabarit, ni portée
-  // Native, Bound, ForeignMethod en phases B et C -- chacune AVEC son producteur.
+  Native,        // une ligne de kNatives (native.hpp) : appelée par Vm::appeler_natif,
+                 // qui convertit ses opérandes AVANT (§9.5) ; ni chunk, ni gabarit, ni portée
+  // Bound (11d) et ForeignMethod (phase C) -- chacune AVEC son producteur.
 };
 enum class IntrinsicId : uint8_t { Eval };   // Function, call, apply : phase B (§12.1)
 
@@ -171,6 +173,8 @@ class Fun final : public Obj {
   [[nodiscard]] Env* scope() const { return scope_; }
   // FLÉCHÉE : `this` LEXICAL, capturé à la création (Closure).
   [[nodiscard]] const Value& lexical_this() const { return this_lexical_; }
+  // PRÉCONDITION form() == FunForm::Native : le rang de sa ligne dans kNatives.
+  [[nodiscard]] uint16_t native_index() const { return natif_; }
 
  private:
   friend class Heap;
@@ -180,9 +184,13 @@ class Fun final : public Obj {
   Fun(Obj* proto, IntrinsicId id)
       : Obj(CellKind::Fun, proto), form_(FunForm::Intrinsic), intrinsic_(id), chunk_(nullptr),
         gabarit_(0), scope_(nullptr) {}
+  Fun(Obj* proto, uint16_t natif)
+      : Obj(CellKind::Fun, proto), form_(FunForm::Native), natif_(natif), chunk_(nullptr),
+        gabarit_(0), scope_(nullptr) {}
   ~Fun() = default;   // privé : seul Heap détruit
   FunForm form_;
   IntrinsicId intrinsic_ = IntrinsicId::Eval;
+  uint16_t natif_ = 0;
   Chunk* chunk_;
   uint32_t gabarit_;
   Env* scope_;
@@ -206,7 +214,7 @@ class Args final : public Obj {
  public:
   [[nodiscard]] Env* env() const { return env_; }
   [[nodiscard]] const std::vector<Str*>& mapped() const { return mapped_; }
-  void unmap(size_t i) { if (i < mapped_.size()) mapped_[i] = nullptr; }
+  void unmap(size_t i);   // compte l'époque Debug (object.cpp)
  private:
   friend class Heap;
   Args(Obj* proto, Env* env) : Obj(CellKind::Args, proto), env_(env) {}

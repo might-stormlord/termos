@@ -120,6 +120,46 @@ const Str* chaine_de_box(const Obj* o) {
   return b->box_class() == BoxClass::String ? b->primitive_value().as_str() : nullptr;
 }
 
+// LE CONTRÔLE DE TYPE DU RECEVEUR D'UN NATIF (Verif, native.hpp) : une
+// primitive du bon type, ou une Box de la bonne classe. Pur.
+bool verifie(const Value& v, Verif w) {
+  auto boite = [&v](BoxClass k) {
+    return v.js_type() == Type::Object && v.as_obj()->cell_kind() == CellKind::Box &&
+           static_cast<const Box*>(v.as_obj())->box_class() == k;
+  };
+  switch (w) {
+    case Verif::Aucune: return true;
+    case Verif::Nombre: return v.is_number() || boite(BoxClass::Number);
+    case Verif::Chaine: return v.is_string() || boite(BoxClass::String);
+    case Verif::Booleen: return v.is_bool() || boite(BoxClass::Boolean);
+    case Verif::Date: return boite(BoxClass::Date);
+    case Verif::Fonction: return est_fonction(v);
+  }
+  return false;
+}
+
+std::u16string nom_de_verif(Verif w) {
+  switch (w) {
+    case Verif::Aucune: break;
+    case Verif::Nombre: return u"un nombre";
+    case Verif::Chaine: return u"une chaîne";
+    case Verif::Booleen: return u"un booléen";
+    case Verif::Date: return u"une date";
+    case Verif::Fonction: return u"une fonction";
+  }
+  return u"une valeur";
+}
+
+// « Number.prototype.toPrecision » : le porteur tel qu'un message l'affiche,
+// puis le nom. Un natif sans porteur affiché (Global, Special, Intrinseque)
+// garde son nom seul ; Function.prototype (Special, sans nom) a le sien.
+std::u16string nom_complet(const NativeEntry& e) {
+  const std::u16string_view porteur = kNomsDePorteurs[static_cast<size_t>(e.porteur)].affiche;
+  if (e.id == NativeId::FunctionPrototype) return u"Function.prototype";
+  if (porteur.empty()) return std::u16string(e.nom);
+  return std::u16string(porteur) + u"." + std::u16string(e.nom);
+}
+
 }  // namespace
 
 // CE QUE trouver() REND : `prop` est nul pour une propriété VIRTUELLE d'un
@@ -150,10 +190,13 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   if (naufrage_) return;
   intr_.object_proto = heap_.new_object(nullptr);
   if (intr_.object_proto == nullptr) { naufrage_ = true; return; }
-  intr_.function_proto = heap_.new_object(intr_.object_proto);
+  // Function.prototype est « itself a Function object … returns undefined »
+  // (ES5.1 §15.3.4) : un NATIF, de `length` 0 (posée dans le test ci-dessous).
+  intr_.function_proto = heap_.new_native(intr_.object_proto, NativeId::FunctionPrototype);
   intr_.array_proto = heap_.new_array(intr_.object_proto);   // ES5.1 §15.4.4 : un tableau
   global_ = heap_.new_object(intr_.object_proto);
-  if (intr_.function_proto == nullptr || intr_.array_proto == nullptr || global_ == nullptr) {
+  if (intr_.function_proto == nullptr || intr_.array_proto == nullptr || global_ == nullptr ||
+      !intr_.function_proto->add_own(heap_, atomes_[kLength], Value::number(0), 0)) {
     naufrage_ = true;
     return;
   }
@@ -211,6 +254,52 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
     }
     intr_.error_proto[i] = p;
   }
+  // LES PORTEURS QUI EXISTENT DÉJÀ, AVANT L'INSTALLATEUR. ⚠️ Chaque tâche qui
+  // crée un objet porteur le range ICI de même : Math (11f), Json (13),
+  // DateProto (14), Console (15). Les `…Ctor` sont remplis par l'installateur.
+  porteurs_[static_cast<size_t>(Porteur::Global)] = global_;
+  porteurs_[static_cast<size_t>(Porteur::ObjectProto)] = intr_.object_proto;
+  porteurs_[static_cast<size_t>(Porteur::FunctionProto)] = intr_.function_proto;
+  porteurs_[static_cast<size_t>(Porteur::ArrayProto)] = intr_.array_proto;
+  porteurs_[static_cast<size_t>(Porteur::StringProto)] = intr_.string_proto;
+  porteurs_[static_cast<size_t>(Porteur::NumberProto)] = intr_.number_proto;
+  porteurs_[static_cast<size_t>(Porteur::BooleanProto)] = intr_.boolean_proto;
+  if (!installer_natifs()) naufrage_ = true;
+}
+
+// L'INSTALLATEUR (§9.5) : une Fun par ligne de kNatives posée quelque part,
+// sa `length` (ni inscriptible, ni énumérable, ni configurable, §12.9), et la
+// propriété sur son porteur -- inscriptible, configurable, NON énumérable
+// (ES5.1 §15, introduction). Un constructeur (`definit`) devient le porteur de
+// ses statiques, et le lien constructeur <-> prototype est posé
+// (kLiensDeConstructeurs). ⚠️ « Allouer d'abord » ne s'impose pas ici : le
+// constructeur de la Vm n'est pas une instruction, un échec rend la Vm
+// naufragée (tout eval() avorte).
+bool Vm::installer_natifs() {
+  for (const NativeEntry& e : kNatives) {
+    if (e.porteur == Porteur::Aucun || e.porteur == Porteur::Special || e.porteur == Porteur::Intrinseque)
+      continue;
+    Obj* porteur = porteurs_[static_cast<size_t>(e.porteur)];
+    assert(porteur != nullptr && "un porteur rangé APRÈS installer_natifs()");
+    Fun* f = heap_.new_native(intr_.function_proto, e.id);
+    Str* nom = heap_.intern(e.nom);
+    if (f == nullptr || nom == nullptr ||
+        !f->add_own(heap_, atomes_[kLength], Value::number(e.arite), 0))
+      return false;
+    assert(porteur->find_own(nom) == nullptr && "deux natifs sous le même nom");
+    if (!porteur->add_own(heap_, nom, Value::function(f), kWritable | kConfigurable)) return false;
+    if (e.definit == Porteur::Aucun) continue;
+    porteurs_[static_cast<size_t>(e.definit)] = f;
+    for (const LienDeConstructeur& l : kLiensDeConstructeurs) {
+      if (l.ctor != e.definit) continue;
+      Obj* proto = porteurs_[static_cast<size_t>(l.proto)];
+      assert(proto != nullptr);
+      if (!f->add_own(heap_, atomes_[kPrototype], objet(proto), 0) ||
+          !proto->add_own(heap_, atomes_[kConstructor], Value::function(f), kWritable | kConfigurable))
+        return false;
+    }
+  }
+  return true;
 }
 
 Vm::~Vm() { heap_.remove_root_source(this); }
@@ -240,6 +329,7 @@ void Vm::trace_roots(Tracer& t) {
   t.trace(intr_.number_proto);
   t.trace(intr_.boolean_proto);
   for (Obj* p : intr_.error_proto) t.trace(p);
+  for (Obj* p : porteurs_) t.trace(p);
   t.trace(programme_);
   for (Str* a : atomes_) t.trace(a);
 }
@@ -542,6 +632,10 @@ Step Vm::dispatch(Interrupt& in) {
       if (x.as_cell() != nullptr) return x.as_cell() == y.as_cell();
       return same_value(x, y);
     };
+    // L'ÉPOQUE (R6, heap.hpp) : une cellule née APRÈS cette marque est neuve ;
+    // une écriture sur une plus ancienne fait bouger l'époque.
+    Heap::mark_instruction_start();
+    const uint64_t epoque_avant = Heap::write_epoch();
 #endif
     const Step st = executer(op);
     if (st != Step::Retry) rejeu_ = false;   // une instruction neuve a droit à son rejeu
@@ -557,6 +651,9 @@ Step Vm::dispatch(Interrupt& in) {
                sp_ == sp_avant && "Retry après un effet visible");
         assert(meme_valeur(exception_, exception_avant) && "Retry : exception_ modifiée");
         assert(trames_.back().env == env_avant && "Retry : l'environnement de la trame a changé");
+        // ALLOUER D'ABORD, ÉCRIRE ENSUITE (R6) : aucun mutateur n'a touché un
+        // objet qui existait avant l'instruction -- sinon le rejeu le REJOUERAIT.
+        assert(Heap::write_epoch() == epoque_avant && "Retry après une écriture sur un objet préexistant");
         trames_.back().pc = pc_instr;
         break;
       case Step::Next:
@@ -858,9 +955,198 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
         case IntrinsicId::Eval: return entrer_eval(argv, argc, false, retour, dest);
       }
       break;
+    case FunForm::Native:
+      // ⚠️ L'INVARIANT DE `Pile` : l'appel vient de Call, dont la pile est
+      // [fn][this][args] (op_appel) -- le receveur est la case `argv - 1`, et les
+      // opérandes sont des cases de l'instruction. Recu (un appel interne) : le
+      // receveur est une valeur, les arguments des cases de l'APPELANT.
+      return appeler_natif(f, this_v, retour == RetourVers::Pile ? argv - 1 : kHorsPile, argv, argc,
+                           retour == RetourVers::Pile, retour, dest);
   }
   assert(false && "forme de fonction inconnue");
   return tas_epuise();
+}
+
+// L'APPEL D'UN NATIF (§9.5). Le receveur est dans la case `this_slot` (ou, si
+// kHorsPile, la valeur `this_v`), les arguments dans [argv, argv+argc) : des
+// CASES DE L'INSTRUCTION, au-dessous de sp_, si `operandes_en_place` -- sinon
+// des cases de l'appelant (Recu) ou recopiées au-dessus de sp_ (dépliage, 11d).
+//
+// DANS CET ORDRE, et c'est l'ordre que chaque intégrée vérifie contre ES5.1 :
+//  1. le contrôle de type du receveur (Verif) -- pur ;
+//  2. la conversion du receveur, puis de chaque argument, EN PLACE dans sa
+//     case : une conversion faite survit à un Pushed, un Retry, un Interrupted
+//     (état partiel SÛR (a) du §9.2) et la réexécution la SAUTE -- une
+//     primitive déjà au bon type n'est pas reconvertie ;
+//  3. le natif, qui ne voit que des valeurs converties et ne peut pas appeler de JS.
+// ⚠️ UN NATIF REÇOIT LE `this` BRUT : push_frame remplace un this nul par le
+// global (§10.4.3, code de FONCTION) ; une intégrée ne le fait pas
+// (`String.prototype.trim.call(null)` lève).
+Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, uint32_t argc,
+                       bool operandes_en_place, RetourVers retour, uint32_t dest) {
+  const NativeEntry& e = kNatives[f->native_index()];
+  const bool construit = retour == RetourVers::Construit;
+  if (construit && e.construire == nullptr)
+    return lever(ErrorKind::TypeError, nom_complet(e) + u" n'est pas un constructeur");
+  const Value self = this_slot == kHorsPile ? this_v : pile_[this_slot];
+  if (!construit && e.receveur_verifie != Verif::Aucune && !verifie(self, e.receveur_verifie))
+    return lever(ErrorKind::TypeError, nom_complet(e) + u" exige " + nom_de_verif(e.receveur_verifie));
+  auto exige_js = [](const Value& v, Coerce c) {
+    return v.is_object() && (c == Coerce::ToString || c == Coerce::ToNumber);
+  };
+  auto spec = [&e](uint32_t i) { return i < e.arguments.size() ? e.arguments[i] : e.reste; };
+  // HORS PLACE : un APPEL INTERNE (accesseur, valueOf/toString). Le receveur est
+  // une valeur, et les arguments sont des cases de l'APPELANT -- la valeur d'un
+  // `o.x = v` que SetProp laisse comme résultat : les convertir sous lui
+  // changerait `(o.x = 5) + ''` en silence. Ils sont RECOPIÉS au-dessus de sp_
+  // (aucune collecte dans une instruction : ces cases n'ont pas à être tracées),
+  // SANS toucher sp_ ni l'étape de l'appelant, et seules les conversions SANS
+  // JavaScript y sont permises (convertir_sans_js : pure, rend Next, Threw ou Retry).
+  // Même régime pour un appel DÉPLIÉ (11d : bind, apply) dont les opérandes ne
+  // sont plus des cases de l'instruction : ses arguments sont déjà au-dessus de sp_.
+  // ⚠️ PAS `this_slot == kHorsPile` : `CallIntrinsic` (12a) a un receveur hors pile
+  // et des arguments EN PLACE -- `%ToString(objet)` doit y tourner du JS, par trame.
+  if (!operandes_en_place && !construit) {
+    bool js = exige_js(self, e.receveur);
+    for (uint32_t i = 0; i < argc && !js; ++i) js = exige_js(pile_[argv + i], spec(i));
+    // ⚠️ RETIRÉ PAR LA TÂCHE 11d (le tremplin, qui donne à l'appel une pile à lui) :
+    // refus NOMMÉ et temporaire.
+    if (js) return lever(ErrorKind::TypeError, u"conversion d'un appel interne vers un natif : arrive avec le tremplin (11d)");
+    if (sp_ + 1 + argc + 64 >= kMaxStack) return echec_empile(Empile::Profondeur);
+    // À REBOURS : après un bind, argv peut valoir sp_ (les cases se chevauchent).
+    for (uint32_t i = argc; i-- > 0;) pile_[sp_ + 1 + i] = pile_[argv + i];
+    pile_[sp_] = self;
+    this_slot = sp_;
+    argv = sp_ + 1;
+    if (e.receveur != Coerce::None) {
+      const Step st = convertir_sans_js(pile_[this_slot], e.receveur, true);
+      if (st != Step::Next) return st;
+    }
+    for (uint32_t i = 0; i < argc; ++i) {
+      if (spec(i) == Coerce::None) continue;
+      const Step st = convertir_sans_js(pile_[argv + i], spec(i), false);
+      if (st != Step::Next) return st;
+    }
+  } else {
+    // EN PLACE : les cases de l'instruction (Call : [fn][this][args] ; New et
+    // CallIntrinsic : [args], sans case de receveur). Dans l'ordre, chacune
+    // reprenable à son étape. Un receveur HORS PILE n'est jamais converti : une
+    // intrinsèque (porteur Intrinseque) a `receveur = Coerce::None`.
+    assert(this_slot != kHorsPile || construit || e.receveur == Coerce::None);
+    if (!construit && this_slot != kHorsPile && e.receveur != Coerce::None) {
+      const Step st = convertir_operande(0, this_slot, e.receveur, true);
+      if (st != Step::Next) return st;
+    }
+    for (uint32_t i = 0; i < argc; ++i) {
+      if (spec(i) == Coerce::None) continue;
+      const Step st = convertir_operande(1 + i, argv + i, spec(i), false);
+      if (st != Step::Next) return st;
+    }
+  }
+  // 3. LE NATIF. Aucune collecte ne tombe dans une instruction (§9.2) : argv
+  // pointe dans pile_, taille fixe, jamais réallouée (§9.1).
+  const Value recv = (this_slot == kHorsPile || construit) ? this_v : pile_[this_slot];
+  ++natifs_[f->native_index()];
+  const Completion c = (construit ? e.construire : e.fn)(*this, recv, &pile_[argv], argc, *interruption_);
+  switch (c.kind) {
+    case Completion::Kind::Normal:
+      if (retour == RetourVers::Recu) {
+        // UN APPEL INTERNE RENDU SANS TRAME (le précédent : entrer_eval) :
+        // l'appelant RÉEXÉCUTE son instruction, pc rembobiné ici, étape intacte, et lit `recu`.
+        trames_.back().recu = c.value;
+        trames_.back().pc = ip_;
+        return Step::Returned;
+      }
+      pile_[dest] = c.value;
+      sp_ = dest + 1;
+      return Step::Next;
+    case Completion::Kind::Throw:
+      exception_ = c.value;
+      return Step::Threw;
+    case Completion::Kind::Interrupted:
+      return Step::Interrupted;   // AVANT tout effet visible (Global Constraints) : rejouée en entier
+    case Completion::Kind::Abort:
+      return e.rejouable ? refus_du_tas() : tas_epuise();
+  }
+  return tas_epuise();
+}
+
+// LA CONVERSION EN PLACE DE L'OPÉRANDE `k` d'un natif (§9.4), dans la case
+// `slot`. Ses étapes sont [5k, 5k+4] : to_primitive lit son étape LOCALE par
+// `etape % 5` et sa base par `etape - locale` -- c'est pourquoi chaque
+// opérande occupe exactement cinq étapes. `etape >= 5(k+1)` : déjà converti
+// lors d'une exécution précédente de la MÊME instruction -- sauté.
+Step Vm::convertir_operande(uint32_t k, uint32_t slot, Coerce c, bool receveur) {
+  {
+    Frame& f = trames_.back();
+    f.etape = std::max(f.etape, kEtapesConversion * k);
+    if (f.etape >= kEtapesConversion * (k + 1)) return Step::Next;
+  }
+  const Value v = pile_[slot];
+  switch (c) {
+    case Coerce::None: break;
+    case Coerce::ToString:
+    case Coerce::ToNumber: {
+      if (receveur && c == Coerce::ToString && v.is_nullish())   // CheckObjectCoercible
+        return lever(ErrorKind::TypeError, u"le receveur ne peut pas être " + decrire(v));
+      if (!receveur && v.is_undefined()) break;   // laissé au natif (native.hpp, Coerce)
+      if (v.is_object()) {
+        // Du JavaScript peut tourner : Pushed (la réexécution reprendra à
+        // l'étape que to_primitive a notée), Threw, Retry -- rendus tels quels.
+        const Step st = to_primitive(slot, c == Coerce::ToString);
+        if (st != Step::Next) return st;
+      }
+      const Value p = pile_[slot];
+      if (c == Coerce::ToString) {
+        Str* str = en_chaine(p);
+        if (str == nullptr) return refus_du_tas();
+        pile_[slot] = Value::string(str);
+      } else {
+        pile_[slot] = Value::number(primitive_en_nombre(p));
+      }
+      break;
+    }
+    case Coerce::ToObject: {
+      if (v.is_nullish()) return lever(ErrorKind::TypeError, decrire(v) + u" ne peut pas être converti en objet");
+      if (v.is_object()) break;
+      Box* b = envelopper(v);
+      if (b == nullptr) return refus_du_tas();
+      pile_[slot] = Value::object(b);
+      break;
+    }
+  }
+  trames_.back().etape = kEtapesConversion * (k + 1);
+  return Step::Next;
+}
+
+// LA MÊME TABLE, SANS JAVASCRIPT ET SANS ÉTAPE : un appel HORS PLACE (Recu,
+// dépliage) n'a pas d'étape à lui. PRÉCONDITION : pas un objet sous ToString ni
+// ToNumber (appeler_natif l'a refusé avant).
+Step Vm::convertir_sans_js(Value& v, Coerce c, bool receveur) {
+  assert(!(v.is_object() && (c == Coerce::ToString || c == Coerce::ToNumber)));
+  switch (c) {
+    case Coerce::None: break;
+    case Coerce::ToString:
+      if (receveur && v.is_nullish())   // CheckObjectCoercible
+        return lever(ErrorKind::TypeError, u"le receveur ne peut pas être " + decrire(v));
+      if (!receveur && v.is_undefined()) break;
+      if (Str* str = en_chaine(v)) v = Value::string(str);
+      else return refus_du_tas();
+      break;
+    case Coerce::ToNumber:
+      if (!receveur && v.is_undefined()) break;
+      v = Value::number(primitive_en_nombre(v));
+      break;
+    case Coerce::ToObject: {
+      if (v.is_nullish()) return lever(ErrorKind::TypeError, decrire(v) + u" ne peut pas être converti en objet");
+      if (v.is_object()) break;
+      Box* b = envelopper(v);
+      if (b == nullptr) return refus_du_tas();
+      v = Value::object(b);
+      break;
+    }
+  }
+  return Step::Next;
 }
 
 // L'EVAL, DIRECT OU INDIRECT (ES5.1 §15.1.2.1, §10.4.2). Une non-chaîne est
@@ -1604,10 +1890,22 @@ Step Vm::op_appel(Op op, uint32_t argc) {
   if (!nouveau) {
     return appeler(f, pile_[base + 1], base + 2, argc, RetourVers::Pile, base);
   } else {
-    // Une intrinsèque n'a pas de [[Construct]] (ES5.1 §15 : « sauf mention
-    // contraire »), et `eval` n'en a pas.
-    if (f->form() != FunForm::Script)
-      return lever(ErrorKind::TypeError, u"`eval` n'est pas un constructeur");
+    // SWITCH EXHAUSTIF sur la forme : une intrinsèque n'a pas de [[Construct]]
+    // (ES5.1 §15 : « sauf mention contraire »), et `eval` n'en a pas ; un natif
+    // le porte dans sa ligne (`construire`), que appeler_natif consulte.
+    switch (f->form()) {
+      case FunForm::Script: break;
+      case FunForm::Intrinsic:
+        switch (f->intrinsic()) {
+          case IntrinsicId::Eval: return lever(ErrorKind::TypeError, u"`eval` n'est pas un constructeur");
+        }
+        return lever(ErrorKind::TypeError, u"cette intrinsèque n'est pas un constructeur");
+      case FunForm::Native:
+        // [F][args] : aucune case de receveur ; le natif fabrique son objet
+        // lui-même (`this_v` indéfini) -- jamais F.prototype lu (ES5.1 §15.7.2.1).
+        return appeler_natif(f, Value(), kHorsPile, base + 1, argc, /*operandes_en_place*/ true,
+                             RetourVers::Construit, base);
+    }
     if (f->chunk()->gabarits[f->gabarit()].flags & kFunArrow)
       return lever(ErrorKind::TypeError, u"une fonction fléchée n'est pas un constructeur");
     const Trouve t = trouver(f, atomes_[kPrototype], false);

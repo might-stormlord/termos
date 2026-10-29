@@ -487,7 +487,12 @@ TEST(web_js_vm_coerces_the_left_operand_of_in_and_computed_keys) {
            std::string("3"));
   CHECK_EQ(ev(vm, u"'a' in 1"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"var t = { toString: function(){ return 'T' } }; `x${t}y`"), std::string("xTy"));
-  CHECK_EQ(ev(vm, u"var o = {}; o + ''"), std::string("THROW"));   // phase A : Object.prototype est VIDE
+  // RÉÉCRIT EN PHASE B (11b) : Object.prototype.toString existe, `{} + ''` vaut
+  // « [object Object] » (en phase A, Object.prototype était VIDE et le cas
+  // attendait THROW). L'intention d'origine -- une conversion sans méthode
+  // appelable lève -- est gardée par un objet dont les deux sont masquées.
+  CHECK_EQ(ev(vm, u"var o = {}; o + ''"), std::string("[object Object]"));
+  CHECK_EQ(ev(vm, u"var o = { toString: 1, valueOf: 1 }; o + ''"), std::string("THROW"));
 }
 
 // §19.1 : une erreur porte son message ET sa ligne ; la SyntaxError d'une
@@ -1171,16 +1176,22 @@ bool leve(Heap& h, Vm& vm, std::u16string_view src, ErrorKind k) {
 }
 }  // namespace
 
-// ⚠️ LE CAS `toString` DU BRIEF EST AVEUGLE EN PHASE A : Object.prototype y
-// est VIDE, un maillon déclaratif qui en hériterait n'y trouverait aucun
-// `toString` à masquer. Ce cas pose ce que la phase B posera (un `toString`
-// sur Object.prototype) et rejoue la divergence : sans le prototype NUL des
+// ⚠️ LE CAS `toString` DU BRIEF ÉTAIT AVEUGLE EN PHASE A : Object.prototype y
+// était VIDE, un maillon déclaratif qui en hériterait n'y trouvait aucun
+// `toString` à masquer. La phase B a posé un `toString` (11b) ; on le
+// REMPLACE par 7 et on rejoue la divergence : sans le prototype NUL des
 // maillons déclaratifs ET leur recherche propre, la fonction imbriquée lit
 // Object.prototype.toString (7) au lieu de la variable externe (42).
+// RÉÉCRIT EN 11b (rupture planifiée) : la phase A le PLANTAIT par add_own, qui
+// ne vérifie pas l'unicité de la clé -- après l'installation du natif, deux clés
+// `toString`, un résultat indéfini. Une écriture de CHAMP, licite dans un test
+// hors instruction (`set_own_value` ne naît qu'en 12a).
 TEST(web_js_vm_an_outer_variable_survives_a_tostring_planted_on_object_prototype) {
   Heap h;
   Vm vm(h);
-  CHECK(vm.intrinsics().object_proto->add_own(h, h.intern(u"toString"), Value::number(7), kDefaultData));
+  Property* p = vm.intrinsics().object_proto->find_own(h.intern(u"toString"));
+  REQUIRE(p != nullptr);
+  p->value = Value::number(7);
   CHECK_EQ(ev(vm, u"var toString = 42; function f(){ return function(){ return toString }() } f()"),
            std::string("42"));
   CHECK_EQ(ev(vm, u"function g(){ let valueOf = 1; { return toString } } g()"), std::string("42"));

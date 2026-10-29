@@ -76,3 +76,97 @@ TEST(web_js_lib_boxes_survive_the_gc_torture) {
                   u" var r; with ('xyz') { r = length } s + r"), std::string("113"));
   CHECK(h.collections_for_tests() > 100);
 }
+
+// --- tâche 11b : le répartiteur des natifs ------------------------------------
+
+TEST(web_js_lib_function_prototype_is_a_callable_native) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(vm.intrinsics().function_proto->cell_kind() == CellKind::Fun);
+  // typeof d'un Fun natif : "function" PAR TEST DE TYPE (§6.2).
+  Obj* g = vm.global();
+  Str* nom = h.intern(u"fp2");
+  REQUIRE(g->add_own(h, nom, Value::function(static_cast<Fun*>(vm.intrinsics().function_proto)), kDefaultData));
+  CHECK_EQ(ev(vm, u"typeof fp2 + fp2() + fp2.length"), std::string("functionundefined0"));   // ES5.1 §15.3.4
+  CHECK_EQ(ev(vm, u"new fp2()"), std::string("THROW"));   // pas un constructeur
+}
+
+TEST(web_js_lib_object_prototype_to_string_names_the_class) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"({}).toString()"), std::string("[object Object]"));
+  CHECK_EQ(ev(vm, u"var t = ({}).toString; var a = [1]; a.t = t; a.t()"), std::string("[object Array]"));
+  CHECK_EQ(ev(vm, u"var f = function(){}; f.t = t; f.t()"), std::string("[object Function]"));
+  CHECK_EQ(ev(vm, u"var r; try { null.x } catch (e) { e.t = t; r = e.t() } r"), std::string("[object Error]"));
+  CHECK_EQ(ev(vm, u"(function(){ arguments.t = t; return arguments.t() })()"), std::string("[object Arguments]"));
+  // (Une PRIMITIVE comme receveur -- « [object String] », « [object Number] », SANS
+  // Box -- exige `String.prototype`/`Number.prototype` : cas en 11e et 11f.)
+  CHECK_EQ(ev(vm, u"t.length + ',' + (t.prototype === undefined) + ',' + typeof t"), std::string("0,true,function"));
+  CHECK_EQ(ev(vm, u"var k = ''; for (var p in {}) k += p; k"), std::string(""));   // non énumérable
+  CHECK_EQ(ev(vm, u"new t()"), std::string("THROW"));
+}
+
+TEST(web_js_lib_to_primitive_calls_a_native_to_string_without_a_frame) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"'' + {}"), std::string("[object Object]"));
+  CHECK_EQ(ev(vm, u"({}) + 1"), std::string("[object Object]1"));
+  CHECK_EQ(ev(vm, u"var o = {}; o[{}] = 3; o['[object Object]']"), std::string("3"));   // la clé calculée
+  CHECK_EQ(ev(vm, u"({}) == '[object Object]'"), std::string("true"));
+}
+
+// LE RÉPARTITEUR CONVERTIT EN PLACE ET REPREND (§9.2, §9.4) : sous torture, et
+// avec un arrêt à CHAQUE consultation, la conversion d'un opérande de natif
+// n'est ni perdue ni rejouée. (Object.prototype.toString n'a pas d'argument
+// converti : le cas qui exerce les étapes 5k..5k+4 sur un argument vit en 11c,
+// sur hasOwnProperty ; celui-ci tient la pile et l'issue Returned.)
+TEST(web_js_lib_a_native_called_internally_under_torture_and_interruptions) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  int appels = 0;
+  Interrupt in([&] { return (++appels % 2) == 0; });
+  Completion c = vm.eval(u"var s = ''; for (var i = 0; i < 30; i++) s += {} + i; s.length", in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted && reprises < 100000) {
+    ++reprises;
+    Interrupt suite([&] { return (++appels % 2) == 0; });
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK_EQ(c.value.as_number(), 30.0 * 15 + 10 + 20 * 2);   // « [object Object] » = 15 unités, i : 10×1 + 20×2
+  CHECK(reprises > 0);
+}
+
+// LES MÊMES CHEMINS SOUS TORTURE (§10.3) : une collecte à chaque frontière
+// d'instruction ne perd ni le natif, ni son receveur, ni la chaîne qu'il rend.
+TEST(web_js_lib_natives_survive_the_gc_torture) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var t = ({}).toString; var a = [1]; a.t = t; a.t() + ({}).toString()"),
+           std::string("[object Array][object Object]"));
+  CHECK_EQ(ev(vm, u"var r; try { null.x } catch (e) { e.t = t; r = e.t() } r"), std::string("[object Error]"));
+  CHECK_EQ(ev(vm, u"var o = {}; o[{}] = 3; o['[object Object]'] + ('' + {}) + (({}) == '[object Object]')"),
+           std::string("3[object Object]true"));
+  CHECK_EQ(ev(vm, u"new t()"), std::string("THROW"));
+  CHECK(h.collections_for_tests() > 10);
+}
+
+#ifndef NDEBUG
+// L'ÉPOQUE (R6) : une écriture sur un objet PRÉEXISTANT la fait bouger, une
+// écriture sur un objet né dans l'instruction non.
+TEST(web_js_lib_the_debug_write_epoch_counts_only_preexisting_objects) {
+  Heap h;
+  PlainObj* vieux = h.new_object(nullptr);
+  Heap::mark_instruction_start();
+  const uint64_t e0 = Heap::write_epoch();
+  PlainObj* neuf = h.new_object(nullptr);
+  REQUIRE(neuf->add_own(h, h.intern(u"a"), Value::number(1), kDefaultData));
+  CHECK_EQ(Heap::write_epoch(), e0);
+  REQUIRE(vieux->add_own(h, h.intern(u"b"), Value::number(1), kDefaultData));
+  CHECK_EQ(Heap::write_epoch(), e0 + 1);
+  vieux->prevent_extensions();
+  CHECK_EQ(Heap::write_epoch(), e0 + 2);
+}
+#endif

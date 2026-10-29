@@ -12,6 +12,7 @@
 #include "web/js/chunk.hpp"
 #include "web/js/frame.hpp"
 #include "web/js/heap.hpp"
+#include "web/js/native.hpp"
 #include "web/js/opcode.hpp"   // Op : executer(Op) -- absent de l'en-tête du plan
 
 namespace sshos::web::js {
@@ -112,6 +113,11 @@ class Vm final : public RootSource {
   // Le nombre d'instructions REMBOBINÉES pour collecter (Step::Retry).
   [[nodiscard]] size_t retries_for_tests() const { return rejeux_; }
   void set_max_steps_for_tests(size_t n) { max_steps_ = n; }
+  // (L'énumération `Atome` reste PRIVÉE ici : elle passe à la partie publique,
+  // avec l'accesseur `atome()`, en 11c -- son premier appelant hors de la Vm.
+  // `to_object_for_natives` naît aussi en 11c, avec `Object(x)`.)
+  // O6 (§23.4) : le nombre d'appels de chaque natif. Livrés ICI, lus par la tâche 16.
+  [[nodiscard]] const std::array<uint32_t, kNativeCount>& native_counts_for_tests() const { return natifs_; }
 
  private:
   // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
@@ -182,11 +188,28 @@ class Vm final : public RootSource {
   // le global) seulement ses var et fonctions.
   [[nodiscard]] Step verifier_couche_lexicale(Chunk* c, bool programme);
   // TOUT APPEL D'UN Fun passe ici : la forme Script pousse sa trame ; la
-  // forme Intrinsic est reconnue par le répartiteur (§12.1). Rend Next
-  // (Pile), Pushed (Recu), Returned (Recu rendu sans trame : l'eval d'une
-  // non-chaîne), ou l'échec.
+  // forme Intrinsic est reconnue par le répartiteur (§12.1) ; la forme Native
+  // passe par appeler_natif (§9.5). Rend Next (Pile), Pushed (Recu), Returned
+  // (Recu rendu sans trame : l'eval d'une non-chaîne, un natif), ou l'échec.
   [[nodiscard]] Step appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers retour,
                              uint32_t dest);
+  // L'APPEL D'UN NATIF (§9.5), voir vm.cpp.
+  // `operandes_en_place` : le receveur (s'il est une case) et les arguments sont des
+  // CASES DE L'INSTRUCTION -- vrai pour `Call` et `New`, et pour `CallIntrinsic` (12a,
+  // receveur hors pile MAIS arguments en place) ; faux pour un appel interne (Recu)
+  // et pour un appel déplié (11d : bind, apply). ⚠️ `this_slot == kHorsPile` ne dit
+  // PAS « hors place » : c'est pourquoi le paramètre est explicite.
+  [[nodiscard]] Step appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv,
+                                   uint32_t argc, bool operandes_en_place, RetourVers retour,
+                                   uint32_t dest);
+  // Convertit l'opérande `k` (0 = receveur, 1 + i = argument i) logé dans la case
+  // `slot` selon `c` -- EN PLACE, reprenable (étapes [5k, 5k+4], §9.4).
+  [[nodiscard]] Step convertir_operande(uint32_t k, uint32_t slot, Coerce c, bool receveur);
+  // La même table pour une PRIMITIVE seulement (un appel hors place : aucun JS
+  // n'y peut tourner), sans étape. Rend Next, Threw ou Retry.
+  [[nodiscard]] Step convertir_sans_js(Value& v, Coerce c, bool receveur);
+  [[nodiscard]] bool installer_natifs();             // le constructeur ; faux au plafond
+  static constexpr uint32_t kHorsPile = 0xFFFFFFFFu; // un receveur qui n'est pas une case
   // L'EVAL (§20.2) : `direct` -- le maillon, le maillon variable et le `this`
   // de l'appelant ; sinon le global. Compile, pose les déclarations, pousse
   // la trame (rendue par End).
@@ -264,6 +287,11 @@ class Vm final : public RootSource {
   bool rejeu_ = false;
   size_t rejeux_ = 0;              // retries_for_tests()
   bool naufrage_ = false;          // le constructeur a manqué de tas : tout eval() avorte
+  std::array<uint32_t, kNativeCount> natifs_{};      // O6
+  // OÙ L'INSTALLATEUR POSE (Porteur -> objet) : TRACÉS. Remplis par le
+  // constructeur AVANT installer_natifs() pour les objets qui existent déjà,
+  // par l'installateur lui-même pour les `…Ctor` (champ `definit`).
+  std::array<Obj*, kPorteurCount> porteurs_{};
 };
 
 }  // namespace sshos::web::js

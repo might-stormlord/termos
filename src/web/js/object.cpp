@@ -95,6 +95,25 @@ Property* Obj::find_own(const Str* key) {
   return const_cast<Property*>(static_cast<const Obj*>(this)->find_own(key));
 }
 
+// L'ÉPOQUE DEBUG (R6, heap.hpp) : CHAQUE mutateur la compte, au moment où il
+// ÉCRIT -- après tout ce qui peut échouer, jamais à l'entrée : un mutateur qui
+// refuse faute de tas n'a rien écrit, et son appelant a le droit de rejouer.
+void Obj::set_prototype(Obj* p) {
+  Heap::note_write(this);
+  proto_ = p;
+}
+
+void Obj::prevent_extensions() {
+  Heap::note_write(this);
+  extensible_ = false;
+}
+
+void Args::unmap(size_t i) {
+  if (i >= mapped_.size()) return;
+  Heap::note_write(this);
+  mapped_[i] = nullptr;
+}
+
 void Obj::reindex() {
   if (index_.empty()) return;
   std::fill(index_.begin(), index_.end(), 0u);   // taille inchangée : aucune allocation
@@ -107,6 +126,7 @@ bool Obj::push_property(Heap& h, const Property& p) {
   const size_t apres = props_.size() + 1;
   const bool refaire = apres > kIndexThreshold && index_.size() < index_size_for(apres);
   if (refaire && !reserve_charged(h, index_, index_size_for(apres))) return false;
+  Heap::note_write(this);
   props_.push_back(p);
   if (refaire) {
     index_.assign(index_size_for(apres), 0u);   // dans la capacité réservée
@@ -141,6 +161,7 @@ bool Obj::reserve_own(Heap& h, size_t n) {
 bool Obj::remove_own(const Str* key) {
   const Property* p = find_own(key);
   if (p == nullptr || (p->flags & kConfigurable) == 0) return false;
+  Heap::note_write(this);
   props_.erase(props_.begin() + (p - props_.data()));   // ordre d'insertion conservé
   reindex();
   return true;
@@ -149,6 +170,7 @@ bool Obj::remove_own(const Str* key) {
 bool Arr::put_index(Heap& h, uint32_t i, Value v) {
   if (i != 0xFFFFFFFFu) {
     if (i < dense_.size()) {
+      Heap::note_write(this);
       dense_[i] = v;
       return true;
     }
@@ -160,6 +182,7 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
       }
       if (!indice_au_dessus) {
         if (!room_for_one(h, dense_)) return false;
+        Heap::note_write(this);
         dense_.push_back(v);
         if (length_ < i + 1) length_ = i + 1;
         return true;
@@ -172,8 +195,9 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
   Str* key = h.new_string(wide);
   if (key == nullptr) return false;
   if (Property* p = find_own(key)) {
+    Heap::note_write(this);
     p->value = v;
-  } else if (!add_own(h, key, v, kDefaultData)) {
+  } else if (!add_own(h, key, v, kDefaultData)) {   // push_property compte l'époque
     return false;
   }
   if (i != 0xFFFFFFFFu && length_ < i + 1) length_ = i + 1;
@@ -202,6 +226,7 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
   }
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
+  Heap::note_write(this);   // même pour une queue vide : dense_ rétrécit
   for (size_t k = 0; k < queue; ++k) {
     const bool ok = add_own(h, cles[k], dense_[i + 1 + k], kDefaultData);   // dans la place réservée
     assert(ok);
@@ -213,6 +238,7 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
 
 bool Arr::set_length(Heap& h, uint32_t n) {
   (void)h;
+  Heap::note_write(this);   // n'échoue jamais faute de tas : compté d'entrée
   if (n >= length_) {
     length_ = n;
     return true;

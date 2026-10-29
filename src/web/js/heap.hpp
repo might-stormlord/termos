@@ -11,6 +11,8 @@
 
 namespace sshos::web::js {
 
+enum class NativeId : uint16_t;   // native.hpp : le tas n'a besoin que du rang
+
 class Tracer {
  public:
   void trace(Cell* c);            // no-op sur nullptr ; empile si non marquée
@@ -48,7 +50,8 @@ class WeakHolder {
 // mention à son arrivée. Les *_for_tests n'en auront jamais. Tout le reste a
 // le sien : new_string, intern, new_chunk, charge, decharge
 // (Compiler::compile(), Obj), new_object, new_array, new_env, new_function,
-// new_intrinsic, new_arguments, new_box, pressure, Execution,
+// new_intrinsic, new_native (le constructeur de la Vm), new_arguments, new_box,
+// pressure, Execution,
 // add/remove_root_source (la machine, tâche 7), collect_when_idle
 // (Vm::collecter_au_repos(), pour Vm::eval() : avant de compiler, puis pour
 // recompiler ou rejouer la remontée après un refus ; WindowHeap s'y ajoutera
@@ -71,13 +74,17 @@ class Heap {
   [[nodiscard]] Arr* new_array(Obj* prototype);
   // `objet` : pour Declarative, nullptr => le tas crée un PlainObj À PROTOTYPE NUL.
   [[nodiscard]] Env* new_env(EnvKind k, Obj* objet, Env* parent);
-  // LA PREMIÈRE des quatre fabriques de Fun du §10 de la spec ; new_native,
-  // new_bound et new_foreign_method arrivent avec leurs producteurs (phases B
-  // et C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
+  // LA PREMIÈRE des quatre fabriques de Fun du §10 de la spec ; new_native
+  // (11b) ; new_bound et new_foreign_method arrivent avec leurs producteurs
+  // (11d, phase C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
   [[nodiscard]] Fun* new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee,
                                   Value this_lexical);
   // UNE INTRINSÈQUE RECONNUE PAR LE RÉPARTITEUR (§12.1) : `eval` (tâche 8).
   [[nodiscard]] Fun* new_intrinsic(Obj* prototype, IntrinsicId id);
+  // UN NATIF (§9.5) : la ligne `id` de kNatives. ⚠️ Diverge de la spec
+  // (`new_native(const NativeEntry*, Obj*)`) : un NativeId se range dans un
+  // uint16_t et ne pend jamais.
+  [[nodiscard]] Fun* new_native(Obj* prototype, NativeId id);
   // L'OBJET `arguments` LIÉ (§20.2) : `mapped[i]` est le nom du paramètre que
   // l'indice i lie dans `env`, ou nullptr. Le vecteur est CHARGÉ à sa
   // capacité, et déchargé par detruire().
@@ -153,7 +160,39 @@ class Heap {
   // vides et les tombes).
   [[nodiscard]] size_t interned_for_tests() const { return interned_count_; }
 
+  // L'ÉPOQUE DES ÉCRITURES SUR OBJETS PRÉEXISTANTS (Debug ; vide en Release).
+  // Appelée par CHAQUE mutateur d'Obj/Arr/Args/Box (object.cpp), statique parce
+  // que plusieurs n'ont pas de Heap& (remove_own, prevent_extensions, unmap).
+  // La machine marque le début de chaque instruction ; l'assert de Retry de
+  // dispatch() exige que l'époque n'ait pas bougé (§9.2 : « aucun effet visible »).
+  // ⚠️ STATIQUES (décision contestée n° 5) : les rangs sont communs à tous les
+  // tas, croissants -- une instruction ne voit qu'un tas, la comparaison tient.
+  static void note_write(const Cell* c) {
+#ifndef NDEBUG
+    if (c->serie_ < serie_debut_) ++epoque_;
+#else
+    (void)c;
+#endif
+  }
+  static void mark_instruction_start() {
+#ifndef NDEBUG
+    serie_debut_ = serie_courante_;
+#endif
+  }
+  [[nodiscard]] static uint64_t write_epoch() {
+#ifndef NDEBUG
+    return epoque_;
+#else
+    return 0;
+#endif
+  }
+
  private:
+#ifndef NDEBUG
+  static inline uint64_t serie_courante_ = 0;   // incrémentée par enfiler()
+  static inline uint64_t serie_debut_ = 0;
+  static inline uint64_t epoque_ = 0;
+#endif
   friend class Vm;          // déclarée à la tâche 7 ; seule appelante de
   void collect_garbage();   // collect_garbage() DANS l'exécution
   void tracer_enfants(Tracer& t, Cell* c);   // switch EXHAUSTIF, jumeau de detruire()

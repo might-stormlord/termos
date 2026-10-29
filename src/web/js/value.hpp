@@ -33,6 +33,12 @@ class Cell {
   bool marked_ = false;
   uint32_t bytes_ = 0;       // ce que CETTE cellule impute au plafond
   Cell* next_ = nullptr;     // liste intrusive de TOUT l'alloué
+#ifndef NDEBUG
+  // LE RANG D'ALLOCATION (Debug) : Heap::enfiler le pose. Une écriture sur une
+  // cellule de rang < début d'instruction est une écriture sur un objet
+  // PRÉEXISTANT -- celle qu'un Retry ne doit jamais suivre (R6).
+  uint64_t serie_ = 0;
+#endif
 };
 
 class Str;

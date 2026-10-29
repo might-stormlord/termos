@@ -128,6 +128,9 @@ void Heap::enfiler(Cell* c, size_t octets) {
   c->next_ = toutes_;
   toutes_ = c;
   ++cells_;
+#ifndef NDEBUG
+  c->serie_ = serie_courante_++;   // >= serie_debut_ : née dans l'instruction en cours
+#endif
 }
 
 // LA DESTRUCTION EXACTE.
@@ -439,6 +442,14 @@ Fun* Heap::new_intrinsic(Obj* prototype, IntrinsicId id) {
   void* mem = allouer(sizeof(Fun));
   if (mem == nullptr) return nullptr;
   Fun* f = new (mem) Fun(prototype, id);
+  enfiler(f, sizeof(Fun));
+  return f;
+}
+
+Fun* Heap::new_native(Obj* prototype, NativeId id) {
+  void* mem = allouer(sizeof(Fun));
+  if (mem == nullptr) return nullptr;
+  Fun* f = new (mem) Fun(prototype, static_cast<uint16_t>(id));
   enfiler(f, sizeof(Fun));
   return f;
 }
