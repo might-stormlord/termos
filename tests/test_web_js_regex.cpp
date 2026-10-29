@@ -347,3 +347,17 @@ TEST(web_js_regex_matching_yields_to_a_stop_and_replays_from_scratch) {
   REQUIRE(regex_search(p, s, 0, s.size(), suite, kMaxBacktrackSteps, c, nullptr) == RegexIssue::Trouve);
   CHECK(c[0] == 0 && c[1] == 1);
 }
+
+// ⚠️ AUCUNE RÉCURSION C++ (§11.3) : 200 anticipations imbriquées (< kMaxNestingDepth) se
+// résolvent par la pile explicite -- une machine récursive y consommerait 200 cadres.
+TEST(web_js_regex_nested_lookaheads_use_no_native_stack) {
+  std::u16string m, fin;
+  for (int k = 0; k < 200; ++k) { m += u"(?="; fin += u")"; }
+  CHECK_EQ(ex(m + u"(a)" + fin, u"a"), std::string("0||a"));
+  // (?!(?=(?!…b))) alterné, rejoué contre Node : sur "a", la réussite suit la période 4
+  // (1 et 2 niveaux : vrai ; 3 et 4 : faux ; 5 et 6 : vrai…) ; 198 niveaux -> 198 mod 4 = 2 : vrai.
+  std::u16string neg, fin2;
+  for (int k = 0; k < 198; ++k) { neg += (k % 2 == 0) ? u"(?!" : u"(?="; fin2 += u")"; }
+  CHECK_EQ(ex(neg + u"b" + fin2, u"a"), std::string("0|"));
+  CHECK_EQ(ex(neg + u"b" + fin2 + u"a", u"a"), std::string("0|a"));
+}
