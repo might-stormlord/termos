@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <string>
 #include "web/js/bornes.hpp"
+#include "web/js/casse.hpp"
 #include "web/js/number.hpp"
 #include "web/js/regex/regex.hpp"
 
@@ -101,8 +102,12 @@ class AnalyseMotif {
   [[nodiscard]] bool ok() const { return err_.empty() && !interrompu_; }
   uint32_t ici() const { return static_cast<uint32_t>(p_.code.size()); }
   void emettre(RxOp op, uint32_t a = 0, int32_t b = 0) { p_.code.push_back({op, a, b}); }
-  // UN CARACTÈRE. R3 y ajoute la branche CharCI du drapeau i.
-  void emettre_caractere(char16_t u) { emettre(RxOp::Char, u); }
+  // UN CARACTÈRE : sous i, CharCI porte Canonicalize(u), et la machine compare
+  // Canonicalize(sujet[e]) -- les deux côtés, comme CharacterSetMatcher (R3).
+  void emettre_caractere(char16_t u) {
+    if (p_.drapeaux & kRegexIgnoreCase) emettre(RxOp::CharCI, canonicaliser(u));
+    else emettre(RxOp::Char, u);
+  }
 
   bool disjonction();
   bool alternative();
@@ -509,11 +514,6 @@ RegexCompil regex_compile(std::u16string_view motif, std::u16string_view drapeau
     if (bit == 0) { erreur = u"drapeau inconnu `" + std::u16string(1, f) + u"`"; return RegexCompil::Syntaxe; }
     if (out.drapeaux & bit) { erreur = u"drapeau `" + std::u16string(1, f) + u"` répété"; return RegexCompil::Syntaxe; }
     out.drapeaux |= bit;
-  }
-  // ⚠️ RETIRÉ PAR LA TÂCHE R3 (la casse) : refus NOMMÉ et temporaire, sans cas.
-  if (out.drapeaux & kRegexIgnoreCase) {
-    erreur = u"drapeau `i` : arrive avec la tâche R3 du satellite RegExp";
-    return RegexCompil::Syntaxe;
   }
   AnalyseMotif a(motif, in, out, erreur);
   const RegexCompil r = a.programme();

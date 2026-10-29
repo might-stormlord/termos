@@ -26,8 +26,7 @@ enum class Casse : uint8_t { Ok, Interrompu, TropLongue };
 // qu'un toUpperCase n'a pas (D.2 m21) : une majuscule de PLUS d'une unité est
 // rejetée (ß reste ß), et un ch >= 128 dont la majuscule est < 128 reste ch
 // (ſ U+017F ne se replie PAS sur S ; K U+212A n'a pas de majuscule distincte).
-// ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est le satellite RegExp
-// (tâche R3 de son plan) ; retirer cette mention à son arrivée.
+// Sans allocation (deux recherches de table, chemin rapide ASCII).
 [[nodiscard]] char16_t canonicaliser(char16_t ch);
 
 }  // namespace sshos::web::js

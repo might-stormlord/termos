@@ -89,12 +89,16 @@ Casse vers_minuscules(std::u16string_view s, Interrupt& in, std::u16string& out,
 }
 
 char16_t canonicaliser(char16_t ch) {
-  Interrupt in;
-  std::u16string maj;
-  if (vers_majuscules(std::u16string_view(&ch, 1), in, maj, 3) != Casse::Ok) return ch;
-  if (maj.size() != 1) return ch;
-  const char16_t cu = maj[0];
-  if (ch >= 128 && cu < 128) return ch;
+  // SANS ALLOCATION : la machine l'appelle à chaque unité comparée sous i.
+  if (ch < 128) return (ch >= u'a' && ch <= u'z') ? static_cast<char16_t>(ch - 32) : ch;
+  char16_t cu;
+  if (const Expansion* e = etendue(casse_table::kMajusculeEtendue, ch)) {
+    if (e->n != 1) return ch;   // étape 3 : une majuscule de plusieurs unités est rejetée
+    cu = e->cible[0];
+  } else {
+    cu = simple(casse_table::kVersMajuscule, ch);
+  }
+  if (cu < 128) return ch;      // étape 5 : ch >= 128 ici
   return cu;
 }
 

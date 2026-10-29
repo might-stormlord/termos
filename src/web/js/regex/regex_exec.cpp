@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include "web/js/bornes.hpp"
+#include "web/js/casse.hpp"
 #include "web/js/regex/regex.hpp"
 
 namespace sshos::web::js {
@@ -22,6 +23,23 @@ enum GenreEntree : uint8_t {
 };
 struct EntreePile { uint8_t genre; uint32_t pc; uint32_t a; uint32_t b; };
 
+// LES ANTÉCÉDENTS DE Canonicalize (R3) : les couples (cu, ch) tels que
+// canonicaliser(ch) == cu et ch != cu, triés. Construits UNE fois par processus
+// (statique LOCALE de fonction : aucun constructeur global), 65 536 appels.
+using Antecedent = std::pair<char16_t, char16_t>;
+const std::vector<Antecedent>& antecedents() {
+  static const std::vector<Antecedent> t = [] {
+    std::vector<Antecedent> v;
+    for (uint32_t c = 0; c <= 0xFFFF; ++c) {
+      const char16_t cu = canonicaliser(static_cast<char16_t>(c));
+      if (cu != c) v.push_back({cu, static_cast<char16_t>(c)});
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+  }();
+  return t;
+}
+
 bool est_mot(char16_t c) {
   return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || (c >= u'0' && c <= u'9') || c == u'_';
 }
@@ -30,7 +48,8 @@ bool est_fin_de_ligne(char16_t c) { return c == 0x0A || c == 0x0D || c == 0x2028
 class MachineMotif {
  public:
   MachineMotif(const RegexProgram& p, std::u16string_view s, Interrupt& in, uint64_t budget, RegexStats* st)
-      : p_(p), s_(s), n_(static_cast<uint32_t>(s.size())), in_(in), budget_(budget), stats_(st) {}
+      : p_(p), s_(s), n_(static_cast<uint32_t>(s.size())), in_(in), budget_(budget), stats_(st),
+        ci_((p.drapeaux & kRegexIgnoreCase) != 0) {}
   [[nodiscard]] RegexIssue essayer(uint32_t debut, std::vector<int32_t>& captures);
 
  private:
@@ -60,8 +79,11 @@ class MachineMotif {
     regs_[r] = v;
     return true;
   }
-  // Canonicalize (§15.10.2.8) : l'identité sans le drapeau i (étape 1). R3 la remplace.
-  [[nodiscard]] char16_t canon(char16_t c) const { return c; }
+  // Canonicalize (§15.10.2.8) : l'identité sans le drapeau i (étape 1).
+  [[nodiscard]] char16_t canon(char16_t c) const { return ci_ ? canonicaliser(c) : c; }
+  // CharacterSetMatcher sous i : « il existe a dans A tel que Canonicalize(a) ==
+  // Canonicalize(ch) » -- PAS « Canonicalize(ch) dans A » (D.2 m19 : [^a]/i sur "A").
+  [[nodiscard]] bool dans_classe_ci(const RxClasse& k, char16_t c) const;
   [[nodiscard]] bool dans_classe(const RxClasse& k, char16_t c) const;
   [[nodiscard]] bool un_caractere(const RxInstr& m, uint32_t pos) const;
   // RECULER : dépiler en défaisant jusqu'au prochain point de choix, qui pose
@@ -74,6 +96,7 @@ class MachineMotif {
   Interrupt& in_;
   uint64_t budget_;
   RegexStats* stats_;
+  bool ci_;
   uint64_t pas_ = 0;
   RegexIssue issue_ = RegexIssue::PasTrouve;
   std::vector<int32_t> caps_;
@@ -88,13 +111,23 @@ bool MachineMotif::dans_classe(const RxClasse& k, char16_t c) const {
   return x != d && c <= (x - 1)->fin;
 }
 
+bool MachineMotif::dans_classe_ci(const RxClasse& k, char16_t c) const {
+  const char16_t cc = canonicaliser(c);
+  if (canonicaliser(cc) == cc && dans_classe(k, cc)) return true;
+  const std::vector<Antecedent>& t = antecedents();
+  for (auto it = std::lower_bound(t.begin(), t.end(), Antecedent{cc, 0}); it != t.end() && it->first == cc; ++it)
+    if (dans_classe(k, it->second)) return true;
+  return false;
+}
+
 bool MachineMotif::un_caractere(const RxInstr& m, uint32_t pos) const {
   const char16_t c = s_[pos];
   switch (m.op) {
     case RxOp::Char: return c == m.a;
     case RxOp::CharCI: return canon(c) == m.a;
     case RxOp::Any: return !est_fin_de_ligne(c);
-    case RxOp::Class: return dans_classe(p_.classes[m.a], c) != (m.b == 1);
+    case RxOp::Class:
+      return (ci_ ? dans_classe_ci(p_.classes[m.a], c) : dans_classe(p_.classes[m.a], c)) != (m.b == 1);
     default: return false;   // le compilateur n'émet RepeatChar que devant ces quatre
   }
 }

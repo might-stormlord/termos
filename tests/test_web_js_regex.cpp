@@ -348,9 +348,9 @@ TEST(web_js_regex_matching_yields_to_a_stop_and_replays_from_scratch) {
   CHECK(c[0] == 0 && c[1] == 1);
 }
 
-// ⚠️ AUCUNE RÉCURSION C++ (§11.3) : 200 anticipations imbriquées (< kMaxNestingDepth) se
-// résolvent par la pile explicite -- une machine récursive y consommerait 200 cadres.
-TEST(web_js_regex_nested_lookaheads_use_no_native_stack) {
+// Exactitude de l'imbrication et de l'alternance (?!/(?= sur 200 niveaux (< kMaxNestingDepth).
+// Ce cas ne prouve PAS l'absence de récursion native : 200 cadres ne débordent aucune pile.
+TEST(web_js_regex_200_nested_lookaheads_match_as_node_does) {
   std::u16string m, fin;
   for (int k = 0; k < 200; ++k) { m += u"(?="; fin += u")"; }
   CHECK_EQ(ex(m + u"(a)" + fin, u"a"), std::string("0||a"));
@@ -360,4 +360,63 @@ TEST(web_js_regex_nested_lookaheads_use_no_native_stack) {
   for (int k = 0; k < 198; ++k) { neg += (k % 2 == 0) ? u"(?!" : u"(?="; fin2 += u")"; }
   CHECK_EQ(ex(neg + u"b" + fin2, u"a"), std::string("0|"));
   CHECK_EQ(ex(neg + u"b" + fin2 + u"a", u"a"), std::string("0|a"));
+}
+
+// ---------------------------------------------------------------- R3 : la casse
+
+TEST(web_js_regex_ignore_case_uses_canonicalize_and_its_two_clauses) {
+  CHECK_EQ(ex(u"\u00e9", u"\u00c9", u"i"), std::string("0|\\u00c9"));
+  CHECK_EQ(ex(u"k", u"\u212a", u"i"), std::string("null"));                // Kelvin : étape 5
+  CHECK_EQ(ex(u"\u212a", u"k", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"s", u"\u017f", u"i"), std::string("null"));                // ſ : étape 5
+  CHECK_EQ(ex(u"\u0131", u"I", u"i"), std::string("null"));                // ı : étape 5
+  CHECK_EQ(ex(u"\u0130", u"i", u"i"), std::string("null"));                // İ : sa majuscule est elle-même
+  CHECK_EQ(ex(u"i", u"\u0130", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"\u0130", u"\u0130", u"i"), std::string("0|\\u0130"));
+  CHECK_EQ(ex(u"\u00df", u"SS", u"i"), std::string("null"));                // étape 3 : SS fait deux unités
+  CHECK_EQ(ex(u"ss", u"\u00df", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"\u1e9e", u"\u00df", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"\u00df", u"\u00df", u"i"), std::string("0|\\u00df"));
+  CHECK_EQ(ex(u"\u00b5", u"\u039c", u"i"), std::string("0|\\u039c"));       // µ -> Μ (>= 128 des deux côtés)
+  CHECK_EQ(ex(u"\u01c4", u"\u01c5", u"i"), std::string("0|\\u01c5"));
+}
+
+// D.2 m19 : sous i, une classe matche si UN de ses membres a la même forme
+// canonique -- et [^…] est le complément de CETTE fermeture.
+TEST(web_js_regex_ignore_case_classes_and_backreferences) {
+  CHECK_EQ(ex(u"[^a]", u"A", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"[^\\W]", u"i", u"i"), std::string("0|i"));                // la NOTE de §15.10.2.8
+  CHECK_EQ(ex(u"[^\\W]", u"s", u"i"), std::string("0|s"));
+  CHECK_EQ(ex(u"[a-z]", u"\u017f", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"[a-z]", u"\u212a", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"\\w", u"\u017f", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"[E-F]", u"e", u"i"), std::string("0|e"));                  // NOTE 2 de §15.10.2.16
+  CHECK_EQ(ex(u"[E-f]", u"[", u"i"), std::string("0|["));
+  CHECK_EQ(ex(u"[\u03c3]", u"\u03a3", u"i"), std::string("0|\\u03a3"));
+  CHECK_EQ(ex(u"\u03c3", u"\u03c2", u"i"), std::string("0|\\u03c2"));       // ς et σ ont la même majuscule
+  CHECK_EQ(ex(u"[^\u01c5]", u"\u01c6", u"i"), std::string("null"));
+  CHECK_EQ(ex(u"(a)\\1", u"aA", u"i"), std::string("0|aA|a"));             // la rétro-référence canonicalise
+  CHECK_EQ(ex(u"(\u00e9)\\1", u"\u00e9\u00c9", u"i"), std::string("0|\\u00e9\\u00c9|\\u00e9"));
+  CHECK_EQ(ex(u"(a)\\1", u"aA"), std::string("null"));                     // sans i : à l'unité
+}
+
+// L'O6 DU SATELLITE : -Wswitch garantit une BRANCHE par instruction, pas qu'elle
+// soit ÉMISE ni EXÉCUTÉE. Chaque RxOp doit être atteinte par ce corpus, NOMMÉE sinon.
+TEST(web_js_regex_every_instruction_is_reached) {
+  RegexStats st;
+  const std::pair<const char16_t*, const char16_t*> corpus[] = {
+    {u"a|b", u"a"}, {u"a|b", u"b"}, {u"[a-c]", u"b"}, {u".", u"x"}, {u"^a$", u"a"}, {u"\\bx\\B", u"xy"}, {u"(a)\\1", u"aa"},
+    {u"(?:ab)+", u"abab"}, {u"a*?b", u"aab"}, {u"(?=a)a", u"a"}, {u"(?!b)a", u"a"},
+  };
+  for (const auto& [m, s] : corpus) (void)ex(m, s, u"", kMaxBacktrackSteps, &st);
+  (void)ex(u"k", u"K", u"i", kMaxBacktrackSteps, &st);                    // CharCI (R3)
+  static const char* const kNoms[] = {"Char", "CharCI", "Any", "Class", "Bol", "Eol", "WordB", "NotWordB",
+                                      "Backref", "Split", "Jump", "Save", "RepeatInit", "RepeatStart",
+                                      "RepeatEnter", "RepeatEnd", "RepeatChar", "LookStart", "LookEnd", "Match"};
+  static_assert(std::size(kNoms) == kRxOpCount);
+  for (size_t i = 0; i < kRxOpCount; ++i)
+    if (st.ops[i] == 0) {
+      std::printf("    instruction jamais atteinte : %s\n", kNoms[i]);
+      CHECK(false);
+    }
 }

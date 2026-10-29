@@ -78,3 +78,20 @@ TEST(web_js_case_is_bounded_and_interruptible) {
   CHECK(vers_minuscules(grand, stop, o, Str::kMaxLength) == Casse::Interrompu);
   CHECK(appels >= 2);
 }
+
+// Équivalence sur les 65 536 unités avec la FORME D'ORIGINE (qui construisait une
+// Interrupt et une chaîne), gardée ici comme oracle.
+TEST(web_js_case_canonicalize_without_allocation_equals_the_original_form) {
+  auto ancienne = [](char16_t ch) -> char16_t {
+    Interrupt in; std::u16string m;
+    if (vers_majuscules(std::u16string_view(&ch, 1), in, m, 3) != Casse::Ok) return ch;
+    if (m.size() != 1) return ch;
+    const char16_t cu = m[0];
+    if (ch >= 128 && cu < 128) return ch;
+    return cu;
+  };
+  int ecarts = 0;
+  for (uint32_t c = 0; c <= 0xFFFF; ++c)
+    if (canonicaliser(static_cast<char16_t>(c)) != ancienne(static_cast<char16_t>(c))) ++ecarts;
+  CHECK_EQ(ecarts, 0);
+}
