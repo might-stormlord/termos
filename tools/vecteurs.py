@@ -231,7 +231,149 @@ def convert_entities(src, dst):
     return 0
 
 
+# LE GABARIT C++ DE src/web/js/case_table.hpp (mode --casse, tache 10b de la phase B).
+EN_TETE_CASSE = """#pragma once
+#include <array>
+#include <cstdint>
+
+// ⚠️ `inline constexpr std::array`, TRIÉ, et une recherche dichotomique : JAMAIS
+// une table construite au chargement (tout src/**/*.cpp est lié dans le démon).
+namespace sshos::web::js::casse_table {
+struct Plage { char16_t debut; char16_t fin; int32_t delta; uint8_t pas; };
+struct Expansion { char16_t source; uint8_t n; char16_t cible[3]; };
+"""
+
+
+def _casse_lire_unicodedata(chemin):
+    """Retourne (majuscule, minuscule) : dict source -> cible, BMP seulement."""
+    maj, minu = {}, {}
+    for ligne in open(chemin, encoding='utf-8'):
+        champs = ligne.rstrip('\n').split(';')
+        if len(champs) < 15:
+            continue
+        nom = champs[1]
+        if nom.endswith(', First>') or nom.endswith(', Last>'):
+            continue                       # une plage n'a pas de casse
+        src = int(champs[0], 16)
+        for champ, dest in ((champs[12], maj), (champs[13], minu)):
+            if champ:
+                cible = int(champ, 16)
+                if src <= 0xFFFF and cible <= 0xFFFF:
+                    dest[src] = cible
+    return maj, minu
+
+
+def _casse_lire_special(chemin):
+    """Retourne (majuscule, minuscule) : source -> tuple de cibles, SANS condition."""
+    maj, minu = {}, {}
+    for ligne in open(chemin, encoding='utf-8'):
+        ligne = ligne.split('#')[0].strip()
+        if not ligne:
+            continue
+        champs = [c.strip() for c in ligne.split(';')]
+        # code; lower; title; upper; (condition;)?  -> le cinquieme champ est
+        # vide (apres le ';' final) ou la condition.
+        if len(champs) < 5:
+            raise SystemExit("SpecialCasing : ligne inattendue : %r" % ligne)
+        if champs[4] != '':
+            continue                       # Final_Sigma, tr, az, lt : EXCLUS (§20.1 n° 3)
+        src = int(champs[0], 16)
+        bas = tuple(int(x, 16) for x in champs[1].split())
+        haut = tuple(int(x, 16) for x in champs[3].split())
+        for cible, dest in ((bas, minu), (haut, maj)):
+            if src > 0xFFFF or any(c > 0xFFFF for c in cible):
+                raise SystemExit("SpecialCasing : cible hors BMP pour %04X" % src)
+            if len(cible) > 3:
+                raise SystemExit("SpecialCasing : cible de plus de 3 unites pour %04X" % src)
+            if cible != (src,):
+                dest[src] = cible
+    return maj, minu
+
+
+def _casse_plages(mapping):
+    """Compresse source -> cible en plages (debut, fin, delta, pas), triees."""
+    srcs = sorted(mapping)
+    delta = {s: mapping[s] - s for s in srcs}
+
+    def course(i, pas):
+        j = i
+        while (j + 1 < len(srcs) and srcs[j + 1] == srcs[j] + pas
+               and delta[srcs[j + 1]] == delta[srcs[i]]):
+            j += 1
+        return j
+
+    plages = []
+    i = 0
+    while i < len(srcs):
+        j1, j2 = course(i, 1), course(i, 2)
+        if j1 - i >= j2 - i:
+            j, pas = j1, 1
+        else:
+            j, pas = j2, 2
+        plages.append((srcs[i], srcs[j], delta[srcs[i]], pas))
+        i = j + 1
+    for a, b in zip(plages, plages[1:]):
+        assert a[1] < b[0], "plages qui se chevauchent : %r %r" % (a, b)
+    return plages
+
+
+def convert_casse(unicodedata, special, dst, date=None):
+    import datetime
+    sha_u = hashlib.sha256(open(unicodedata, 'rb').read()).hexdigest()
+    sha_s = hashlib.sha256(open(special, 'rb').read()).hexdigest()
+    maj, minu = _casse_lire_unicodedata(unicodedata)
+    emaj, emin = _casse_lire_special(special)
+    p_maj, p_min = _casse_plages(maj), _casse_plages(minu)
+
+    def plages_c(nom, plages):
+        corps = '\n'.join('    {0x%04X, 0x%04X, %d, %d},' % p for p in plages)
+        return 'inline constexpr std::array<Plage, %d> %s = {{\n%s\n}};\n' % (
+            len(plages), nom, corps)
+
+    def exp_c(nom, mapping):
+        lignes = []
+        for src in sorted(mapping):
+            c = list(mapping[src]) + [0] * (3 - len(mapping[src]))
+            lignes.append('    {0x%04X, %d, {0x%04X, 0x%04X, 0x%04X}},' % (
+                src, len(mapping[src]), c[0], c[1], c[2]))
+        return 'inline constexpr std::array<Expansion, %d> %s = {{\n%s\n}};\n' % (
+            len(lignes), nom, '\n'.join(lignes))
+
+    date = date or datetime.date.today().isoformat()
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.write('// GENERE PAR tools/vecteurs.py --casse -- NE PAS EDITER A LA MAIN.\n')
+        f.write('// Source : https://www.unicode.org/Public/15.1.0/ucd/UnicodeData.txt\n')
+        f.write('// SHA-256 amont : %s\n' % sha_u)
+        f.write('// Source : https://www.unicode.org/Public/15.1.0/ucd/SpecialCasing.txt\n')
+        f.write('// SHA-256 amont : %s\n' % sha_s)
+        f.write('// Converti le : %s\n' % date)
+        f.write('// Plages majuscule : %d   Plages minuscule : %d   '
+                'Expansions majuscule : %d   Expansions minuscule : %d\n' % (
+                    len(p_maj), len(p_min), len(emaj), len(emin)))
+        f.write(EN_TETE_CASSE)
+        f.write(plages_c('kVersMajuscule', p_maj))
+        f.write(plages_c('kVersMinuscule', p_min))
+        f.write('// Les inconditionnels de SpecialCasing (cible de 1 à 3 unités), TRIÉS par source.\n')
+        f.write(exp_c('kMajusculeEtendue', emaj))
+        f.write(exp_c('kMinusculeEtendue', emin))
+        f.write('}  // namespace sshos::web::js::casse_table\n')
+    sys.stderr.write("casse : %d/%d plages, %d/%d expansions dans %s\n" % (
+        len(p_maj), len(p_min), len(emaj), len(emin), dst))
+    return 0
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[1] == "--casse":
+        date = None
+        rest = argv[2:]
+        if len(rest) == 5 and rest[3] == "--date":
+            date = rest[4]
+            rest = rest[:3]
+        if len(rest) == 3:
+            return convert_casse(rest[0], rest[1], rest[2], date)
+        sys.stderr.write("usage: vecteurs.py --casse UnicodeData.txt SpecialCasing.txt "
+                         "<sortie.hpp> [--date AAAA-MM-JJ]\n")
+        return 2
     if len(argv) == 4 and argv[1] == "--entites":
         return convert_entities(argv[2], argv[3])
 
