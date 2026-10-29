@@ -126,6 +126,13 @@ TEST(web_js_number_to_string_with_a_radix) {
   CHECK_EQ(en_utf8(nombre_en_base(std::nan(""), 2)), std::string("NaN"));
   CHECK_EQ(en_utf8(nombre_en_base(-HUGE_VAL, 2)), std::string("-Infinity"));
   CHECK_EQ(en_utf8(nombre_en_base(0.1, 10)), std::string("0.1"));
+  // ⚠️ Les bases qui ne terminent pas (3, 7, 36) : seule la condition d'arrêt
+  // `fraction >= delta` les borne là où V8 s'arrête -- avec `fraction > 0` le
+  // texte de 0.1 en base 3 se prolonge de quatre chiffres. Valeurs relevées
+  // dans node (V8).
+  CHECK_EQ(en_utf8(nombre_en_base(0.1, 3)), std::string("0.0022002200220022002200220022002201"));
+  CHECK_EQ(en_utf8(nombre_en_base(0.1, 7)), std::string("0.04620462046204620463"));
+  CHECK_EQ(en_utf8(nombre_en_base(0.1, 36)), std::string("0.3lllllllllm"));
   // En base 2 la relecture est EXACTE (chaque chiffre est une puissance de deux) :
   // le texte de 0.1 doit se relire en 0.1.
   const std::string b = en_utf8(nombre_en_base(0.1, 2));
