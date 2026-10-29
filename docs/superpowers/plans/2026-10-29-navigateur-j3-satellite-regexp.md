@@ -31,7 +31,7 @@ JavaScript, jamais un natif qui rappelle la machine (§9.5).
 (M12, M13, m19, m20, m21, m22, et la question ouverte de sa ligne 557). **Le code livré par la phase
 A** (`src/web/js/*.hpp`, HEAD de `navigateur-j3-phase-a`) et **les interfaces que le plan de la
 phase B promet** (`docs/superpowers/plans/2026-10-29-navigateur-j3-phase-b-la-bibliotheque.md`,
-tâches 10a, 10b, 11a, 11b, 12a, 12b, 16, 17a, 17b) sont l'autorité sur les **signatures** : ce plan
+tâches 10a, 10b, 11a, 11b, 11c, 11e, 12a, 12b, 16, 17a, 17b) sont l'autorité sur les **signatures** : ce plan
 est écrit contre elles. Toute signature marquée **« neuve »** est inventée ici, et dit où elle
 s'insère.
 
@@ -160,7 +160,7 @@ Le reste est porté tel quel, chaque décision à sa tâche.
    | Refus | Où | Retiré par |
    |---|---|---|
    | littéral `/…/` refusé à la compilation | `compiler.cpp:450-453` (phase A), son cas `tests/test_web_js.cpp:343-351` | **R4a** (cas réécrit) |
-   | `match`, `search` : `TypeError` « … arrive avec le satellite RegExp » | plan B 11e, l.2233, et son cas `web_js_string_pattern_forms_are_refused_by_name` (l.2270-2274) | **R5** (natifs et cas retirés) |
+   | `match`, `search` : `TypeError` « … arrive avec le satellite RegExp » | plan B 11e (la ligne `match`, `search` de sa table des natifs), **sans cas** : un refus temporaire n'a pas de cas (Global Constraints du plan B) | **R5** (natifs retirés ; R5 porte les cas du comportement réel) |
    | `split`, `replace` à motif | plan B 12b, l.2955-2975 : **aucun refus** — `%ToString(separator)` changerait une RegExp en `"/…/"` et rendrait un résultat plausible et faux **dès que R4 crée des RegExp** | **R4b pose** un refus nommé temporaire, **R5 le retire** |
    | `new RegExp` | **aucun** : `RegExp` absent donne le `ReferenceError` générique (`kNomsConnus` ne liste que des noms postérieurs à ES5.1, plan B l.2547-2581) | **R4b** (le vrai constructeur) |
    | le drapeau `i` | **neuf**, posé par R1 (la casse n'arrive qu'à R3), refus nommé sans cas | **R3** |
@@ -234,8 +234,8 @@ sont livrées. Ordre recommandé (vingt-cinq tâches au total, les huit du satel
 | **R1** grammaire, compilateur, bornes, la feuille et ses deux outils | 10a (`est_blanc`), après 10b | la feuille se construit seule, tôt : c'est elle que le fuzz vise |
 | **R2** la machine de retour arrière | R1 | |
 | **R3** la casse | R1, R2, 10b (`canonicaliser`) | ferme l'orpheline déclarée de 10b **avant** 17b |
-| **R4a** la cellule `Regex`, `NewRegex`, les littéraux, `RegExp.prototype` | 11a, 11b (Box, atomes publics, `set_own_value`), 12a, 12b, R3 | une RegExp ne doit exister qu'avec la casse complète : sinon `/x/i` serait une SyntaxError livrée |
-| **R4b** `RegExp`, `exec`, `test`, `toString`, `lastIndex` | R4a, 12a (amorce, `%nom`), 12b (`defineProperty`) | décision contestée n° 1 |
+| **R4a** la cellule `Regex`, `NewRegex`, les littéraux, `RegExp.prototype` | 11a (Box), 11b (`Object.prototype.toString`), 11c (atomes publics), 12a, 12b, R3 | une RegExp ne doit exister qu'avec la casse complète : sinon `/x/i` serait une SyntaxError livrée |
+| **R4b** `RegExp`, `exec`, `test`, `toString`, `lastIndex` | R4a, 11c (`native_throw`), 12a (amorce, `%nom`, `set_own_value`), 12b (`defineProperty`) | décision contestée n° 1 |
 | **R5** `match`, `replace`, `search`, `split` à motif | R4b, 12b (habillages `split`/`replace`, `%DenseAppend`, `%ExpandReplacement`), 11d (`apply`) | |
 | **R6a** le fuzz du motif, de bout en bout | R5 | avant 16 : O6 voit alors toutes les intrinsèques RegExp |
 | **R6b** test262 §15.10, le banc, la clôture du satellite | 17a (le harnais), R6a | avant 17b, qui clôt la phase en voyant le satellite |
@@ -264,7 +264,8 @@ fermée. Le relevé d'origine :
 2. **11e fige un refus temporaire par un cas** (`web_js_string_pattern_forms_are_refused_by_name`,
    l.2270-2274), contre sa propre contrainte globale (l.226-228 : « Un refus TEMPORAIRE (« ⚠️
    RETIRÉ PAR LA TÂCHE … ») n'a pas de cas »), et le refus lui-même n'est pas marqué « ⚠️ RETIRÉ
-   PAR ». R5 retire les deux.
+   PAR ». R5 retire les deux. (**Corrigée dans B** : 11e est désormais « sans cas » et le refus est
+   marqué ; R5 ne retire plus que les deux natifs.)
 3. **Le plan B promet un refus nommé qu'aucune tâche ne pose** (l.144-146 : « toute forme à motif
    (`/…/`, `new RegExp`, `match`, `search`, `replace` et `split` avec un motif) reçoit un refus
    nommé ») : `new RegExp` n'a que le `ReferenceError` générique, et `split`/`replace` convertiraient
@@ -392,7 +393,6 @@ tests/test_web_js_regex.cpp           NEUF : la feuille seule                   
 tests/test_web_js_regexp.cpp          NEUF : l'objet RegExp et les formes à motif, par la Vm        R4a…R5
 tests/test_web_js_regex_fuzz.cpp      NEUF : le fuzz                                               R6a
 tests/test_web_js.cpp                 (modifié) le cas de refus du littéral RÉÉCRIT                R4a
-tests/test_web_js_string.cpp          (modifié) le cas de refus de match/search RETIRÉ              R5
 tests/test_web_js_bench.cpp           (modifié) le banc de kMaxBacktrackSteps / kMaxBacktrackDepth R6b
 tests/vectors/test262/                (modifié) la zone §15.10, REGLE.txt, ATTENTES.txt            R6b
 tools/vecteurs.py                     (modifié) les zones RegExp de --test262                      R6b
@@ -844,7 +844,9 @@ TEST(web_js_regex_refuses_by_name_what_even_annex_b_refuses) {
   CHECK_EQ(compile_txt(u"{2}"), std::string("SyntaxError: quantificateur sans rien à répéter (position 0)"));
 }
 
-TEST(web_js_regex_flags_are_g_and_m_and_nothing_else) {
+// (Le nom ne dit rien de `i` : refusé en R1, accepté dès R3 -- ce cas n'assère
+// rien sur lui, il ne fige donc aucun refus temporaire.)
+TEST(web_js_regex_unknown_or_repeated_flags_are_refused_by_name) {
   CHECK_EQ(compile_txt(u"a", u"gm"), std::string("OK"));
   CHECK_EQ(compile_txt(u"a", u"u"), std::string("SyntaxError: drapeau inconnu `u`"));
   CHECK_EQ(compile_txt(u"a", u"y").rfind("SyntaxError", 0), 0u);
@@ -1531,7 +1533,8 @@ RegexCompil regex_compile(std::u16string_view motif, std::u16string_view drapeau
   d'**orpheline déclarée** dans `regex.hpp` — « appelant de production : le compilateur de scripts
   et `%RegexCreate` (satellite R4a, R4b) ; retirer cette mention à leur arrivée ».)
 - [ ] **Step 8 : Release ET Debug, tout vert.** `couches.py --strict` et `hermeticite.py` → rc=0, et
-  `hermeticite.py --module web/js/regex` mesure **trois** `.cpp` (le dire).
+  `hermeticite.py --module web/js/regex` mesure **deux** `.cpp` (`regex.cpp`, `regex_compile.cpp` ;
+  `regex_exec.cpp` naît en R2) — le dire.
 - [ ] **Step 9 : discrimination** (commit d'abord ; chaque retrait réel, puis
   `git checkout -- FICHIER && touch FICHIER`) :
   (a) déplacer le test de taille de `regex_compile` APRÈS l'analyse : le cas des 100 000 `(` rend
@@ -2084,9 +2087,9 @@ l'appariement.
 `src/web/js/casse.hpp` (retirer la mention « ⚠️ ORPHELINE DÉCLARÉE » de `canonicaliser`),
 `tests/test_web_js_regex.cpp`.
 
-**Interfaces :** Consumes `canonicaliser(char16_t)` (`casse.hpp`, plan B 10b — ⚠️ l'en-tête du plan
-B n'inclut pas `<cstdint>` : incohérence n° 1 ; s'il n'a pas été corrigé à 10b, l'ajouter ici et le
-dire). Produces : rien de public.
+**Interfaces :** Consumes `canonicaliser(char16_t)` (`casse.hpp`, plan B 10b — l'en-tête inclut
+`<cstdint>` depuis la correction de l'incohérence n° 1 dans B : le vérifier). Produces : rien de
+public.
 
 **Le choix, et pourquoi pas l'autre :** la fermeture `{Canonicalize(a) : a ∈ A}` calculée **à la
 compilation** coûterait jusqu'à 65 536 appels **par classe** (`A` est l'ensemble AVANT inversion, et
@@ -2267,8 +2270,8 @@ producteur ; le constructeur et `exec` arrivent en R4b.
 
 **Interfaces :**
 - Consumes : `regex_compile`, `RegexProgram` (R1) ; `Box`, `CellKind::Box` (11a) ; `Vm::atome`,
-  l'énumération `Atome` publique, `Obj::set_own_value` (11b) ; `new_chunk` à cinq paramètres (12a) ;
-  `Obj::reserve_own`, `add_own` (phase A).
+  l'énumération `Atome` publique (11c — nées là, avec leur premier appelant) ; `new_chunk` à cinq
+  paramètres (12a) ; `Obj::reserve_own`, `add_own` (phase A).
 - Produces (neuves) : `CellKind::Regex`, `class Regex` (`program()`), `Heap::new_regex`,
   `Heap::new_regex_literal`, `Chunk::motifs`, `Op::NewRegex`, `Intrinsics::regexp_proto`,
   `regexp_instancier`, les atomes `kLastIndex kSource kGlobal kIgnoreCase kMultiline kIndex kInput`.
@@ -2378,7 +2381,7 @@ class Regex;
   // UNE Regex de motif vide : « The RegExp prototype object is itself a regular
   // expression object » (ES5.1 §15.10.6), propriétés « as if … new RegExp() ».
   Obj* regexp_proto = nullptr;   // TRACÉ
-// … l'énumération Atome (publique depuis 11b), EN FIN, avant kAtomes :
+// … l'énumération Atome (publique depuis 11c), EN FIN, avant kAtomes :
   kLastIndex, kSource, kGlobal, kIgnoreCase, kMultiline, kIndex, kInput,
 // et leurs chaînes, dans le même ordre, en fin du tableau local du constructeur :
 //   u"lastIndex", u"source", u"global", u"ignoreCase", u"multiline", u"index", u"input"
@@ -2628,9 +2631,10 @@ tient dans un script de quarante octets »).
 l'orpheline de `regex_search`), `tests/test_web_js_regexp.cpp`.
 
 **Interfaces :**
-- Consumes : `NativeEntry`, `Porteur`, `Verif`, `native_throw`, `native_value`,
-  `native_heap_refusal` (11b) ; `%Install`, `%ThrowTypeError`, `%ToString`, `%ToInteger`, la syntaxe
-  `%nom` et `mark_bootstrap_constructor` (12a) ; `regexp_instancier` (R4a) ; `regex_search` (R2).
+- Consumes : `NativeEntry`, `Porteur`, `Verif`, `native_value`, `native_heap_refusal` (11b) ;
+  `native_throw` (11c) ; `Obj::set_own_value` (12a — née là, avec `%Install`) ; `%Install`,
+  `%ThrowTypeError`, `%ToString`, `%ToInteger`, la syntaxe `%nom` et `mark_bootstrap_constructor`
+  (12a) ; `regexp_instancier` (R4a) ; `regex_search` (R2).
 - Produces (neuves) : `Porteur::RegExpProto`, `Verif::RegExp`, les `NativeId`
   `RegExpProtoToString`, `IntrIsRegExp`, `IntrIsConstructCall`, `IntrInstallRegExp`,
   `IntrRegexCreate`, `IntrRegexExecRaw` ; `Vm::current_call_constructs`, `Vm::regex_step_budget`,
@@ -2817,8 +2821,8 @@ Completion nat_intr_regex_exec_raw(Vm& vm, const Value&, const Value* argv, size
 
   (⚠️ `put_index` d'un indice suivant sur un `Arr` neuf : la partie dense, jamais une écriture de
   champ — la contrainte grep du plan B sur `dense()[…] =` tient. Si `Completion` n'a pas de
-  fabrique pour `Interrupted`, utiliser celle que 11b pose pour les natifs qui bouclent — lire
-  `natives_string.cpp`, `indexOf`, et le dire.)
+  fabrique pour `Interrupted`, utiliser celle que 11e pose pour les natifs qui bouclent — lire
+  `natives_string.cpp`, `indexOf` (plan B 11e), et le dire.)
 
   Les autres, en une ligne chacun : **`nat_intr_regex_create`** — préconditions (deux chaînes, sinon
   `TypeError` « usage interne ») ; `regex_compile` dans un `std::make_unique<RegexProgram>()` :
@@ -3003,8 +3007,9 @@ fonction) : **habillages**, autour de deux intrinsèques neuves.
 
 **Files :** Modify `src/web/js/builtins_boot.cpp`, `src/web/js/native.hpp`,
 `src/web/js/natives_regexp.cpp`, `src/web/js/natives_intrinsics.cpp` (`%ExpandReplacement`),
-`src/web/js/natives_string.cpp` (retirer `match`, `search`), `tests/test_web_js_regexp.cpp`,
-`tests/test_web_js_string.cpp` (retirer `web_js_string_pattern_forms_are_refused_by_name`).
+`src/web/js/natives_string.cpp` (retirer `match`, `search`), `tests/test_web_js_regexp.cpp`.
+(`tests/test_web_js_string.cpp` n'est PAS touché : 11e n'y pose aucun cas du refus de
+`match`/`search`.)
 
 **Interfaces :**
 - Consumes : `exec`, `regexpDepuis` (locales de l'amorce, R4b) ; `%DenseAppend`, `%StringSlice`,
@@ -3136,8 +3141,8 @@ refus temporaires de R4b) :
 **Les retraits, un par un** (décision n° 7) : (1) dans `native.hpp`, les deux lignes de `match` et
 `search` posées par 11e (leurs `NativeId`, leurs déclarations), et leurs définitions dans
 `natives_string.cpp` — l'énumération et la table se resserrent ensemble (`natifs_bien_ranges`) ;
-(2) le cas `web_js_string_pattern_forms_are_refused_by_name` de `tests/test_web_js_string.cpp`
-(remplacé par les cas réels ci-dessous) ; (3) les deux refus « ⚠️ RETIRÉ PAR LA TÂCHE R5 » de R4b
+(2) **sans objet** — 11e ne pose aucun cas de ce refus (un refus temporaire n'a pas de cas) : les
+cas réels ci-dessous en tiennent lieu, rien n'est retiré de `tests/test_web_js_string.cpp` ; (3) les deux refus « ⚠️ RETIRÉ PAR LA TÂCHE R5 » de R4b
 (les habillages ci-dessus les remplacent) ; (4) l'appel de 12b à `%ExpandReplacement` à quatre
 arguments (l'habillage ci-dessus passe `void 0`).
 
@@ -3216,8 +3221,8 @@ TEST(web_js_regexp_split_splices_captures_and_honours_the_limit) {
 
   (Chaque attendu rejoué contre Node v20.20.0 ; ici, ES5.1 et ES2015 ne diffèrent pas. `kJ`
   s'évalue en `undefined` : c'est une déclaration de fonction.)
-- [ ] **Step 2 : rouge** (les refus de 11e et de R4b). **Step 3 : implémenter, puis les quatre
-  retraits.** **Step 4 : Release ET Debug** ; les cas de 12b sur `split`/`replace` à chaîne restent
+- [ ] **Step 2 : rouge** (les refus de 11e et de R4b). **Step 3 : implémenter, puis les trois
+  retraits (1), (3), (4)** — le (2) est sans objet. **Step 4 : Release ET Debug** ; les cas de 12b sur `split`/`replace` à chaîne restent
   verts **sans être touchés** (le dire).
 - [ ] **Step 5 : discrimination.** (a) Dans `replace`, appeler la fonction DANS la boucle de
   `tousLesResultats` (entrelacer) : « bbb,7 » devient « baa,… » — rouge. (b) Retirer le `+ 1` sur un
@@ -3334,8 +3339,9 @@ sans le satellite).
   le satellite, 0 échec, 0 rapport. La campagne de torture : chaque `*_survive_the_gc_torture` du
   satellite, sous ASan, avec son nombre de collectes.
 - [ ] **Step 6 : les commandes du §25.3 qui s'appliquent**, sorties recopiées : n° 1 (`couches.py
-  --essai` et `--strict`), n° 2 (`hermeticite.py --essai` et sans argument : **quatre** modules
-  mesurés désormais — le dire), n° 3 **sur `src/web/js/*.o` ET `src/web/js/regex/*.o`**
+  --essai` et `--strict`), n° 2 (`hermeticite.py --essai` et sans argument : **deux** modules
+  mesurés (`web/js`, `web/js/regex`) ; `web/bind` est déclaré dans `AUTORISE`, sans `.cpp` avant la
+  phase C — le dire), n° 3 **sur `src/web/js/*.o` ET `src/web/js/regex/*.o`**
   (`_GLOBAL__sub_I_` → vide), n° 5 (`push_frame` → `vm.cpp` seul), n° 7 avec les noms neufs du
   satellite. **Les orphelines** (`tools/atteignabilite.py`, comparées par ENSEMBLES à l'état d'avant
   R1) : fermée par le satellite — `canonicaliser` ; aucune neuve.

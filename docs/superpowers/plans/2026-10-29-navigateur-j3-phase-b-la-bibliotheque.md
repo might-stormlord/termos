@@ -233,8 +233,9 @@ Neuves en phase B :
   n'est pas un défaut. Un refus TEMPORAIRE (« ⚠️ RETIRÉ PAR LA TÂCHE … ») n'a pas de cas : la tâche
   qui le retire porte le cas du comportement réel.
 - **Le refus nommé (§5.2, §12.2) : AUCUNE souche.** La table `kNomsConnus` n'est lue **que** par la
-  rédaction d'un message. `grep -rn "kNomsConnus" src/` → `noms_connus.hpp` (définition) et le
-  seul site de rédaction dans `vm.cpp`.
+  rédaction d'un message. `grep -rn "kNomsConnus" src/` → `noms_connus.hpp` (définition) et UN
+  site de `vm.cpp` : l'aide `nom_connu(…)` (12a), seule à lire la table, appelée par les DEUX
+  rédactions (le TypeError d'`op_appel`, le ReferenceError d'`op_nom`).
 - **L'amorce ne lit AUCUN nom global** : seulement ses paramètres, ses locales et `%nom(…)` (cas
   `web_js_the_bootstrap_reads_no_global_name`). Un script peut écraser `Object`, `Math` ou
   `Function.prototype.call` : l'amorce ne doit pas en dépendre.
@@ -275,9 +276,12 @@ src/web/js/case_table.hpp       GÉNÉRÉ : plages + deltas, expansions incondit
 src/web/js/casse.hpp/.cpp       vers_majuscules, vers_minuscules, canonicaliser                      10b
 src/web/js/value.hpp            (modifié) CellKind::Box ; Cell::serie_ (Debug)                         11a, 11b
 src/web/js/object.hpp/.cpp      (modifié) Box, BoxClass ; Fun Native/Bound ; Arr length_writable,
-                                despecialiser ; Obj has_index_keys, set_own_value… ; set_prototype RETIRÉE  11a-11d
+                                despecialiser ; Obj set_own_attributes (11c), set_own_value (12a),
+                                has_index_keys (12b) ; Box::set_primitive_value (14) ;
+                                set_prototype RETIRÉE                                                  11a-12b, 14
 src/web/js/heap.hpp/.cpp        (modifié) new_box, new_native, new_bound ; époque Debug ; new_chunk     11a-12a
-src/web/js/native.hpp           Coerce, Verif, Porteur, NativeId, NativeEntry, kNatives[]              11b…15
+src/web/js/native.hpp           Coerce, Verif, Porteur, NativeId, NativeEntry, kNatives[],
+                                kLiensDeConstructeurs[]                                                11b…15
 src/web/js/natives_object.cpp   Object, Object.prototype                                               11b, 11c
 src/web/js/natives_function.cpp Function.prototype (le natif vide), bind, toString                     11b, 11d
 src/web/js/natives_string.cpp   String, String.prototype                                               11e
@@ -289,7 +293,7 @@ src/web/js/natives_console.cpp  console.*                                       
 src/web/js/opcode.hpp           (modifié) Tremplin, CallIntrinsic — EN FIN                             11b, 12a
 src/web/js/ast.hpp, ast_parser.* (modifié) AstKind::Intrinsic ; drapeau d'amorce                      12a
 src/web/js/compiler.hpp/.cpp    (modifié) CompileMode::{Function, Bootstrap}, compile_function         11d, 12a
-src/web/js/native.cpp           native_throw, native_value, native_heap_refusal                         11b
+src/web/js/native.cpp           native_value, native_heap_refusal (11b) ; native_throw (11c)            11b, 11c
 src/web/js/chunk.hpp/.cpp       (modifié) noms_appeles, callee_name_at                                  12a
 src/web/js/bootstrap.hpp        compile_bootstrap                                                       12a
 src/web/js/builtins_boot.cpp    LA SOURCE de l'amorce (inline constexpr std::u16string_view)          12a-14
@@ -301,6 +305,9 @@ src/web/js/vm.hpp/.cpp          (modifié) le répartiteur, le tremplin, VmCoutu
 src/web/js/js.hpp               (modifié) chaque en-tête neuf
 tests/js_eval.hpp               ev(), ev_err() partagés par les fichiers de test neufs                 10a
 tests/tz_guard.hpp              TzGuard PARTAGÉ (les deux copies de test_golden/test_session y vont)  14
+tests/test_web_js_vm.cpp        (modifié) trois ruptures PLANIFIÉES de la phase A : `with` sur une
+                                primitive (11a), le `toString` planté sur Object.prototype (11b),
+                                le message du refus nommé `o.m()` (12a)                             11a, 11b, 12a
 tests/test_web_js_number.cpp  test_web_js_case.cpp  test_web_js_lib.cpp  test_web_js_string.cpp
 tests/test_web_js_array.cpp  test_web_js_json.cpp  test_web_js_date.cpp  test_web_js_o6.cpp
 tests/test_web_js_fuzz.cpp  test_web_js_test262.cpp
@@ -604,7 +611,10 @@ TEST(web_js_number_the_machine_still_writes_its_numbers) {
 
 - [ ] **Step 2 : rouge** (`nombre_en_base` n'existe pas ; la compilation échoue — c'est le rouge).
 - [ ] **Step 3 : implémenter.** Déplacer les corps existants **sans les changer** (vm.cpp:68-105,
-  110-161 ; `blanc` devient `est_blanc`). `nombre_en_base` : l'algorithme de V8
+  110-161 ; `blanc` devient `est_blanc`). ⚠️ Le corps de `nombre_en_texte` appelle `large()`
+  (vm.cpp:48, appel vm.cpp:104), que `vm.cpp` utilise encore ailleurs (vm.cpp:1007, 1701, 1745) :
+  `number.cpp` reçoit **sa propre copie** de `large()` dans son espace anonyme, et `vm.cpp` **garde
+  la sienne** (ne pas l'exporter : ce serait un nom public neuf). `nombre_en_base` : l'algorithme de V8
   (`DoubleToRadixCString`), donné ici parce que la condition d'arrêt EST le piège — s'arrêter sur
   `fraction == 0` imprime les 1 074 chiffres binaires exacts de 5e-324, s'arrêter à un nombre fixe
   de chiffres rend un texte qui ne se relit pas :
@@ -952,7 +962,9 @@ struct Intrinsics {
   [[nodiscard]] Box* envelopper(const Value& primitive);
 ```
 
-**Les sites de `vm.cpp`, un par un** (chacun a son cas ci-dessous) :
+**Les sites de `vm.cpp`, un par un** (chacun a son cas : ci-dessous, ou — pour ce qu'un script
+n'atteint que par `String.prototype`/`Number.prototype` (sites 2, 4, 5, 7) — en **11e** et **11f**,
+où ces globals existent ; cette tâche n'a aucun cas qui dépend d'une tâche ultérieure) :
 1. **Le constructeur** : `array_proto` par `new_array(object_proto)` ; les trois Box
    prototypes ; les sept prototypes d'erreur par `new_box(…, Value(), BoxClass::Error)` (au lieu
    de `new_object`) ; `eval` reçoit `length = 1` (non inscriptible, non énumérable, non
@@ -996,37 +1008,19 @@ using namespace sshos::web::js;
 using jstest::ev;
 using jstest::ev_err;
 
-TEST(web_js_lib_a_primitive_finds_its_own_prototype_without_a_wrapper) {
+// ⚠️ LES CAS QUI LISENT `String.prototype` / `Number.prototype` NE SONT PAS ICI :
+// ces EXPRESSIONS exigent les globals `String` (11e) et `Number` (11f), et un
+// script n'a aucun autre chemin vers ces prototypes (ni `Object.getPrototypeOf`,
+// 11c). Ils vivent dans 11e (test_web_js_string.cpp) et 11f
+// (test_web_js_number.cpp) -- sites 2, 3, 4, 5 et 7 ci-dessus.
+TEST(web_js_lib_a_primitive_is_read_without_a_wrapper) {
   Heap h;
   Vm vm(h);
-  CHECK_EQ(ev(vm, u"String.prototype.f = function(){ return 'S' + this.length }; 'abc'.f()"), std::string("S3"));
-  CHECK_EQ(ev(vm, u"Number.prototype.g = function(){ return 'N' }; (4).g()"), std::string("N"));
   CHECK_EQ(ev(vm, u"var b = true; b.k"), std::string("undefined"));
   // L'ACCÈS SANS ENVELOPPE (§6.2) : mille lectures n'allouent pas mille Box.
   const size_t avant = h.cells_for_tests();
   CHECK_EQ(ev(vm, u"var n = 0; for (var i = 0; i < 1000; i++) n += 'xy'.length; n"), std::string("2000"));
   CHECK(h.cells_for_tests() < avant + 100);
-}
-
-TEST(web_js_lib_a_non_strict_function_sees_a_boxed_this) {
-  Heap h;
-  Vm vm(h);
-  // ES5.1 §10.4.3 étape 3 : ToObject(this) pour du code NON strict (§5.3 : tout l'est).
-  CHECK_EQ(ev(vm, u"String.prototype.t = function(){ return typeof this }; 'a'.t()"), std::string("object"));
-  CHECK_EQ(ev(vm, u"Number.prototype.t = function(){ return typeof this }; (1).t()"), std::string("object"));
-  CHECK_EQ(ev(vm, u"String.prototype.u = () => typeof this; 'a'.u()"), std::string("object"));   // le this LEXICAL : le global
-}
-
-TEST(web_js_lib_a_string_box_has_virtual_read_only_indices_and_length) {
-  Heap h;
-  Vm vm(h);
-  CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var b = 'xy'.self();"
-                  u" var r = typeof b; r += b.length; r += b[1]; b[1] = 'z'; r += b[1];"
-                  u" r += delete b[0]; r += delete b.length; b.length = 9; r += b.length;"
-                  u" var k = ''; for (var p in b) k += p; r + k"),
-           std::string("object2yyfalsefalse201self"));
-  CHECK_EQ(ev(vm, u"var c = 'ab'.self(); ('1' in c) + ',' + ('2' in c) + ',' + ('length' in c)"),
-           std::string("true,false,true"));
 }
 
 TEST(web_js_lib_with_on_a_primitive_wraps_it) {
@@ -1069,19 +1063,21 @@ TEST(web_js_lib_array_prototype_is_an_array_and_errors_are_error_boxes) {
   CHECK(vm.describe_exception(c.value).find(u"TypeError") == 0);
 }
 
+// La Box est ici atteinte par `with` (le seul chemin sans le global `String`) ;
+// le pendant par une méthode posée sur String.prototype vit en 11e
+// (web_js_string_a_string_box_survives_the_gc_torture).
 TEST(web_js_lib_boxes_survive_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
-  CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var s = 0;"
-                  u" for (var i = 0; i < 40; i++) { var b = ('a' + i).self(); s += b.length + (b[0] === 'a' ? 1 : 0) }"
-                  u" var r; with ('xyz') { r = length } s + r"), std::string("1513"));
+  CHECK_EQ(ev(vm, u"var s = 0; for (var i = 0; i < 40; i++) { with ('a' + i) { s += length } }"
+                  u" var r; with ('xyz') { r = length } s + r"), std::string("113"));
   CHECK(h.collections_for_tests() > 100);
 }
 ```
 
-  (Somme du dernier cas : `('a'+i).length` vaut 2 pour i < 10 et 3 sinon : 10×3 + 30×4 = 150,
-  plus `r` = 3, donc la chaîne « 1513 ». Vérifier l'arithmétique au rouge.)
+  (Somme du dernier cas : `('a'+i).length` vaut 2 pour i < 10 et 3 sinon : 10×2 + 30×3 = 110,
+  plus `r` = 3 — DEUX NOMBRES, donc 113. Vérifier l'arithmétique au rouge.)
 
   Et **réécrire** `tests/test_web_js_vm.cpp:1191-1200` : le refus nommé « `with` sur une primitive
   arrive avec les enveloppes (phase B) » devient le résultat réel (`with ('ab') { length }` → 2) —
@@ -1092,11 +1088,11 @@ TEST(web_js_lib_boxes_survive_the_gc_torture) {
   index_ et `prim_`), puis les dix sites.
 - [ ] **Step 4 : Release ET Debug ; recenser** les cas de la phase A qui rougissent (attendu : le
   seul cas `with`) et dire, pour chacun, pourquoi.
-- [ ] **Step 5 : discrimination.** (a) Ne pas envelopper dans `push_frame` : `typeof this` rend
-  `string`. (b) Laisser `lire` chercher une chaîne sur `object_proto` : `'abc'.f()` lève. (c)
-  Retirer la garde Box String d'`ecrire` : `b[1] = 'z'` écrit. (d) Ne pas tracer `prim_` : le cas de
-  torture DOIT rapporter sous ASan (le dire s'il ne le fait pas : la sonde serait aveugle). (e)
-  Retirer `length` de `creer_fonction` : le cas `length` rougit.
+- [ ] **Step 5 : discrimination.** (d) Ne pas tracer `prim_` : le cas de torture DOIT rapporter
+  sous ASan (le dire s'il ne le fait pas : la sonde serait aveugle). (e) Retirer `length` de
+  `creer_fonction` : le cas `length` rougit. (f) Retirer l'enveloppe de `PushWith` : le cas `with`
+  rougit. ⚠️ Les discriminations (a) `push_frame`, (b) `lire` et (c) `ecrire` sur une Box String
+  se font en **11e** (et 11f pour `Number`), avec les cas qui les exercent.
 - [ ] **Step 6 : vérifications.** Noms neufs (`Box`, `BoxClass`, `box_class`, `primitive_value`,
   `new_box`, `envelopper`) → 0 ; `hermeticite.py`, `couches.py --strict`.
 - [ ] **Step 7 : commit** — `feat(js): la cellule Box, les prototypes des primitives, with et this enveloppes`.
@@ -1114,10 +1110,24 @@ natif rendu SANS trame ; et l'époque Debug qui rend la discipline « allouer d'
 - Create : `src/web/js/native.hpp`, `src/web/js/native.cpp` (les trois aides), 
   `src/web/js/natives_object.cpp`, `src/web/js/natives_function.cpp`
 - Modify : `src/web/js/value.hpp` (`Cell::serie_`, Debug), `src/web/js/object.hpp/.cpp`
-  (`FunForm::Native`, `Fun::native_index`, les mutateurs comptent l'époque, `set_own_value`,
-  `set_own_attributes`), `src/web/js/heap.hpp/.cpp` (`new_native`, l'époque),
-  `src/web/js/vm.hpp/.cpp`, `src/web/js/js.hpp`
-- Test : `tests/test_web_js_lib.cpp`
+  (`FunForm::Native`, `Fun::native_index`, les mutateurs EXISTANTS comptent l'époque),
+  `src/web/js/heap.hpp/.cpp` (`new_native`, l'époque), `src/web/js/vm.hpp/.cpp`, `src/web/js/js.hpp`
+- Test : `tests/test_web_js_lib.cpp` ; `tests/test_web_js_vm.cpp` (le cas
+  `web_js_vm_an_outer_variable_survives_a_tostring_planted_on_object_prototype`, RÉÉCRIT : Step 4)
+
+⚠️ **Nés AILLEURS, dans la tâche de leur premier appelant de production** (aucun natif de 11b ne
+les appelle) : `Obj::set_own_attributes`, `native_throw`, `Vm::to_object_for_natives` et
+l'accesseur public `Vm::atome()` → **11c** ; `Obj::set_own_value` → **12a** (`%Install`).
+
+**Interfaces (résumé) :**
+- Consumes : `Box`, `BoxClass`, `Vm::envelopper`, `Intrinsics::{array_proto, string_proto,
+  number_proto, boolean_proto}` (11a) ; `to_primitive`, `en_chaine`, `primitive_en_nombre`,
+  `lever`, `refus_du_tas`, `tas_epuise` (vm.cpp, phase A).
+- Produces : `native.hpp` ci-dessous (`Coerce`, `Verif`, `Porteur`, `NativeId`, `NativeEntry`,
+  `kNatives`, `kLiensDeConstructeurs`, `native_value`, `native_heap_refusal`) ;
+  `Vm::appeler_natif(…, bool operandes_en_place, …)`, `convertir_operande`, `convertir_sans_js`,
+  `installer_natifs`, `porteurs_` (initialisés ici) ; `Heap::new_native` ; l'époque Debug
+  (`note_write`, `mark_instruction_start`, `write_epoch`) ; `native_counts_for_tests`.
 
 **Interfaces — `native.hpp`, ENTIER (chaque tâche suivante y ajoute ses natifs EN FIN, avant
 `kCount`, avec leur déclaration et leur ligne) :**
@@ -1175,7 +1185,7 @@ enum class Verif : uint8_t { Aucune, Nombre, Chaine, Booleen, Date, Fonction };
 enum class Porteur : uint8_t {
   Aucun, Special, Intrinseque, Global,
   ObjectCtor, ObjectProto, FunctionProto, ArrayCtor, ArrayProto,
-  StringCtor, StringProto, NumberCtor, NumberProto, BooleanProto,
+  StringCtor, StringProto, NumberCtor, NumberProto, BooleanCtor, BooleanProto,
   Math, Json, DateCtor, DateProto, Console,
   kCount
 };
@@ -1190,7 +1200,8 @@ inline constexpr NomDePorteur kNomsDePorteurs[] = {
   {u"FunctionProto", u"Function.prototype"}, {u"ArrayCtor", u"Array"},
   {u"ArrayProto", u"Array.prototype"}, {u"StringCtor", u"String"},
   {u"StringProto", u"String.prototype"}, {u"NumberCtor", u"Number"},
-  {u"NumberProto", u"Number.prototype"}, {u"BooleanProto", u"Boolean.prototype"},
+  {u"NumberProto", u"Number.prototype"}, {u"BooleanCtor", u"Boolean"},
+  {u"BooleanProto", u"Boolean.prototype"},
   {u"Math", u"Math"}, {u"Json", u"JSON"}, {u"DateCtor", u"Date"},
   {u"DateProto", u"Date.prototype"}, {u"Console", u"console"},
 };
@@ -1248,7 +1259,7 @@ static_assert(natifs_bien_ranges(), "une ligne de kNatives déplacée ou permut�
 
 constexpr bool est_un_porteur_de_constructeur(Porteur p) {
   return p == Porteur::ObjectCtor || p == Porteur::ArrayCtor || p == Porteur::StringCtor ||
-         p == Porteur::NumberCtor || p == Porteur::DateCtor;
+         p == Porteur::NumberCtor || p == Porteur::BooleanCtor || p == Porteur::DateCtor;
 }
 // Un natif posé sur `Object` (Object.keys) suit la ligne qui CRÉE `Object`.
 constexpr bool porteurs_definis_avant() {
@@ -1262,9 +1273,23 @@ constexpr bool porteurs_definis_avant() {
 }
 static_assert(porteurs_definis_avant(), "un natif statique avant son constructeur");
 
-// --- les trois aides des natifs (native.cpp) ------------------------------------
-// LEVER : Throw avec l'erreur NOMMÉE, ou Abort(Heap) si elle ne s'alloue pas.
-[[nodiscard]] Completion native_throw(Vm& vm, ErrorKind k, std::u16string_view message);
+// LE LIEN CONSTRUCTEUR <-> PROTOTYPE (ES5.1 §15.2.3.1, §15.4.3.1, §15.5.3.1,
+// §15.6.3.1, §15.7.3.1, §15.9.4.1 ; et les §15.x.4.1 pour `constructor`). Pour la
+// ligne de kNatives dont `definit` vaut `ctor`, l'installateur pose
+// `C.prototype = porteurs_[proto]` (drapeaux 0 : ni inscriptible, ni énumérable,
+// ni configurable) et `porteurs_[proto].constructor = C` (kWritable | kConfigurable).
+// Une ligne de cette table sans ligne `definit` correspondante (le constructeur
+// d'une tâche ultérieure) n'a aucun effet. Taille déduite (§6.3).
+struct LienDeConstructeur { Porteur ctor; Porteur proto; };
+inline constexpr LienDeConstructeur kLiensDeConstructeurs[] = {
+  {Porteur::ObjectCtor, Porteur::ObjectProto},   {Porteur::ArrayCtor, Porteur::ArrayProto},
+  {Porteur::StringCtor, Porteur::StringProto},   {Porteur::NumberCtor, Porteur::NumberProto},
+  {Porteur::BooleanCtor, Porteur::BooleanProto}, {Porteur::DateCtor, Porteur::DateProto},
+};
+
+// --- les aides des natifs (native.cpp) ------------------------------------------
+// ⚠️ `native_throw` (lever une erreur NOMMÉE) naît en 11c, avec son premier appelant
+// (`figer`) : la déclaration anticipée d'ErrorKind ci-dessus est pour elle.
 [[nodiscard]] Completion native_value(const Value& v);       // Normal
 [[nodiscard]] Completion native_heap_refusal();              // Abort(Heap) : le répartiteur décide du rejeu
 
@@ -1285,12 +1310,11 @@ enum class FunForm : uint8_t { Script, Intrinsic, Native };
       : Obj(CellKind::Fun, proto), form_(FunForm::Native), natif_(natif), chunk_(nullptr),
         gabarit_(0), scope_(nullptr) {}
   uint16_t natif_ = 0;
-
-// Obj : ajouter dans la partie publique -- LES ÉCRITURES D'UN NATIF passent
-// par ici (Global Constraints : jamais un champ), pour que l'époque Debug les compte.
-  void set_own_value(Property* p, Value v);                       // p appartient à CET objet
-  void set_own_attributes(Property* p, uint8_t flags, Value value, Value getter, Value setter);
 ```
+
+  (Les mutateurs d'`Obj` par lesquels un natif écrit sur une propriété EXISTANTE —
+  `set_own_attributes` (11c), `set_own_value` (12a) — naissent avec leur premier appelant de
+  production ; chacun appelle `Heap::note_write(this)` dès sa naissance.)
 
 **L'époque Debug (R6), dans `value.hpp` et `heap.hpp`** — ⚠️ des membres STATIQUES (décision
 contestée n° 5), constants à l'initialisation :
@@ -1339,8 +1363,9 @@ contestée n° 5), constants à l'initialisation :
 
   (`friend class Heap` existe déjà dans `Cell` : `note_write` lit `serie_`. Les mutateurs qui
   comptent : `push_property` (donc `add_own`, `add_accessor`), `remove_own`, `prevent_extensions`,
-  `set_own_value`, `set_own_attributes`, `Arr::put_index`, `Arr::set_length`, `Arr::remove_index`,
-  `Args::unmap` — et ceux que 11c ajoute.)
+  `Arr::put_index`, `Arr::set_length`, `Arr::remove_index`, `Args::unmap` — et ceux que les tâches
+  suivantes ajoutent : `set_own_attributes`, `make_length_readonly`, `Args::unmap_key` (11c),
+  `set_own_value` (12a), `Box::set_primitive_value` (14).)
 
 **`heap.hpp`** : `[[nodiscard]] Fun* new_native(Obj* prototype, NativeId id);` — ⚠️ diverge de la
 spec (`new_native(const NativeEntry*, Obj*)`) : un `NativeId` se range dans un `uint16_t` et ne
@@ -1352,25 +1377,22 @@ pend jamais.
 #include "web/js/native.hpp"   // en tête, avec les autres
 
 // partie PUBLIQUE de Vm :
-  // LES NOMS QUE LA MACHINE ET LES NATIFS ÉCRIVENT, internés une fois et TRACÉS.
-  // ⚠️ L'énumération PASSE de la partie privée à la partie publique (phase B) :
-  // un natif rend `atome(kLength)` au lieu d'interner à chaque appel. Une tâche
-  // qui en ajoute un l'ajoute EN FIN, avant kAtomes, avec sa chaîne dans le
-  // tableau local du constructeur.
-  enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
-                         kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
-                         kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
-                         kAtomes };
-  [[nodiscard]] Str* atome(Atome a) const { return atomes_[a]; }
-  // ToObject pour un natif (Object(x), Object.prototype.valueOf) : la Box, ou nullptr au plafond.
-  [[nodiscard]] Box* to_object_for_natives(const Value& primitive) { return envelopper(primitive); }
+  // (L'énumération `Atome` reste PRIVÉE ici : elle passe à la partie publique,
+  // avec l'accesseur `atome()`, en 11c -- son premier appelant hors de la Vm.
+  // `to_object_for_natives` naît aussi en 11c, avec `Object(x)`.)
   // O6 (§23.4) : livrés ICI, lus par la tâche 16.
   [[nodiscard]] const std::array<uint32_t, kNativeCount>& native_counts_for_tests() const { return natifs_; }
 
 // partie PRIVÉE :
   // L'APPEL D'UN NATIF (§9.5), voir vm.cpp.
+  // `operandes_en_place` : le receveur (s'il est une case) et les arguments sont des
+  // CASES DE L'INSTRUCTION -- vrai pour `Call` et `New`, et pour `CallIntrinsic` (12a,
+  // receveur hors pile MAIS arguments en place) ; faux pour un appel interne (Recu)
+  // et pour un appel déplié (11d : bind, apply). ⚠️ `this_slot == kHorsPile` ne dit
+  // PAS « hors place » : c'est pourquoi le paramètre est explicite.
   [[nodiscard]] Step appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv,
-                                   uint32_t argc, RetourVers retour, uint32_t dest);
+                                   uint32_t argc, bool operandes_en_place, RetourVers retour,
+                                   uint32_t dest);
   // Convertit l'opérande `k` (0 = receveur, 1 + i = argument i) logé dans la case
   // `slot` selon `c` -- EN PLACE, reprenable (étapes [5k, 5k+4], §9.4).
   [[nodiscard]] Step convertir_operande(uint32_t k, uint32_t slot, Coerce c, bool receveur);
@@ -1384,8 +1406,9 @@ pend jamais.
 
 ```cpp
 // L'APPEL D'UN NATIF (§9.5). Le receveur est dans la case `this_slot` (ou, si
-// kHorsPile, la valeur `this_v` : un appel interne), les arguments dans
-// [argv, argv+argc) : des CASES DE L'INSTRUCTION, au-dessous de sp_.
+// kHorsPile, la valeur `this_v`), les arguments dans [argv, argv+argc) : des
+// CASES DE L'INSTRUCTION, au-dessous de sp_, si `operandes_en_place` -- sinon
+// des cases de l'appelant (Recu) ou recopiées au-dessus de sp_ (dépliage, 11d).
 //
 // DANS CET ORDRE, et c'est l'ordre que chaque intégrée vérifie contre ES5.1 :
 //  1. le contrôle de type du receveur (Verif) -- pur ;
@@ -1398,7 +1421,7 @@ pend jamais.
 // global (§10.4.3, code de FONCTION) ; une intégrée ne le fait pas
 // (`String.prototype.trim.call(null)` lève).
 Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, uint32_t argc,
-                       RetourVers retour, uint32_t dest) {
+                       bool operandes_en_place, RetourVers retour, uint32_t dest) {
   const NativeEntry& e = kNatives[f->native_index()];
   const bool construit = retour == RetourVers::Construit;
   if (construit && e.construire == nullptr)
@@ -1417,9 +1440,11 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
   // (aucune collecte dans une instruction : ces cases n'ont pas à être tracées),
   // SANS toucher sp_ ni l'étape de l'appelant, et seules les conversions SANS
   // JavaScript y sont permises (convertir_sans_js : pure, rend Next, Threw ou Retry).
-  // Même régime pour un appel DÉPLIÉ (11d : bind, apply) dont le receveur n'est
-  // plus une case (this_slot == kHorsPile) : ses arguments sont déjà au-dessus de sp_.
-  if (retour == RetourVers::Recu || (this_slot == kHorsPile && !construit)) {
+  // Même régime pour un appel DÉPLIÉ (11d : bind, apply) dont les opérandes ne
+  // sont plus des cases de l'instruction : ses arguments sont déjà au-dessus de sp_.
+  // ⚠️ PAS `this_slot == kHorsPile` : `CallIntrinsic` (12a) a un receveur hors pile
+  // et des arguments EN PLACE -- `%ToString(objet)` doit y tourner du JS, par trame.
+  if (!operandes_en_place && !construit) {
     bool js = !construit && exige_js(self, e.receveur);
     for (uint32_t i = 0; i < argc && !js; ++i) js = exige_js(pile_[argv + i], spec(i));
     // ⚠️ RETIRÉ PAR LA TÂCHE 11d (le tremplin, qui donne à l'appel une pile à lui) :
@@ -1441,9 +1466,12 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
       if (st != Step::Next) return st;
     }
   } else {
-    // EN PLACE : les cases de l'instruction (Call : [fn][this][args]). Dans
-    // l'ordre, chacune reprenable à son étape.
-    if (!construit && e.receveur != Coerce::None) {
+    // EN PLACE : les cases de l'instruction (Call : [fn][this][args] ; New et
+    // CallIntrinsic : [args], sans case de receveur). Dans l'ordre, chacune
+    // reprenable à son étape. Un receveur HORS PILE n'est jamais converti : une
+    // intrinsèque (porteur Intrinseque) a `receveur = Coerce::None`.
+    assert(this_slot != kHorsPile || construit || e.receveur == Coerce::None);
+    if (!construit && this_slot != kHorsPile && e.receveur != Coerce::None) {
       const Step st = convertir_operande(0, this_slot, e.receveur, true);
       if (st != Step::Next) return st;
     }
@@ -1492,7 +1520,7 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
   `etape = 5(k+1)`. ⚠️ `to_primitive` lit son étape LOCALE par `etape % 5` et sa base par
   `etape - locale` : c'est pourquoi l'opérande k occupe exactement `[5k, 5k+4]`.
   `convertir_sans_js(Value& v, Coerce c, bool receveur)` (neuve, privée) : la même table pour une
-  PRIMITIVE seulement (précondition : `exige_js` faux), sans étape. `verifie(v, Verif)`,
+  PRIMITIVE seulement (précondition : `exige_js` faux, tenue par un `assert` en Debug), sans étape. `verifie(v, Verif)`,
   `nom_complet(e)` (« Number.prototype.toPrecision », par `kNomsDePorteurs[e.porteur].affiche` +
   `.` + `e.nom`) et `nom_de_verif(Verif)` (« un nombre », « une chaîne »…) : fonctions de l'espace
   anonyme de `vm.cpp`.
@@ -1502,24 +1530,35 @@ Step Vm::appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv, 
 
 **Les autres sites de `vm.cpp` :**
 - `appeler()` : `case FunForm::Native: return appeler_natif(f, this_v, retour == RetourVers::Pile
-  ? argv - 1 : kHorsPile, argv, argc, retour, dest);` — ⚠️ l'invariant « pour `Pile`, le receveur
-  est la case `argv - 1` » est celui de `Call` (`[fn][this][args]`, vm.cpp:1603-1614) ; l'écrire
-  en commentaire.
-- `op_appel()` (New, vm.cpp:1615-1630) : une `Native` passe par `appeler_natif(…, RetourVers::Construit,
-  base)` (receveur `kHorsPile`, `this_v` indéfini) ; le message « `eval` n'est pas un constructeur »
-  (vm.cpp:1619) devient « … n'est pas un constructeur » nommé par la forme.
+  ? argv - 1 : kHorsPile, argv, argc, retour == RetourVers::Pile, retour, dest);` — ⚠️ l'invariant
+  « pour `Pile`, le receveur est la case `argv - 1` » est celui de `Call` (`[fn][this][args]`,
+  vm.cpp:1603-1614) ; l'écrire en commentaire.
+- `op_appel()` (New, vm.cpp:1615-1630) : une `Native` passe par `appeler_natif(…, /*operandes_en_place*/
+  true, RetourVers::Construit, base)` (receveur `kHorsPile`, `this_v` indéfini) ; le message
+  « `eval` n'est pas un constructeur » (vm.cpp:1619) devient « … n'est pas un constructeur » nommé
+  par la forme.
 - `dispatch()` : en Debug, `Heap::mark_instruction_start()` avant `executer(op)`, et l'assert de
   `Retry` gagne `assert(Heap::write_epoch() == epoque_avant && "Retry après une écriture sur un
   objet préexistant")`.
 - **Le constructeur** : `function_proto` devient `new_native(object_proto,
   NativeId::FunctionPrototype)` (ES5.1 §15.3.4 : « itself a Function object … returns undefined »),
-  `length = 0` ; puis `installer_natifs()` : pour chaque ligne dont le porteur n'est ni `Aucun`, ni
-  `Special`, ni `Intrinseque`, créer la `Fun` (`new_native(function_proto, id)`), lui poser
-  `length` (drapeaux `0`), et la poser sur `porteurs_[porteur]` sous `nom` avec
-  `kWritable | kConfigurable` (ES5.1 §15 : « writable, configurable, non enumerable ») ; si
-  `definit != Aucun`, ranger la `Fun` dans `porteurs_[definit]`. **Toutes les allocations d'abord
-  ne s'imposent pas ici** : le constructeur n'est pas une instruction (un échec → `naufrage_`).
-  Tracer `porteurs_`.
+  `length = 0`. Puis **`porteurs_` reçoit les objets qui existent déjà**, AVANT l'installateur :
+  `porteurs_[Global] = global_`, `[ObjectProto] = object_proto`, `[FunctionProto] = function_proto`,
+  `[ArrayProto] = array_proto`, `[StringProto] = string_proto`, `[NumberProto] = number_proto`,
+  `[BooleanProto] = boolean_proto` (11a). ⚠️ Chaque tâche qui crée un objet porteur le range de
+  même AVANT `installer_natifs()` : `Math` (11f), `Json` (13), `DateProto` (14), `Console` (15) ;
+  les porteurs `…Ctor` sont remplis par l'installateur lui-même (`definit`). Puis
+  `installer_natifs()` : pour chaque ligne dont le porteur n'est ni `Aucun`, ni `Special`, ni
+  `Intrinseque`, créer la `Fun` (`new_native(function_proto, id)`), lui poser `length` (drapeaux
+  `0`), et la poser sur `porteurs_[porteur]` sous `nom` avec `kWritable | kConfigurable` (ES5.1
+  §15 : « writable, configurable, non enumerable ») — `assert(porteurs_[porteur] != nullptr)` ; si
+  `definit != Aucun`, ranger la `Fun` dans `porteurs_[definit]`, et, pour la ligne de
+  `kLiensDeConstructeurs` dont `ctor == definit`, poser `C.prototype = porteurs_[proto]` (drapeaux
+  `0`) et `porteurs_[proto].constructor = C` (`kWritable | kConfigurable`). **Toutes les allocations
+  d'abord ne s'imposent pas ici** : le constructeur n'est pas une instruction (un échec →
+  `naufrage_`). Tracer `porteurs_`. (Aucun constructeur n'est installé à 11b : le cas du lien
+  vit dans chaque tâche qui en livre un — `Object` 11c, `String` 11e, `Number`/`Boolean` 11f,
+  `Array` 12c, `Date` 14 ; `Function`, intrinsèque, pose le sien en 11d.)
 
 - [ ] **Step 1 : les cas** (ajoutés à `tests/test_web_js_lib.cpp`) :
 
@@ -1544,8 +1583,8 @@ TEST(web_js_lib_object_prototype_to_string_names_the_class) {
   CHECK_EQ(ev(vm, u"var f = function(){}; f.t = t; f.t()"), std::string("[object Function]"));
   CHECK_EQ(ev(vm, u"var r; try { null.x } catch (e) { e.t = t; r = e.t() } r"), std::string("[object Error]"));
   CHECK_EQ(ev(vm, u"(function(){ arguments.t = t; return arguments.t() })()"), std::string("[object Arguments]"));
-  CHECK_EQ(ev(vm, u"String.prototype.t = t; 'x'.t()"), std::string("[object String]"));   // primitive : SANS Box
-  CHECK_EQ(ev(vm, u"Number.prototype.t = t; (5).t()"), std::string("[object Number]"));
+  // (Une PRIMITIVE comme receveur -- « [object String] », « [object Number] », SANS
+  // Box -- exige `String.prototype`/`Number.prototype` : cas en 11e et 11f.)
   CHECK_EQ(ev(vm, u"t.length + ',' + (t.prototype === undefined) + ',' + typeof t"), std::string("0,true,function"));
   CHECK_EQ(ev(vm, u"var k = ''; for (var p in {}) k += p; k"), std::string(""));   // non énumérable
   CHECK_EQ(ev(vm, u"new t()"), std::string("THROW"));
@@ -1616,7 +1655,16 @@ TEST(web_js_lib_the_debug_write_epoch_counts_only_preexisting_objects) {
   (`web_js_vm_runs_its_campaign_under_gc_torture`) et le banc du refus : ils passent par
   `to_primitive` vers un natif dès qu'un `{}` est converti. **Recenser** les cas de la phase A qui
   changent de résultat parce qu'`Object.prototype.toString` existe (attendu : ceux qui attendaient
-  `THROW` sur `'' + {}`) — chacun réécrit avec sa raison, jamais supprimé en silence.
+  `THROW` sur `'' + {}`) — chacun réécrit avec sa raison, jamais supprimé en silence. **Et un cas
+  NOMMÉ d'avance** : `web_js_vm_an_outer_variable_survives_a_tostring_planted_on_object_prototype`
+  (`tests/test_web_js_vm.cpp:1180-1188`) plante `toString` sur `object_proto` par `add_own`, qui ne
+  vérifie PAS l'unicité de la clé (object.cpp:104-123) : après l'installation
+  d'`Object.prototype.toString`, deux clés `toString` — un résultat indéfini, pas un échec franc.
+  Le RÉÉCRIRE (rupture planifiée, dite au rapport) : `Property* p =
+  vm.intrinsics().object_proto->find_own(h.intern(u"toString")); REQUIRE(p != nullptr); p->value =
+  Value::number(7);` — une écriture de CHAMP, licite dans un test hors instruction (la règle « jamais
+  un champ » vise `natives_*.cpp`), et `set_own_value` ne naît qu'en 12a — le reste du cas inchangé
+  (42, 42, 7), et son commentaire mis à jour (« la phase B a posé un `toString` ; on le remplace »).
 - [ ] **Step 5 : discrimination.** (a) Dans `appeler_natif`, oublier `trames_.back().pc = ip_` sur
   `Recu` : `'' + {}` doit rougir ou planter (le pc pointe après l'instruction) — le dire. (b)
   Supprimer la ligne `NativeId::ObjectProtoToString` de `kNatives` sans toucher l'énumération : la
@@ -1624,9 +1672,11 @@ TEST(web_js_lib_the_debug_write_epoch_counts_only_preexisting_objects) {
   Retirer `Heap::note_write` de `push_property` : le cas d'époque rougit (Debug).
 - [ ] **Step 6 : vérifications.** `grep -rn "push_frame" src/` → `vm.cpp` seul ; noms neufs
   (`native_index`, `new_native`, `Coerce`, `Verif`, `Porteur`, `NativeId`, `NativeEntry`, `kNatives`,
-  `kNativeCount`, `note_write`, `mark_instruction_start`, `write_epoch`, `set_own_value`,
-  `set_own_attributes`, `atome`, `native_throw`, `native_value`, `native_heap_refusal`,
-  `native_counts_for_tests`, `to_object_for_natives`) → 0 hors de `src/web/js/` ; commande n° 3 du
+  `kNativeCount`, `LienDeConstructeur`, `kLiensDeConstructeurs`, `note_write`,
+  `mark_instruction_start`, `write_epoch`, `native_value`, `native_heap_refusal`,
+  `native_counts_for_tests`) → 0 hors de `src/web/js/` (⚠️ `set_own_value`, `set_own_attributes`,
+  `atome`, `native_throw`, `to_object_for_natives` ne sont PAS de cette tâche : `grep -rn
+  "set_own_value\|set_own_attributes\|native_throw\|to_object_for_natives" src/` → rien) ; commande n° 3 du
   §25.3 sur les objets (`native.cpp.o`, `natives_*.cpp.o`) ; `hermeticite.py`, `couches.py --strict`.
   **Mesurer et rapporter** le coût de construction d'une `Vm` avant/après (dix passes, min et max,
   `/proc/loadavg`, §16.2) : l'installateur en est désormais une part.
@@ -1642,23 +1692,57 @@ face au gel, et l'orpheline `prevent_extensions` (R7). `Object.create`, `defineP
 
 **Files :**
 - Modify : `src/web/js/object.hpp/.cpp` (`Arr::length_writable`, `make_length_readonly`,
-  `despecialiser`, `Obj::own_keys_in_order`, `Obj::reinserer` (privée) ; **retirer
-  `set_prototype`** et la mention d'orpheline de `prevent_extensions`), `src/web/js/native.hpp`,
-  `src/web/js/natives_object.cpp`, `src/web/js/vm.cpp` (`ecrire`, `op_elem`, `remove_index` via
-  `supprimer`, `op_for_in_prepare`)
+  `despecialiser`, `Obj::own_keys_in_order`, `Obj::set_own_attributes`, `Obj::reinserer` (privée) ;
+  **retirer `set_prototype`** et la mention d'orpheline de `prevent_extensions`),
+  `src/web/js/native.hpp` (`native_throw`, et les natifs), `src/web/js/native.cpp` (`native_throw`),
+  `src/web/js/natives_object.cpp`, `src/web/js/vm.hpp` (`Atome` publique, `atome()`,
+  `to_object_for_natives`, `liaison_liee_for_natives`), `src/web/js/vm.cpp` (`ecrire`, `op_elem`,
+  `remove_index` via `supprimer`, `op_for_in_prepare`)
 - Test : `tests/test_web_js_lib.cpp`
 
 **Interfaces :**
+- Consumes : `NativeEntry`, `Porteur`, `kLiensDeConstructeurs`, `native_value`,
+  `native_heap_refusal`, l'installateur et `porteurs_` (11b) ; `Box`, `envelopper` (11a).
+- Produces — **nés ici avec leur premier appelant** (ils n'étaient pas en 11b) :
+  `Obj::set_own_attributes` (appelant : `figer`), `native_throw` (appelant : `figer`),
+  `Vm::to_object_for_natives` (appelant : `Object(x)`, `Object.prototype.valueOf`), l'énumération
+  `Vm::Atome` PUBLIQUE et `Vm::atome()` (appelant : `Object.getOwnPropertyNames`, qui rend la clé
+  virtuelle `length` par `vm.atome(Vm::kLength)`) ; et `own_keys_in_order`, `length_writable`,
+  `make_length_readonly`, `despecialiser`, `liaison_liee_for_natives`, `Args::unmap_key`.
 
 ```cpp
+// native.hpp -- après native_value / native_heap_refusal :
+// LEVER : Throw avec l'erreur NOMMÉE, ou Abort(Heap) si elle ne s'alloue pas.
+[[nodiscard]] Completion native_throw(Vm& vm, ErrorKind k, std::u16string_view message);
+
+// vm.hpp -- partie PUBLIQUE de Vm :
+  // LES NOMS QUE LA MACHINE ET LES NATIFS ÉCRIVENT, internés une fois et TRACÉS.
+  // ⚠️ L'énumération PASSE de la partie privée à la partie publique (ici) : un
+  // natif rend `atome(kLength)` au lieu d'interner à chaque appel. Une tâche qui
+  // en ajoute un l'ajoute EN FIN, avant kAtomes, avec sa chaîne dans le tableau
+  // local du constructeur.
+  enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
+                         kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
+                         kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
+                         kAtomes };
+  [[nodiscard]] Str* atome(Atome a) const { return atomes_[a]; }
+  // ToObject pour un natif (Object(x), Object.prototype.valueOf) : la Box, ou nullptr au plafond.
+  [[nodiscard]] Box* to_object_for_natives(const Value& primitive) { return envelopper(primitive); }
+
 // object.hpp, Obj -- partie publique :
+  // LA SEULE ÉCRITURE D'UN NATIF SUR UNE PROPRIÉTÉ EXISTANTE de ses attributs
+  // (Global Constraints : jamais un champ) ; `p` appartient à CET objet. Appelle
+  // Heap::note_write(this) : l'époque Debug la compte (R6).
+  void set_own_attributes(Property* p, uint8_t flags, Value value, Value getter, Value setter);
   // LES CLÉS PROPRES DANS L'ORDRE D'ÉNUMÉRATION (Object.keys, getOwnPropertyNames,
   // for-in) : les clés d'INDICE de props_ en ordre NUMÉRIQUE croissant, puis les
   // autres en ordre d'insertion (le comportement des navigateurs ; ES5.1 se tait,
-  // §20.2). Des positions dans props_. Les propriétés VIRTUELLES (partie dense
-  // d'un Arr, `length`, indices d'une Box String) n'y sont pas : l'appelant les
-  // met EN TÊTE (indices) et juste après (`length`).
-  [[nodiscard]] std::vector<uint32_t> own_keys_in_order() const;
+  // §20.2). Des positions dans props_. `nb_indices` (sortie) : le nombre de clés
+  // d'indice EN TÊTE du vecteur -- le POINT DE COUPURE. Les propriétés VIRTUELLES
+  // (partie dense d'un Arr, `length`, indices d'une Box String) n'y sont pas :
+  // l'appelant met les indices virtuels EN TÊTE, puis les `nb_indices` premières
+  // positions, puis `length` (getOwnPropertyNames), puis le reste.
+  [[nodiscard]] std::vector<uint32_t> own_keys_in_order(size_t& nb_indices) const;
 // … partie privée :
   // Ajout INTERNE, qui IGNORE `extensible_` : re-clé d'une partie dense
   // (remove_index, despecialiser) -- la propriété existait déjà, sous une autre forme.
@@ -1677,7 +1761,7 @@ face au gel, et l'orpheline `prevent_extensions` (R7). `Object.create`, `defineP
   void make_length_readonly();   // compte l'époque
   // LA PARTIE DENSE [depuis, size) DEVIENT des propriétés ordinaires à clé
   // décimale, kDefaultData, SANS trou (le gel, le scellement ; defineProperty sur
-  // un indice, 12a). Faux au plafond du tas ou au-delà de kMaxOwnProperties --
+  // un indice, 12b). Faux au plafond du tas ou au-delà de kMaxOwnProperties --
   // et le tableau est alors INTACT : clés et réserves AVANT la première copie,
   // exactement comme remove_index. O(size - depuis) en une instruction :
   // EXCEPTION NOMMÉE au §15.2, comme remove_index.
@@ -1692,16 +1776,16 @@ arguments — **et l'ordre vérifié** :
 
 | Natif | ES5.1 | Ligne |
 |---|---|---|
-| `Object` (porteur `Global`, `definit` `ObjectCtor`, arité 1) | §15.2.1.1, §15.2.2.1 | arg `None` : `null`/`undefined`/absent → objet neuf ; sinon ToObject (une Box, jamais de JS) ; `construire` identique |
+| `Object` (porteur `Global`, `definit` `ObjectCtor`, arité 1) | §15.2.1.1, §15.2.2.1 | arg `None` : `null`/`undefined`/absent → objet neuf ; sinon ToObject (`vm.to_object_for_natives` : une Box, jamais de JS ; `nullptr` → `native_heap_refusal()`) ; `construire` identique. L'installateur pose `Object.prototype` (drapeaux 0) et `Object.prototype.constructor` (`kLiensDeConstructeurs`, 11b) |
 | `Object.getPrototypeOf` (1) | §15.2.3.2 | `None`, TypeError si pas un objet |
-| `Object.getOwnPropertyNames` (1) | §15.2.3.4 | `None` ; indices virtuels, puis `length` virtuel, puis `own_keys_in_order()` |
-| `Object.keys` (1) | §15.2.3.14 | `None` ; les seules énumérables, même ordre |
+| `Object.getOwnPropertyNames` (1) | §15.2.3.4 | `None` ; dans CET ordre (celui des navigateurs) : les indices de la partie dense (ou virtuels d'une Box String), puis les `nb_indices` premières positions d'`own_keys_in_order` (clés d'indice de `props_`, ordre numérique), puis `length` (virtuel d'un Arr ou d'une Box String : `vm.atome(Vm::kLength)`), puis les autres positions |
+| `Object.keys` (1) | §15.2.3.14 | `None` ; les seules énumérables, même ordre (`length` n'y est jamais : non énumérable) |
 | `Object.preventExtensions` / `seal` / `freeze` (1) | §15.2.3.10 / .8 / .9 | `None` ; voir le piège ci-dessous |
 | `Object.isExtensible` / `isSealed` / `isFrozen` (1) | §15.2.3.13 / .11 / .12 | `None` ; un Arr à partie dense non vide n'est ni scellé ni gelé |
 | `Object.prototype.hasOwnProperty` (1) | §15.2.4.5 | arg `ToString`, receveur `None` : ES5.1 convertit `V` (étape 1) AVANT `ToObject(this)` (étape 2) — le natif fait ToObject lui-même APRÈS, sans allouer (une chaîne répond pour `length` et ses indices) |
 | `Object.prototype.isPrototypeOf` (1) | §15.2.4.6 | `None` ; `V` non objet → `false` AVANT ToObject(this) (`isPrototypeOf.call(null, 1)` → false) |
 | `Object.prototype.propertyIsEnumerable` (1) | §15.2.4.7 | comme `hasOwnProperty` |
-| `Object.prototype.valueOf` (0) | §15.2.4.4 | receveur `ToObject` |
+| `Object.prototype.valueOf` (0) | §15.2.4.4 | receveur `ToObject` (converti par le répartiteur) ; rend le receveur |
 
 **Le piège du gel, donné en entier** (`natives_object.cpp`) — c'est lui qui rend R6 vérifiable :
 
@@ -1762,7 +1846,8 @@ Completion figer(Vm& vm, const Value* argv, size_t argc, bool geler, Interrupt& 
 3. `op_elem()`, le chemin rapide d'ajout (vm.cpp:1446) : exige aussi `a->length_writable()`.
    Le chemin d'écriture DENSE (`i < dense().size()`, vm.cpp:1428) reste juste : un tableau gelé ou
    scellé n'a plus de partie dense (despecialiser), donc il n'y passe pas.
-4. `op_for_in_prepare()` : les propriétés propres de chaque maillon dans `own_keys_in_order()` —
+4. `op_for_in_prepare()` : les propriétés propres de chaque maillon dans `own_keys_in_order(n)`
+   (son `n` sans emploi ici : `length` n'est pas énumérable, la concaténation suffit) —
    la décision contestée n° 2 (d) : for-in et `Object.keys` ont UN seul ordre.
 
 - [ ] **Step 1 : les cas** (`tests/test_web_js_lib.cpp`) :
@@ -1784,6 +1869,9 @@ TEST(web_js_object_reads_structure) {
            std::string("true,false,true"));
   CHECK_EQ(ev(vm, u"Object.prototype.isPrototypeOf({}) + ',' + ({}).propertyIsEnumerable('toString')"), std::string("true,false"));
   CHECK_EQ(ev(vm, u"typeof Object.setPrototypeOf"), std::string("undefined"));   // R7
+  // LE LIEN CONSTRUCTEUR <-> PROTOTYPE (kLiensDeConstructeurs, 11b) : prototype non inscriptible.
+  CHECK_EQ(ev(vm, u"var p = Object.prototype; Object.prototype = 1; '' + (Object.prototype === p) + (p.constructor === Object)"),
+           std::string("truetrue"));
 }
 
 TEST(web_js_object_has_own_property_converts_its_argument_before_this) {
@@ -1800,7 +1888,7 @@ TEST(web_js_object_a_native_setter_does_not_convert_the_assigned_value) {
   Heap h;
   Vm vm(h);
   REQUIRE(ev(vm, u"var o = {}; var hop = o.hasOwnProperty; 0") == "0");
-  // Un mutateur NATIF posé en C++ (defineProperty arrive en 12a) : l'appel
+  // Un mutateur NATIF posé en C++ (defineProperty arrive en 12b) : l'appel
   // interne recopie ses arguments, il ne convertit pas la case de SetProp.
   Obj* o = nullptr;
   {
@@ -1870,7 +1958,8 @@ TEST(web_js_object_a_freeze_refused_by_the_heap_replays_without_effect) {
 - [ ] **Step 3 : implémenter.** Retirer `set_prototype` (et la mention d'orpheline de
   `prevent_extensions` : son appelant est `Object.preventExtensions`/`seal`/`freeze`). Les natifs,
   `despecialiser` sur le patron de `remove_index` (object.cpp:187-212), `reinserer`,
-  `own_keys_in_order`, les quatre sites.
+  `own_keys_in_order`, `set_own_attributes` (avec `Heap::note_write`), `native_throw`, `atome()` et
+  `to_object_for_natives` (déplacés ici de 11b : leur premier appelant est ici), les quatre sites.
 - [ ] **Step 4 : Release ET Debug** (le cas du mur DOIT passer en Debug : c'est l'assert d'époque
   qui le juge) ; la campagne de torture de `test_web_js_vm.cpp`.
 - [ ] **Step 5 : discrimination.** (a) Retirer `reserve_charged` de `despecialiser` : **la suite
@@ -1878,11 +1967,14 @@ TEST(web_js_object_a_freeze_refused_by_the_heap_replays_without_effect) {
   dire au rapport avec la sortie. (b) `remove_index` par `add_own` au lieu de `reinserer` : le cas
   du tableau non extensible abandonne (Debug). (c) Retirer `a->length_writable()` du chemin
   rapide : `a[5] = 1` après gel écrit (le cas rougit). (d) Retirer le délien d'`arguments` du gel :
-  `f(1)` rend 9. (e) Ne pas trier les clés d'indice : « 12ba » rougit.
+  `f(1)` rend 9. (e) Ne pas trier les clés d'indice : « 12ba » rougit. (f) Mettre `length` AVANT
+  les clés d'indice de `props_` dans `getOwnPropertyNames` : « 25lengthx » devient « length25x ».
+  (g) Ne pas poser le lien de `kLiensDeConstructeurs` : `p.constructor === Object` rend `false`.
 - [ ] **Step 6 : vérifications.** `grep -rn "set_prototype" src/` → **rien** ; `grep -nE
   '(->|\.)value *=|(->|\.)flags *=|dense\(\)\[[^]]*\] *=' src/web/js/natives_*.cpp` → rien ; noms
   neufs (`length_writable`, `make_length_readonly`, `despecialiser`, `own_keys_in_order`,
-  `liaison_liee_for_natives`, `unmap_key`) → 0 ; ajouter `despecialiser` à la liste close du §15.2 et
+  `liaison_liee_for_natives`, `unmap_key`, `set_own_attributes`, `native_throw`,
+  `to_object_for_natives`, `atome`) → 0 ; ajouter `despecialiser` à la liste close du §15.2 et
   du §9.2 de la spec (exception nommée, comme `remove_index`) — **dans le même commit**.
 - [ ] **Step 7 : commit** — `feat(js): Object et Object.prototype, le gel des tableaux, et un seul ordre des cles`.
 
@@ -1998,12 +2090,17 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
         if (e != Empile::Ok) return echec_empile(e);
         return retour == RetourVers::Recu ? Step::Pushed : Step::Next;
       }
-      case FunForm::Native:
-        if (!en_place && retour != RetourVers::Recu && exige_js_pour(f, this_slot, this_v, argv, argc))
-          return pousser_tremplin(f, this_slot == kHorsPile ? this_v : pile_[this_slot], argv, argc, retour, dest);
-        if (retour == RetourVers::Recu && exige_js_pour(f, kHorsPile, this_v, argv, argc))
-          return pousser_tremplin(f, this_v, argv, argc, retour, dest);
-        return appeler_natif(f, this_v, en_place ? this_slot : kHorsPile, argv, argc, retour, dest);
+      case FunForm::Native: {
+        // ⚠️ LE RECEVEUR : après un `apply` (ou un `call` d'appel interne), this_slot
+        // désigne la case du nouveau receveur et `this_v` est encore l'ANCIENNE valeur
+        // (la cible de `apply`) -- c'est la valeur de la case qu'on passe, partout.
+        const Value recv = this_slot == kHorsPile ? this_v : pile_[this_slot];
+        if (!en_place && retour != RetourVers::Recu && exige_js_pour(f, kHorsPile, recv, argv, argc))
+          return pousser_tremplin(f, recv, argv, argc, retour, dest);
+        if (retour == RetourVers::Recu && exige_js_pour(f, kHorsPile, recv, argv, argc))
+          return pousser_tremplin(f, recv, argv, argc, retour, dest);
+        return appeler_natif(f, recv, en_place ? this_slot : kHorsPile, argv, argc, en_place, retour, dest);
+      }
       case FunForm::Bound: {
         // [B…][a…] AU-DESSUS de sp_. ⚠️ Les a… peuvent déjà être au-dessus (un
         // bind atteint après un apply) : recopier À REBOURS, comme memmove.
@@ -2049,10 +2146,10 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
             const Lecture l = lire_tableau_en_donnees(tab.as_obj(), sp_, kMaxArgumentsApply, n);
             if (l == Lecture::TropLong) return lever(ErrorKind::RangeError, u"Function.prototype.apply : trop d'arguments");
             if (l == Lecture::ExigeJs) {
-              // ⚠️ RETIRÉ PAR LA TÂCHE 12a (l'aide de l'amorce %ArrayLikeToDense, appelée
-              // par appel_interne quand `tab` est une case de l'instruction, par le
-              // tremplin sinon) : refus NOMMÉ et temporaire.
-              return lever(ErrorKind::TypeError, u"Function.prototype.apply sur un objet à accesseurs : arrive avec l'amorce (12a)");
+              // ⚠️ RETIRÉ PAR LA TÂCHE 12b (l'aide de l'amorce %ArrayLikeToDense, enregistrée
+              // par %RegisterHelper, appelée par appel_interne quand `tab` est une case de
+              // l'instruction, par le tremplin sinon) : refus NOMMÉ et temporaire.
+              return lever(ErrorKind::TypeError, u"Function.prototype.apply sur un objet à accesseurs : arrive avec l'amorce (12b)");
             }
             if (l == Lecture::Tas) return refus_du_tas();
             argv = sp_;
@@ -2138,6 +2235,9 @@ TEST(web_js_function_call_and_apply_rebind_this) {
   CHECK_EQ(ev(vm, u"Function.prototype.call.call(f, {x: 4}, 5, 6)"), std::string("15"));
   CHECK_EQ(ev(vm, u"Function.prototype.apply.call(f, {x: 4}, [5, 6])"), std::string("15"));
   CHECK_EQ(ev(vm, u"f.apply({x: 1}, {length: -1})"), std::string("THROW"));   // ToUint32 : 2^32-1
+  // UN NATIF atteint par `apply` : le receveur est le 1er argument, PAS la cible d'apply.
+  CHECK_EQ(ev(vm, u"Object.prototype.toString.apply([])"), std::string("[object Array]"));
+  CHECK_EQ(ev(vm, u"'' + ({}).hasOwnProperty.apply({ab: 1}, ['ab'])"), std::string("true"));
 }
 
 TEST(web_js_function_bind_flattens_and_constructs) {
@@ -2212,7 +2312,9 @@ TEST(web_js_function_calls_survive_the_gc_torture) {
   `bind` : le cas de cent mille `bind` déborde la pile C++ ou dépasse `kMaxDepliage` — le dire. (c)
   Retirer la borne `kMaxDepliage` : le cas de la chaîne qui se contient elle-même dépasse son délai
   — interrompre au bout de 10 s, le dire. (d) Retirer le tremplin (appeler `appeler_natif` hors
-  place) : le cas `hop(…)` lève ou rend faux.
+  place) : le cas `hop(…)` lève ou rend faux. (e) Passer `this_v` au lieu de
+  `recv` (`this_slot == kHorsPile ? this_v : pile_[this_slot]`) à `appeler_natif` : les deux CHECK
+  « natif atteint par `apply` » rougissent (`[object Function]`, `false`).
 - [ ] **Step 6 : vérifications.** Commande n° 5 du §25.3 : `grep -rn "push_frame" src/` → vm.cpp
   seul ; `grep -n "parse_function_parts" src/` → un appelant de production (compiler.cpp) ; noms
   neufs (`bound_target`, `bound_this`, `bound_args`, `new_bound`, `compile_function`, `Tremplin`,
@@ -2226,8 +2328,9 @@ TEST(web_js_function_calls_survive_the_gc_torture) {
 Review Focus vivent ici. **Hors de cette tâche** : `split` et `replace` (12b, habillages JS —
 décision contestée n° 2) ; `match`, `search` et toute forme à MOTIF (satellite : refus nommé).
 
-**Files :** Create `src/web/js/natives_string.cpp`, `tests/test_web_js_string.cpp` ; Modify
-`src/web/js/native.hpp`, `src/web/js/vm.cpp` (l'installateur pose `String`, `fromCharCode`).
+**Files :** Create `src/web/js/natives_string.cpp`, `tests/test_web_js_string.cpp` (avec les cas
+DÉPLACÉS de 11a et 11b qui lisent `String.prototype`) ; Modify `src/web/js/native.hpp`,
+`src/web/js/vm.cpp` (l'installateur pose `String`, `fromCharCode`).
 
 **Les natifs.** Receveur `ToString` (avec CheckObjectCoercible) sauf mention ; « undefined
 laissé » est la règle de `Coerce` (native.hpp) : le natif applique la norme.
@@ -2264,11 +2367,15 @@ TEST(web_js_string_methods_follow_es51) {
   CHECK_EQ(ev(vm, u"String() + '|' + String(undefined) + '|' + String(null) + '|' + String(12)"), std::string("|undefined|null|12"));
   CHECK_EQ(ev(vm, u"typeof new String('a') + new String('ab').length + (new String('a') == 'a')"), std::string("object2true"));
   CHECK_EQ(ev(vm, u"'  \\u00A0x y\\uFEFF\\n'.trim()"), std::string("x y"));
-  CHECK_EQ(ev(vm, u"'a'.concat(1, null, [2])"), std::string("a1null2"));
+  // Le reste `ToString` sur un OBJET (par le répartiteur ; `[2]` attendrait Array.prototype.toString, 12c).
+  CHECK_EQ(ev(vm, u"'a'.concat(1, null, { toString: function(){ return '2' } })"), std::string("a1null2"));
   CHECK_EQ(ev(vm, u"String.prototype.toString.call({})"), std::string("THROW"));   // non générique
   CHECK_EQ(ev(vm, u"String.prototype.trim.call(null)"), std::string("THROW"));     // CheckObjectCoercible
   CHECK_EQ(ev(vm, u"String.prototype.trim.call(12)"), std::string("12"));
   CHECK_EQ(ev(vm, u"'a'.localeCompare('b') < 0"), std::string("true"));
+  // LE LIEN CONSTRUCTEUR <-> PROTOTYPE (kLiensDeConstructeurs, 11b).
+  CHECK_EQ(ev(vm, u"var p = String.prototype; String.prototype = 1; '' + (String.prototype === p) + (p.constructor === String)"),
+           std::string("truetrue"));
 }
 
 TEST(web_js_string_case_conversion_is_unicode) {
@@ -2331,7 +2438,58 @@ TEST(web_js_string_natives_survive_the_gc_torture) {
   CHECK_EQ(ev(vm, u"var r = ''; for (var i = 0; i < 20; i++) r += ('x' + i).toUpperCase().slice(0, 1) + 'ab'.charAt(i % 2); r.length"),
            std::string("40"));
 }
+
+// --- DÉPLACÉS DE 11a ET 11b : ils lisent `String.prototype`, qui n'existe comme
+// EXPRESSION qu'ici. Le code qu'ils exercent (lire, trouver, ecrire, supprimer,
+// for-in d'une Box String, push_frame ; Object.prototype.toString d'une
+// primitive) est livré par 11a et 11b. ---
+
+TEST(web_js_string_a_primitive_finds_its_own_prototype_without_a_wrapper) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"String.prototype.f = function(){ return 'S' + this.length }; 'abc'.f()"), std::string("S3"));
+}
+
+TEST(web_js_string_a_non_strict_function_sees_a_boxed_this) {
+  Heap h;
+  Vm vm(h);
+  // ES5.1 §10.4.3 étape 3 : ToObject(this) pour du code NON strict (§5.3 : tout l'est).
+  CHECK_EQ(ev(vm, u"String.prototype.t = function(){ return typeof this }; 'a'.t()"), std::string("object"));
+  CHECK_EQ(ev(vm, u"String.prototype.u = () => typeof this; 'a'.u()"), std::string("object"));   // le this LEXICAL : le global
+}
+
+TEST(web_js_string_a_string_box_has_virtual_read_only_indices_and_length) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var b = 'xy'.self();"
+                  u" var r = typeof b; r += b.length; r += b[1]; b[1] = 'z'; r += b[1];"
+                  u" r += delete b[0]; r += delete b.length; b.length = 9; r += b.length;"
+                  u" var k = ''; for (var p in b) k += p; r + k"),
+           std::string("object2yyfalsefalse201self"));
+  CHECK_EQ(ev(vm, u"var c = 'ab'.self(); ('1' in c) + ',' + ('2' in c) + ',' + ('length' in c)"),
+           std::string("true,false,true"));
+}
+
+TEST(web_js_string_object_prototype_to_string_of_a_primitive_does_not_box) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var t = ({}).toString; String.prototype.t = t; 'x'.t()"), std::string("[object String]"));
+}
+
+TEST(web_js_string_a_string_box_survives_the_gc_torture) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var s = 0;"
+                  u" for (var i = 0; i < 40; i++) { var b = ('a' + i).self(); s += b.length + (b[0] === 'a' ? 1 : 0) }"
+                  u" var r; with ('xyz') { r = length } s + r"), std::string("153"));
+  CHECK(h.collections_for_tests() > 100);
+}
 ```
+
+  (Somme du dernier cas : `('a'+i).length` vaut 2 pour i < 10 et 3 sinon : 10×3 + 30×4 = 150,
+  plus `r` = 3 — `s` et `r` sont deux NOMBRES : `s + r` vaut **153**, pas « 1513 ». Vérifier
+  l'arithmétique au rouge.)
 
 - [ ] **Step 2 : rouge.** **Step 3 : implémenter.** **Step 4 : Release ET Debug.**
 - [ ] **Step 5 : discrimination.** (a) Convertir l'argument AVANT le receveur dans
@@ -2339,7 +2497,11 @@ TEST(web_js_string_natives_survive_the_gc_torture) {
   (`convertir_operande` qui garde la valeur dans un local) : le cas sous arrêts rend `ta` répétés
   plus de dix fois — le dire. (c) Retirer le `in.poll()` d'`indexOf` : le cas des 8 Mi unités rend
   `Normal` au premier `eval`. (d) Convertir `undefined` par `ToNumber` dans le répartiteur :
-  `slice(0, NaN)` et `slice(1)` se confondent.
+  `slice(0, NaN)` et `slice(1)` se confondent. **Celles de 11a, faites ici avec leurs cas** : (e) ne
+  pas envelopper dans `push_frame` : `typeof this` rend `string`. (f) Laisser `lire` chercher une
+  chaîne sur `object_proto` : `'abc'.f()` lève. (g) Retirer la garde Box String d'`ecrire` :
+  `b[1] = 'z'` écrit. (h) Ne pas tracer `prim_` : `web_js_string_a_string_box_survives_the_gc_torture`
+  DOIT rapporter sous ASan — le dire s'il ne le fait pas.
 - [ ] **Step 6 : vérifications** (noms des natifs : `nat_string_*` → 0 hors de `src/web/js/`).
 - [ ] **Step 7 : commit** — `feat(js): String et String.prototype, le receveur converti par le repartiteur`.
 
@@ -2375,12 +2537,12 @@ Modify `src/web/js/number.hpp/.cpp` (`nombre_fixe`, `nombre_exponentiel`, `nombr
 
 | Natif | ES5.1 | Le piège |
 |---|---|---|
-| `Number` (1), `definit` `NumberCtor` | §15.7.1-.2 | `Number()` → +0 ; `construire` → Box Number |
+| `Number` (1), porteur `Global`, `definit` `NumberCtor` | §15.7.1-.2 | `Number()` → +0 ; `construire` → Box Number ; `Number.prototype`/`constructor` par `kLiensDeConstructeurs` (11b) |
 | `Number.prototype.toString(radix)` (1) | §15.7.4.2 | Verif `Nombre` ; radix undefined → 10 ; hors 2..36 → RangeError ; `nombre_en_base` |
 | `toLocaleString` (0), `valueOf` (0) | §15.7.4.3-.4 | Verif `Nombre` |
 | `toFixed` (1) | §15.7.4.5 | receveur `None`, contrôle APRÈS l'argument (étape 3 : l'ordre de la norme) ; f hors 0..20 → RangeError ; x ≥ 10²¹ → `nombre_en_texte` |
 | `toExponential` (1), `toPrecision` (1) | §15.7.4.6-.7 | **Verif `Nombre` AVANT l'argument** (étape 1) ; `toPrecision(undefined)` → ToString |
-| `Boolean` (1), `Boolean.prototype.{toString, valueOf}` (0) | §15.6 | Verif `Booleen` ; `Boolean` pose le porteur `BooleanProto` déjà créé |
+| `Boolean` (1), porteur `Global`, `definit` `BooleanCtor` ; `Boolean.prototype.{toString, valueOf}` (0), porteur `BooleanProto` | §15.6 | Verif `Booleen` ; `Boolean.prototype` est l'intrinsèque `boolean_proto` (11a), DÉJÀ rangé dans `porteurs_[BooleanProto]` (11b) ; le lien `prototype`/`constructor` par `kLiensDeConstructeurs` |
 | `Math.{abs, acos, asin, atan, atan2, ceil, cos, exp, floor, log, max, min, pow, round, sin, sqrt, tan}` | §15.8.2 | `ToNumber` partout (reste pour `max`/`min`) ; voir les cas |
 | `parseInt` (2) | §15.1.2.2 | `ToString`, `ToNumber`→ToInt32 ; **pas d'octal** (`parseInt("08")` → 8) ; `0x` seulement pour radix 0 ou 16 ; radix 10 : `strtod` des chiffres (l'arrondi exact) |
 | `parseFloat` (1), `isNaN` (1), `isFinite` (1) | §15.1.2.3-.5 | |
@@ -2391,8 +2553,9 @@ Modify `src/web/js/number.hpp/.cpp` (`nombre_fixe`, `nombre_exponentiel`, `nombr
   NEGATIVE_INFINITY, POSITIVE_INFINITY}`, `Math.{E, LN10, LN2, LOG2E, LOG10E, PI, SQRT1_2, SQRT2}` —
   une table `inline constexpr` à taille déduite (neuve, `kConstantes[]` dans `native.hpp` :
   `{Porteur, nom, double}`), lue par l'installateur. `Math` et `JSON` (13) sont des **Box** de
-  classe `Math` / `Json` (pour `[object Math]`), créées par le constructeur de la Vm ;
-  `Math.random` est en **14**.
+  classe `Math` / `Json` (pour `[object Math]`), créées par le constructeur de la Vm et rangées
+  dans `porteurs_[Math]` (ici) / `porteurs_[Json]` (13) **avant** `installer_natifs()` (11b), puis
+  posées sur le global (`kWritable | kConfigurable`) ; `Math.random` est en **14**.
 
 - [ ] **Step 1 : les cas** (ajoutés à `tests/test_web_js_number.cpp`) :
 
@@ -2434,11 +2597,28 @@ TEST(web_js_number_globals_parse_and_encode) {
            std::string("3.14-Infinity05"));
   CHECK_EQ(jstest::ev(vm, u"isNaN('x') + ',' + isFinite('1e3')"), std::string("true,true"));
   CHECK_EQ(jstest::ev(vm, u"encodeURIComponent('a b&é/') + encodeURI('a b&é/')"), std::string("a%20b%26%C3%A9%2Fa%20b&%C3%A9/"));
-  CHECK_EQ(jstest::ev(vm, u"decodeURIComponent('%C3%A9%2F') + decodeURI('%2F')"), std::string("é%2F"));
+  // decodeURIComponent décode `%2F` (son ensemble réservé est VIDE, §15.1.3.2) ; decodeURI le garde.
+  CHECK_EQ(jstest::ev(vm, u"decodeURIComponent('%C3%A9%2F') + decodeURI('%2F')"), std::string("é/%2F"));
   CHECK_EQ(jstest::ev_err(vm, u"encodeURIComponent('\\uD800')").rfind("URIError", 0), 0u);   // le nom vient du prototype
   CHECK_EQ(jstest::ev(vm, u"var r = 'ok'; try { decodeURIComponent('%C3') } catch (e) { r = 'err' } r"), std::string("err"));
   CHECK_EQ(jstest::ev(vm, u"escape('a b+é') + unescape('%u00E9%41')"), std::string("a%20b+%E9éA"));
   CHECK_EQ(jstest::ev(vm, u"new Number(3) + 1 + typeof new Boolean(false) + !!new Boolean(false)"), std::string("4objecttrue"));
+  // LE LIEN CONSTRUCTEUR <-> PROTOTYPE (kLiensDeConstructeurs, 11b), pour les deux.
+  CHECK_EQ(jstest::ev(vm, u"var p = Number.prototype; Number.prototype = 1; '' + (Number.prototype === p) + (p.constructor === Number)"),
+           std::string("truetrue"));
+  CHECK_EQ(jstest::ev(vm, u"var q = Boolean.prototype; Boolean.prototype = 1; '' + (Boolean.prototype === q) + (q.constructor === Boolean)"),
+           std::string("truetrue"));
+}
+
+// --- DÉPLACÉS DE 11a ET 11b : ils lisent `Number.prototype`, qui n'existe comme
+// EXPRESSION qu'ici (le code exercé -- lire sur number_proto, push_frame,
+// Object.prototype.toString d'une primitive -- est livré par 11a et 11b). ---
+TEST(web_js_number_a_primitive_number_finds_its_prototype_and_a_boxed_this) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(jstest::ev(vm, u"Number.prototype.g = function(){ return 'N' }; (4).g()"), std::string("N"));
+  CHECK_EQ(jstest::ev(vm, u"Number.prototype.t = function(){ return typeof this }; (1).t()"), std::string("object"));
+  CHECK_EQ(jstest::ev(vm, u"var t = ({}).toString; Number.prototype.t = t; (5).t()"), std::string("[object Number]"));
 }
 ```
 
@@ -2446,7 +2626,9 @@ TEST(web_js_number_globals_parse_and_encode) {
 - [ ] **Step 5 : discrimination.** (a) `nombre_fixe` par `snprintf("%.*f")` : « 1,3,0.3,-3 »
   rougit. (b) `Math.round` par `floor(x + 0.5)` : le premier chiffre rougit. (c) `Math.pow` par
   `std::pow` nu : « NaNNaNNaN » rougit. (d) `toPrecision` sans Verif : le `log` vaut `v`.
-- [ ] **Step 6 : vérifications.** **Step 7 : commit** — `feat(js): Number, Boolean, Math et les globales`.
+- [ ] **Step 6 : vérifications.** Noms neufs (`nombre_fixe`, `nombre_exponentiel`,
+  `nombre_precision`, `prefixe_decimal`, `kConstantes`) → 0 hors de `src/web/js/` ; `hermeticite.py`,
+  `couches.py --strict`. **Step 7 : commit** — `feat(js): Number, Boolean, Math et les globales`.
 
 ---
 ### Task 12a : l'amorce — `%nom(…)`, le Chunk d'amorce, les deux constructeurs, le refus nommé, les erreurs
@@ -2462,11 +2644,15 @@ mécanisme (et les erreurs, qui le prouvent), **12b** les descripteurs et les ha
   (le drapeau d'amorce), `src/web/js/compiler.hpp/.cpp` (`CompileMode::Bootstrap`, la table
   latérale), `src/web/js/opcode.hpp` (`CallIntrinsic` EN FIN), `src/web/js/chunk.hpp/.cpp`
   (`noms_appeles`, `callee_name_at`), `src/web/js/heap.hpp/.cpp` (`new_chunk` : un 5e vecteur),
-  `src/web/js/object.hpp` (`Fun::mark_bootstrap_constructor`), `src/web/js/native.hpp`,
-  `src/web/js/vm.hpp/.cpp`
+  `src/web/js/object.hpp/.cpp` (`Fun::mark_bootstrap_constructor`, `Obj::set_own_value`),
+  `src/web/js/native.hpp`, `src/web/js/vm.hpp/.cpp`
 - Create : `src/web/js/bootstrap.hpp`, `src/web/js/builtins_boot.cpp`, `src/web/js/noms_connus.hpp`,
   `src/web/js/natives_intrinsics.cpp`
-- Test : `tests/test_web_js_lib.cpp`, `tests/test_web_js_bench.cpp` (le banc de l'amorce)
+- Test : `tests/test_web_js_lib.cpp`, `tests/test_web_js_bench.cpp` (le banc de l'amorce),
+  `tests/test_web_js_vm.cpp` (UN `CHECK` réécrit : le message du refus nommé, Step 4)
+
+⚠️ **`Obj::set_own_value` naît ICI** (et non en 11b) : son premier appelant de production est
+`%Install`, qui fixe la `length` d'une fonction préexistante.
 
 **Interfaces :**
 
@@ -2491,8 +2677,8 @@ enum class CompileMode : uint8_t { Program, Eval, Function, Bootstrap };
 // opcode.hpp -- EN FIN, après Tremplin ; le static_assert de la DERNIÈRE ligne passe à
 // CallIntrinsic, et un static_assert d'opérande : op_porte_son_nom(Op::CallIntrinsic, "CallIntrinsic").
 //   CallIntrinsic (U32U8 : u32 = NativeId, u8 = argc). a1…an -> r. Le natif est appelé
-//   avec un receveur undefined HORS PILE, par appeler_natif -- ses arguments convertis
-//   EN PLACE, comme ceux de Call.
+//   avec un receveur undefined HORS PILE, par appeler_natif(…, operandes_en_place = true, …)
+//   -- ses arguments convertis EN PLACE, comme ceux de Call (11b : le paramètre explicite).
 // ⚠️ `%Call(f, t, a…)` N'EST PAS une intrinsèque native : le compilateur l'émet comme un
 // appel ORDINAIRE (f, t, a…, Call n) -- un natif ne peut pas appeler de JS, et l'amorce ne
 // peut pas compter sur `Function.prototype.call`, qu'un script peut écraser.
@@ -2509,6 +2695,13 @@ enum class CompileMode : uint8_t { Program, Eval, Function, Bootstrap };
                                  std::vector<FunctionTemplate> gabarits,
                                  std::vector<std::pair<uint32_t, uint32_t>> lignes,
                                  std::vector<std::pair<uint32_t, uint32_t>> noms_appeles = {});
+
+// object.hpp -- Obj, partie publique (NEUVE ici : premier appelant, %Install) :
+  // LA SEULE ÉCRITURE D'UN NATIF SUR LA VALEUR d'une propriété de données
+  // EXISTANTE (Global Constraints : jamais un champ) ; `p` appartient à CET objet.
+  // Appelle Heap::note_write(this) : l'époque Debug la compte (R6). Ignore
+  // `writable` : c'est une écriture INTERNE (la `length` d'une intégrée).
+  void set_own_value(Property* p, Value v);
 
 // object.hpp -- Fun, ajouts :
   // Une fonction de l'amorce posée comme CONSTRUCTEUR (%InstallCtor : Error…).
@@ -2624,26 +2817,32 @@ inconnu ou un nombre d'arguments ≠ `arite` → erreur de compilation nommée (
 (compiler.cpp:560) range `(pc du Call, nom)` dans `noms_appeles` quand l'appelé est un `Member`.
 
 **La machine.** `Op::CallIntrinsic` → `appeler_natif(f_intrinseque, Value(), kHorsPile, base,
-argc, RetourVers::Pile, base)` — ⚠️ `appeler_natif` prend une `Fun*` : l'installateur crée UNE
+argc, /*operandes_en_place*/ true, RetourVers::Pile, base)` — ⚠️ `true` est PORTEUR : avec un
+receveur `kHorsPile`, c'est lui qui envoie les arguments dans la branche EN PLACE de 11b, où
+`%ToString(objet)` tourne le `toString` de l'utilisateur par trame, reprenable (cas
+`web_js_an_intrinsic_converts_its_argument_in_place_under_torture_and_interruptions`). ⚠️
+`appeler_natif` prend une `Fun*` : l'installateur crée UNE
 `Fun` par intrinsèque (porteur `Intrinseque`), rangée dans un tableau `intrinseques_amorce_`
 indexé par `NativeId` (TRACÉ), jamais posée sur un objet. `push_frame` : `kFunBuiltin` → `this`
 BRUT (pas de global, pas d'enveloppe). `creer_fonction` : `kFunBuiltin` → pas de `prototype`.
 `op_appel` (New) : `kFunBuiltin` sans `is_bootstrap_constructor()` → TypeError.
 
-**Le refus nommé (R8)** : dans `op_appel`, quand l'appelé n'est pas une fonction, le message est
-rédigé par `message_non_fonction(receveur, chunk->callee_name_at(ip_))` (neuve, privée) : pour
-chaque ligne de `kNomsConnus` du même nom, le porteur correspond si (prototype) la chaîne du
-receveur — celle de sa primitive pour une primitive — contient `porteurs_[p]`, ou (constructeur,
-`Math`) le receveur EST `porteurs_[p]` → « `Array.prototype.find` n'existe pas au jalon 3
-(ES2015) » ; sinon « `nom` n'est pas une fonction » ; sans nom, le message de la phase A. Dans
-`op_nom`, le ReferenceError d'un nom introuvable consulte les lignes `Global` → « `Map` n'existe
-pas au jalon 3 (ES2015) ».
+**Le refus nommé (R8)** : UNE aide, `const NomConnu* nom_connu(const Value& receveur, const Str*
+nom) const` (neuve, privée de `Vm`) — **la seule à lire `kNomsConnus`** (Global Constraints) : pour
+chaque ligne du même nom, le porteur correspond si (prototype) la chaîne du receveur — celle de sa
+primitive pour une primitive — contient `porteurs_[p]`, ou (constructeur, `Math`) le receveur EST
+`porteurs_[p]`, ou (`Global`, receveur `undefined`) la ligne est de porteur `Global` ; elle rend la
+ligne, ou `nullptr`. Ses DEUX appelants : dans `op_appel`, quand l'appelé n'est pas une fonction,
+`message_non_fonction(receveur, chunk->callee_name_at(ip_))` (neuve, privée) appelle `nom_connu` →
+« `Array.prototype.find` n'existe pas au jalon 3 (ES2015) » ; sinon « `nom` n'est pas une
+fonction » ; sans nom, le message de la phase A. Dans `op_nom`, le ReferenceError d'un nom
+introuvable appelle `nom_connu(Value(), nom)` → « `Map` n'existe pas au jalon 3 (ES2015) ».
 
 **Les intrinsèques de cette tâche** (porteur `Intrinseque`, `natives_intrinsics.cpp`) :
 
 | `%nom` | arité | Ce qu'elle fait |
 |---|---|---|
-| `Install(porteur, nom, f, longueur)` | 4 | `porteur` : le nom d'amorce (`kNomsDePorteurs`) ; pose `f` sous `nom` (`kWritable \| kConfigurable`), fixe sa `length` (sa propriété existe, non inscriptible : écriture INTERNE) |
+| `Install(porteur, nom, f, longueur)` | 4 | `porteur` : le nom d'amorce (`kNomsDePorteurs`) ; pose `f` sous `nom` (`kWritable \| kConfigurable`), fixe sa `length` (sa propriété existe, non inscriptible : écriture INTERNE par `set_own_value`, sur `find_own(vm.atome(Vm::kLength))`) |
 | `InstallCtor(nom, f, genre, longueur)` | 4 | un constructeur d'erreur : `global[nom] = f`, `f.prototype = error_proto[genre]` (drapeaux 0), `error_proto[genre].constructor = f`, `mark_bootstrap_constructor()` |
 | `ToString(x)` / `ToNumber(x)` / `ToObject(x)` | 1 | arg `ToString` / `ToNumber` / `ToObject` ; ⚠️ `undefined` arrive tel quel (règle de `Coerce`) : `ToString` le rend `"undefined"`, `ToNumber` `NaN` |
 | `ToUint32(x)`, `ToInteger(x)` | 1 | arg `ToNumber` |
@@ -2788,6 +2987,29 @@ TEST(web_js_errors_are_constructed_by_the_bootstrap) {
   CHECK_EQ(ev(vm, u"Error.prototype.toString.call(1)"), std::string("THROW"));   // this BRUT : pas d'enveloppe
 }
 
+// LE PENDANT DE 11b POUR CallIntrinsic : `%ToString(objet)` (dans le constructeur
+// d'Error de l'amorce) convertit son argument EN PLACE, reprenable -- sous torture,
+// et avec un arrêt à CHAQUE consultation, ni perdu ni rejoué.
+TEST(web_js_an_intrinsic_converts_its_argument_in_place_under_torture_and_interruptions) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  int appels = 0;
+  Interrupt in([&] { return (++appels % 2) == 0; });
+  Completion c = vm.eval(u"var log = '', s = ''; for (var i = 0; i < 10; i++)"
+                         u" s += new Error({ toString: function(){ log += 't'; return 'm' + i } }).message; s + log", in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted && reprises < 100000) {
+    ++reprises;
+    Interrupt suite([&] { return (++appels % 2) == 0; });
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK_EQ(jstest::texte(c.value), std::string("m0m1m2m3m4m5m6m7m8m9tttttttttt"));   // un `t` par appel : jamais rejoué
+  CHECK(reprises > 0);
+  CHECK(h.collections_for_tests() > 100);
+}
+
 // R8 (§5.2, §12.2) : un message qui NOMME ce qui manque -- sans aucune souche.
 TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   Heap h;
@@ -2797,17 +3019,16 @@ TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   CHECK_EQ(ev_err(vm, u"Object.assign({}, {})"), std::string("TypeError: `Object.assign` n'existe pas au jalon 3 (ES2015)"));
   CHECK_EQ(ev_err(vm, u"new Map()"), std::string("ReferenceError: `Map` n'existe pas au jalon 3 (ES2015)"));
   CHECK_EQ(ev(vm, u"typeof Map === 'undefined'"), std::string("true"));
-  CHECK_EQ(ev(vm, u"Array.prototype.find ? 1 : 2"), std::string("2"));
-  CHECK_EQ(ev(vm, u"'find' in Array.prototype"), std::string("false"));
+  // `Array.prototype` comme EXPRESSION exige le global `Array` (12c, APRÈS cette tâche
+  // dans l'entrelacement) : le prototype est atteint par un littéral.
+  CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find ? 1 : 2"), std::string("2"));
+  CHECK_EQ(ev(vm, u"'find' in Object.getPrototypeOf([])"), std::string("false"));
   CHECK_EQ(ev_err(vm, u"({}).foo()"), std::string("TypeError: `foo` n'est pas une fonction"));
-  CHECK_EQ(ev(vm, u"Array.prototype.find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
+  CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
 }
 ```
 
-  (Ajouter `#include <set>`, `#include <sstream>`, `#include <cstdio>` en tête du fichier. Le cas
-  `Array.prototype.find` dépend d'`Array` (12c) pour `[]` ? Non : un littéral `[]` a déjà
-  `array_proto` ; `Array.prototype` comme EXPRESSION exige le global `Array` (12c) — si 12c n'est
-  pas encore livrée, écrire `Object.getPrototypeOf([])` à la place, et le dire.)
+  (Ajouter `#include <set>`, `#include <sstream>`, `#include <cstdio>` en tête du fichier.)
 - [ ] **Step 2 : rouge.**
 - [ ] **Step 3 : implémenter**, dans cet ordre : `AstKind::Intrinsic` (le `switch` du compilateur
   et du rendu S-expression rougissent : le garde), le drapeau d'amorce, `CallIntrinsic`, la table
@@ -2815,22 +3036,33 @@ TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   compilation, factorisé : `remonter` puis la trame `Fin` et `dispatch`, sous `Interrupt` locale).
 - [ ] **Step 4 : Release ET Debug, et la suite ENTIÈRE** : chaque `Vm` compile désormais son
   amorce — regarder les durées des cas de la phase A qui créent des centaines de Vm (le banc du
-  refus : `web_js_vm_a_refused_allocation_replays_no_side_effect_*`, 213 et 64 Vm).
+  refus : `web_js_vm_a_refused_allocation_replays_no_side_effect_*`, 213 et 64 Vm). **Une rupture
+  PLANIFIÉE de la phase A**, à réécrire et à dire au rapport : `tests/test_web_js_vm.cpp:520`
+  attend `"undefined n'est pas une fonction"` pour `o.m()` ; le refus nommé rend désormais
+  `` "`m` n'est pas une fonction" `` — remplacer l'attendu par
+  `` std::string("`m` n'est pas une fonction") `` (ASCII : `utf16_en_ascii` le rend tel quel), la
+  ligne `lineNumber` (3) inchangée.
 - [ ] **Step 5 : discrimination.** (a) Laisser `%` accepté hors mode amorce : le cas du script
   d'utilisateur rougit. (b) Écrire `undefined` au lieu de `void 0` dans l'amorce : le cas « aucun
   nom global » NOMME `undefined`. (c) Ne pas remplir `noms_appeles` : les trois messages nommés
   rougissent. (d) Oublier `kFunBuiltin` dans `push_frame` : `Error.prototype.toString.call(1)` ne lève
-  plus (le `this` enveloppé est un objet).
+  plus (le `this` enveloppé est un objet). (e) Passer `false` comme `operandes_en_place` dans
+  `Op::CallIntrinsic` : `new Error({toString…}).message` et le cas sous torture et arrêts rougissent
+  (Release : la conversion hors place est refusée ou fausse ; Debug : l'`assert` de précondition de
+  `convertir_sans_js`). (f) Lire `kNomsConnus` ailleurs que dans `nom_connu` : la commande du Step 7
+  le voit.
 - [ ] **Step 6 : mesurer le coût de l'amorce** (R3) — dans `tests/test_web_js_bench.cpp`, un banc
   (il imprime, il n'échoue pas, §24.7) : `compile_bootstrap` seul, puis `Vm vm(h)` entier, dix
   passes chacun, **min et max séparés**, `/proc/loadavg` consigné (§16.2), en Release ET en Debug.
   Écrire la règle AVANT de regarder : « si le min Release de `compile_bootstrap` dépasse 2 ms, ou si
   la suite Debug a pris plus de 20 % depuis 11f, l'étape 8 s'applique ».
 - [ ] **Step 7 : vérifications.** `grep -rn "kNomsConnus" src/` → `noms_connus.hpp` et UN site de
-  `vm.cpp` ; `grep -rn "push_frame" src/` → `vm.cpp` seul ; noms neufs (`compile_bootstrap`,
-  `CallIntrinsic`, `noms_appeles`, `callee_name_at`, `NomConnu`, `kNomsConnus`, `kFunBuiltin`,
-  `mark_bootstrap_constructor`, `is_bootstrap_constructor`, `compiled_its_own_bootstrap_for_tests`)
-  → 0 ; commande n° 3 (`builtins_boot.cpp.o` compris) ; `hermeticite.py`, `couches.py --strict`.
+  `vm.cpp` (le corps de `nom_connu`) ; `grep -rn "push_frame" src/` → `vm.cpp` seul ; noms neufs
+  (`compile_bootstrap`, `CallIntrinsic`, `noms_appeles`, `callee_name_at`, `NomConnu`, `kNomsConnus`,
+  `kFunBuiltin`, `mark_bootstrap_constructor`, `is_bootstrap_constructor`,
+  `compiled_its_own_bootstrap_for_tests`, `set_own_value`) → 0 ; `grep -rn "set_own_value" src/`
+  → au moins un appelant de production (`natives_intrinsics.cpp`, `%Install`) ; commande n° 3
+  (`builtins_boot.cpp.o` compris) ; `hermeticite.py`, `couches.py --strict`.
 - [ ] **Step 8 (CONDITIONNELLE, décision contestée n° 1) : l'image d'amorce.** Si la règle de
   l'étape 6 l'exige : `struct BootstrapImage` (neuve, `bootstrap.hpp`) — `code`, `constantes`
   (`std::variant<double, std::u16string>`), `gabarits` (noms en `std::u16string`), `lignes`,
@@ -3060,7 +3292,8 @@ TEST(web_js_create_and_get_own_property_descriptor) {
   Heap h;
   Vm vm(h);
   CHECK_EQ(ev(vm, u"var p = {x: 1}; var o = Object.create(p, {y: {value: 2, enumerable: true}});"
-                  u" '' + o.x + o.y + Object.keys(o) + (Object.getPrototypeOf(o) === p)"), std::string("12ytrue"));
+                  u" '' + o.x + o.y + Object.keys(o)[0] + Object.keys(o).length + (Object.getPrototypeOf(o) === p)"),
+           std::string("12y1true"));   // pas `+ Object.keys(o)` : un tableau en chaîne attend Array.prototype.toString (12c)
   CHECK_EQ(ev(vm, u"typeof Object.create(null).toString"), std::string("undefined"));
   CHECK_EQ(ev(vm, u"Object.create(1)"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"var d = Object.getOwnPropertyDescriptor([7], 0); '' + d.value + d.writable + d.configurable"), std::string("7truetrue"));
@@ -3100,8 +3333,10 @@ TEST(web_js_apply_reads_an_array_like_with_accessors_through_the_bootstrap) {
 TEST(web_js_string_split_and_replace_with_a_string) {
   Heap h;
   Vm vm(h);
-  CHECK_EQ(ev(vm, u"'a,b,,c'.split(',').length + '|' + 'abc'.split('').length + '|' + 'abc'.split().length + '|' + 'a,b'.split(',', 1)"),
-           std::string("4|3|1|a"));
+  // Un tableau n'est pas mis en chaîne ici (Array.prototype.toString arrive en 12c) : élément et longueur.
+  CHECK_EQ(ev(vm, u"'a,b,,c'.split(',').length + '|' + 'abc'.split('').length + '|' + 'abc'.split().length + '|'"
+                  u" + 'a,b'.split(',', 1)[0] + 'a,b'.split(',', 1).length"),
+           std::string("4|3|1|a1"));
   CHECK_EQ(ev(vm, u"var log = ''; 'a,b'.split({ toString: function(){ log += 's'; return ',' } }, { valueOf: function(){ log += 'l'; return 2 } }); log"),
            std::string("ls"));   // §15.5.4.14 : limit AVANT separator
   CHECK_EQ(ev(vm, u"'aXbX'.replace('X', '-') + '|' + 'abc'.replace('b', '[$&$`$\\']') + '|' + 'a$b'.replace('$', '$$')"),
@@ -3147,7 +3382,7 @@ dé-spécialisent : 11c, 12b).
 
 **Natifs** : `Array` (1, porteur `Global`, `definit` `ArrayCtor` ; ES5.1 §15.4.1-.2 — aucun JS : un
 seul argument NOMBRE → `length` (RangeError si `ToUint32(n) != n`), sinon les éléments ;
-`construire` identique) ; `Array.isArray` (1, §15.4.3.2 : un `Arr`, `Array.prototype` compris).
+`construire` identique ; `Array.prototype`/`constructor` par `kLiensDeConstructeurs`, 11b) ; `Array.isArray` (1, §15.4.3.2 : un `Arr`, `Array.prototype` compris).
 
 **Intrinsèques de l'amorce** : `CanPut(o, k)` (ES5.1 §8.12.4, pur), `DeleteOrThrow(o, k)`
 ([[Delete]](k, true) : pur), `CreateDataIndex(a, i, v)` (§15.4.4 : les RÉSULTATS de `slice`,
@@ -3260,6 +3495,9 @@ TEST(web_js_array_constructor_and_is_array) {
            std::string("3,2,1,false"));
   CHECK_EQ(ev_err(vm, u"new Array(-1)").rfind("RangeError", 0), 0u);
   CHECK_EQ(ev(vm, u"Array.isArray([]) + ',' + Array.isArray(Array.prototype) + ',' + Array.isArray({length: 0})"), std::string("true,true,false"));
+  // LE LIEN CONSTRUCTEUR <-> PROTOTYPE (kLiensDeConstructeurs, 11b).
+  CHECK_EQ(ev(vm, u"var p = Array.prototype; Array.prototype = 1; '' + (Array.prototype === p) + (p.constructor === Array)"
+                  u" + (p === Object.getPrototypeOf([]))"), std::string("truetruetrue"));
 }
 
 TEST(web_js_array_methods_follow_es51) {
@@ -3448,7 +3686,7 @@ reçoit les coutures par `VmCoutures`, et `PageBindings` les fournira en phase C
 **Files :** Create `src/web/js/clock.hpp/.cpp`, `src/web/js/random.hpp/.cpp`,
 `src/web/js/natives_date.cpp`, `tests/tz_guard.hpp`, `tests/test_web_js_date.cpp` ; Modify
 `src/web/js/vm.hpp/.cpp`, `native.hpp`, `builtins_boot.cpp` (`Date.prototype.toJSON` en JS — D.2
-m23), `object.hpp` (`Box::set_primitive_value`), `tests/test_golden.cpp` et
+m23), `object.hpp/.cpp` (`Box::set_primitive_value`), `tests/test_golden.cpp` et
 `tests/test_session.cpp` (leurs deux `TzGuard` remplacés par l'en-tête partagé).
 
 ```cpp
@@ -3503,7 +3741,11 @@ struct KernelRandom final : RandomSource {   // getrandom(2)
 ```
 
 ```cpp
-// vm.hpp -- avant la classe Vm :
+// vm.hpp -- avant la classe Vm. ⚠️ `LogRing` n'existe qu'à la tâche 15 : une
+// DÉCLARATION ANTICIPÉE suffit au champ, qui est un POINTEUR (aucun include de
+// log_ring.hpp ici ; la tâche 15 l'ajoutera pour l'anneau propre de la Vm).
+class LogRing;
+
 // LES COUTURES DE LA Vm (R4). nullptr -> le défaut réel (real_clock(),
 // kernel_random(), un anneau propre à la Vm -- tâche 15). En phase C,
 // PageBindings les fournit.
@@ -3579,6 +3821,23 @@ moteur produit sont donc aussi relus ; tout autre format → `NaN`. Formats rete
 navigateurs) : `toString` → `"Thu Oct 29 2026 14:03:00 GMT-0400"`, `toUTCString` →
 `"Thu, 29 Oct 2026 18:03:00 GMT"`.
 
+**`Date.prototype`** (ES5.1 §15.9.5 : « itself a Date object … whose [[PrimitiveValue]] is NaN ») :
+une `Box(Date, NaN)` de prototype `object_proto`, créée par le constructeur de la Vm et rangée dans
+`porteurs_[DateProto]` **avant** `installer_natifs()` (11b) ; la ligne `Date` (porteur `Global`,
+`definit` `DateCtor`) reçoit `prototype`/`constructor` par `kLiensDeConstructeurs` (11b).
+
+**Le mutateur neuf** (`object.hpp`, `Box`, partie publique) — les `set*` de `Date` écrivent sur un
+objet PRÉEXISTANT, donc par un mutateur qui compte l'époque (R6, comme ceux de 11b) :
+
+```cpp
+  // LA VALEUR PRIMITIVE d'une Box (Date.prototype.set*, ES5.1 §15.9.5.27-.41).
+  // Appelle Heap::note_write(this) : l'époque Debug la compte (R6). Un natif
+  // l'appelle APRÈS toutes ses allocations (allouer d'abord, écrire ensuite).
+  void set_primitive_value(Value v);   // object.cpp : Heap::note_write(this); prim_ = v;
+```
+
+  (Défini dans `object.cpp`, comme les autres mutateurs : `object.hpp` n'inclut pas `heap.hpp`.)
+
 **`Math.random`** (§15.8.2.14) : `vm.tirer_aleatoire()`.
 
 - [ ] **Step 1 : les cas** (`tests/test_web_js_date.cpp`) :
@@ -3650,7 +3909,24 @@ TEST(web_js_date_follows_15_9_1) {
   CHECK_EQ(ev(vm, u"Date.prototype.toJSON.call({ toISOString: function(){ return 'i' } })"), std::string("i"));   // D.2 m23
   CHECK_EQ(ev(vm, u"var log = ''; try { Date.prototype.setHours.call({}, { valueOf: function(){ log += 'v' } }) } catch (e) {} log"),
            std::string(""));   // Verif AVANT l'argument
+  // LE LIEN CONSTRUCTEUR <-> PROTOTYPE (kLiensDeConstructeurs, 11b) ; Date.prototype est une Date NaN.
+  CHECK_EQ(ev(vm, u"var p = Date.prototype; Date.prototype = 1; '' + (Date.prototype === p) + (p.constructor === Date)"
+                  u" + isNaN(p.getTime())"), std::string("truetruetrue"));
 }
+
+#ifndef NDEBUG
+// R6 : le mutateur neuf compte l'époque Debug, comme ceux de 11b (le patron de
+// web_js_lib_the_debug_write_epoch_counts_only_preexisting_objects).
+TEST(web_js_date_set_primitive_value_counts_the_write_epoch) {
+  Heap h;
+  Box* d = h.new_box(nullptr, Value::number(0), BoxClass::Date);
+  REQUIRE(d != nullptr);
+  Heap::mark_instruction_start();
+  const uint64_t e0 = Heap::write_epoch();
+  d->set_primitive_value(Value::number(1));
+  CHECK_EQ(Heap::write_epoch(), e0 + 1);
+}
+#endif
 
 TEST(web_js_math_random_is_seeded_once_and_reproducible) {
   AleaFixe a, b;
@@ -3672,11 +3948,13 @@ TEST(web_js_math_random_is_seeded_once_and_reproducible) {
   `real_clock()`) : le cas d'horloge injectée rougit. (b) Faire de `real_clock()` une globale :
   `nm … clock.cpp.o | grep _GLOBAL__sub_I_` doit rendre une ligne — le montrer, puis revenir. (c)
   Retirer `tzset()` de `TzGuard` : un cas de `test_golden` doit rougir hors du fuseau de Toronto —
-  le dire s'il ne rougit pas (et pourquoi).
+  le dire s'il ne rougit pas (et pourquoi). (d) Retirer `Heap::note_write` de
+  `set_primitive_value` : `web_js_date_set_primitive_value_counts_the_write_epoch` rougit (Debug).
 - [ ] **Step 6 : vérifications.** `grep -rn "class TzGuard" tests/` → `tests/tz_guard.hpp` SEUL ;
   noms neufs (`ScriptClock`, `RealScriptClock`, `real_clock`, `RandomSource`, `KernelRandom`,
-  `kernel_random`, `VmCoutures`, `tirer_aleatoire`, `clock_for_tests`, `random_source_for_tests`)
-  → 0.
+  `kernel_random`, `VmCoutures`, `tirer_aleatoire`, `clock_for_tests`, `random_source_for_tests`,
+  `set_primitive_value`) → 0 ; `grep -nE '(->|\.)value *=|(->|\.)flags *=|dense\(\)\[[^]]*\] *='
+  src/web/js/natives_*.cpp` → rien (les `set*` passent par `set_primitive_value`).
 - [ ] **Step 7 : commit** — `feat(js): Date, les coutures d'horloge et d'alea, et TzGuard partage`.
 
 ---
@@ -3698,6 +3976,7 @@ l'anneau vit dans `web/js` (R4) ; en phase C, `PageBindings` le possède et **r�
 // virtuelle sur Page -> RendererCore).
 #pragma once
 #include <cstddef>
+#include <cstdint>   // uint8_t de LogLevel : sans lui, l'en-tête seul ne compile pas
 #include <deque>
 #include <string>
 #include <string_view>
@@ -3736,8 +4015,22 @@ class LogRing {
 **Natifs** : `console.log`, `info`, `warn`, `error` (porteur `Console`, arité 0, **reste
 `ToString`** : chaque argument converti par le répartiteur — un `toString` d'utilisateur tourne,
 par trame —, `undefined` écrit « undefined » par le natif, les morceaux joints par une espace).
-`console` est un objet ORDINAIRE du global (`kWritable | kConfigurable`, non énumérable). La Vm
-expose `[[nodiscard]] LogRing& log_ring()` (⚠️ pas `journal()` : 37 occurrences hors de web/js ; public : la phase C le lira par `PageBindings`).
+`console` est un objet ORDINAIRE du global (`kWritable | kConfigurable`, non énumérable), rangé
+dans `porteurs_[Console]` **avant** `installer_natifs()` (11b). La Vm expose
+`[[nodiscard]] LogRing& log_ring()` (⚠️ pas `journal()` : 37 occurrences hors de web/js), avec sa
+mention dans `vm.hpp` :
+
+```cpp
+  // L'ANNEAU DE console : celui de VmCoutures::journal, sinon le propre de la Vm.
+  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est PageBindings (phase C),
+  // qui videra l'anneau vers le Journal ; retirer cette mention à son arrivée.
+  // D'ici là, seuls les tests la lisent.
+  [[nodiscard]] LogRing& log_ring();
+```
+
+  (`vm.hpp` inclut désormais `web/js/log_ring.hpp` pour l'anneau PROPRE de la Vm, tenu par
+  valeur ; la déclaration anticipée `class LogRing;` de la tâche 14 devient alors superflue —
+  la retirer.)
 
 - [ ] **Step 1 : les cas** :
 
@@ -3795,9 +4088,9 @@ rien, vérifié) : il entre ici, la bibliothèque complète sous la main.
 // vm.hpp -- public (les deux autres compteurs existent depuis 11b et 11d) :
   // ⚠️ SUFFIXÉ _for_tests (§23.4) : écrit en production à CHAQUE instruction,
   // lu par O6 seul. Le coût de l'incrémentation est MESURÉ au banc.
-  [[nodiscard]] const std::array<uint32_t, kOpCount>& op_counts_for_tests() const { return ops_; }
+  [[nodiscard]] const std::array<uint32_t, kOpCount>& op_counts_for_tests() const { return compte_ops_; }
 // privé :
-  std::array<uint32_t, kOpCount> ops_{};   // ++ops_[op] dans dispatch(), juste avant executer(op)
+  std::array<uint32_t, kOpCount> compte_ops_{};   // ++compte_ops_[op] dans dispatch(), juste avant executer(op)
 ```
 
 **Le cas unique** — `web_js_oracle_o6_every_opcode_and_every_native_is_reached_by_the_corpus` :
@@ -3837,19 +4130,22 @@ pas planter (ASan Debug compris), ne pas boucler (`set_max_steps_for_tests(200'0
 Un échec imprime **sa graine**.
 
 **Le banc** (`test_web_js_bench.cpp`, il imprime, il n'échoue pas — §24.7) : une boucle de 10⁷
-instructions simples, avec et sans `++ops_[op]` (une macro de compilation de test n'existe pas :
+instructions simples, avec et sans `++compte_ops_[op]` (une macro de compilation de test n'existe pas :
 mesurer le binaire AVANT cette tâche puis APRÈS, dix passes chacun, min et max, `/proc/loadavg`).
 Rapporter l'écart ; la spec (§23.4) dit « à mesurer », pas « à borner ».
 
 - [ ] **Step 1 : les deux cas et le banc.** **Step 2 : rouge** (O6 nomme ses zéros : c'est le
-  rouge attendu). **Step 3 : implémenter `ops_`, compléter les cas manquants dans leurs fichiers.**
+  rouge attendu). **Step 3 : implémenter `compte_ops_`, compléter les cas manquants dans leurs fichiers.**
 - [ ] **Step 4 : Release ET Debug ; le fuzz à `TERMOS_FUZZ_ITERS=50000` une fois en Debug** (le
   rapporter : durée, issues par genre).
 - [ ] **Step 5 : discrimination.** (a) Ajouter un opcode `Op::Bidon` en fin (avec sa ligne et une
   branche qui ne fait rien) : O6 doit le NOMMER. (b) Ajouter une ligne native jamais installée
   (porteur `Aucun`) : O6 la nomme. (c) Le fuzz : injecter un `abort()` dans un natif rare atteint
   par un fragment et montrer que la graine imprimée le rejoue. Retirer les trois.
-- [ ] **Step 6 : vérifications** (`op_counts_for_tests`, `ops_` → 0 hors de `src/web/js/`).
+- [ ] **Step 6 : vérifications** (`op_counts_for_tests`, `compte_ops_` → 0 hors de `src/web/js/`).
+  ⚠️ Le membre s'appelle `compte_ops_` et NON `ops_` : `ops_` existe déjà hors de `web/js`
+  (`src/web/engine/interrupt.hpp:80`, `interrupt.cpp:13,14,26`) — la vérification de nom serait
+  impossible à tenir.
 - [ ] **Step 7 : commit** — `test(js): O6 nomme chaque opcode, natif et intrinseque non atteint ; fuzz de la source`.
 
 ---
@@ -3956,8 +4252,8 @@ un, au rapport.
   comparé **par ensembles** à la sortie de `navigateur-j3-phase-a` (§25.3 n° 8). Fermées par cette
   phase (doivent disparaître) : `parse_function_parts`, `prevent_extensions`, `set_prototype`
   (supprimée), et `canonicaliser` (déclarée en 10b, fermée par R3 du satellite). Neuves déclarées
-  (doivent apparaître, chacune avec sa mention) : `Vm(Heap&, Chunk*)`, `LogRing::take_lines`. Toute
-  autre ligne nouvelle : un défaut, à corriger.
+  (doivent apparaître, chacune avec sa mention) : `Vm(Heap&, Chunk*)`, `LogRing::take_lines`,
+  `Vm::log_ring`. Toute autre ligne nouvelle : un défaut, à corriger.
 - [ ] **Step 5 : les retouches de spec**, dans le même commit : §9.2 et §15.2 (exceptions nommées :
   `despecialiser`, et chaque natif `rejouable = false` s'il en existe) ; §12.6 (`ScriptClock`, et les
   deux formats que `Date.parse` relit) ; §12.5 (la citation sur les substituts isolés de `JSON.stringify`,
@@ -3980,7 +4276,7 @@ un, au rapport.
   (chiffres mesurés), ce que `Vm` fait (formes à motif comprises : le satellite est livré), ce qui
   reste en refus nommé (les noms postérieurs à ES5.1, §12.2),
   les orphelines déclarées et leur appelant attendu (`Vm(Heap&, Chunk*)` → `WindowHeap` ;
-  `LogRing::take_lines` → `PageBindings` ; `VmCoutures` → `PageBindings`), le coût mesuré de
+  `LogRing::take_lines` et `Vm::log_ring` → `PageBindings` ; `VmCoutures` → `PageBindings`), le coût mesuré de
   l'amorce et la décision de l'étape 8 de 12a, et les reports vers C (ceux de la phase A, repris
   tels quels du registre, plus les neufs). Et le registre SDD de la phase B.
 - [ ] **Step 7 : commit** — `docs(reprise): la phase B du J3 est livree, et ce qu'elle laisse a la phase C`.
