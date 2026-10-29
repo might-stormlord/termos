@@ -316,6 +316,9 @@ TEST(web_js_regex_annex_b_extensions_match_as_browsers_do) {
 TEST(web_js_regex_catastrophic_backtracking_hits_a_named_budget) {
   CHECK_EQ(ex(u"(a*)*b", std::u16string(30, u'a'), u"", 200000), std::string("BUDGET"));
   CHECK_EQ(ex(u"(a+)+b", std::u16string(30, u'a'), u"", 200000), std::string("BUDGET"));
+  // Le budget est PARTAGÉ par toutes les positions : ici chaque position est bon marché
+  // (<= 2000 pas), c'est leur SOMME (~2 M) qui dépasse -- la réinitialiser à chaque départ rendrait "null".
+  CHECK_EQ(ex(u"a*b", std::u16string(2000, u'a'), u"", 100000), std::string("BUDGET"));
   CHECK_EQ(ex(u"(a+)+b", std::u16string(12, u'a') + u"b"), std::string("0|aaaaaaaaaaaab|aaaaaaaaaaaa"));
 }
 
