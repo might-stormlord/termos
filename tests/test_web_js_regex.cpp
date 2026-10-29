@@ -58,6 +58,28 @@ std::string dis(std::u16string_view motif, std::u16string_view drapeaux = u"") {
   return regex_disassemble_for_tests(p);
 }
 
+// LE RÉSULTAT D'UNE RECHERCHE depuis 0, dans la forme de exec : « index|g0|g1… »,
+// U pour undefined, « null », ou l'issue nommée (BUDGET, PILE, INTERROMPU).
+std::string ex(std::u16string_view motif, std::u16string_view sujet, std::u16string_view drapeaux = u"",
+               uint64_t budget = kMaxBacktrackSteps, RegexStats* st = nullptr) {
+  Interrupt in;
+  RegexProgram p;
+  std::u16string err;
+  if (regex_compile(motif, drapeaux, in, p, err) != RegexCompil::Ok) return "SyntaxError: " + utf8(err);
+  std::vector<int32_t> c;
+  switch (regex_search(p, sujet, 0, sujet.size(), in, budget, c, st)) {
+    case RegexIssue::PasTrouve: return "null";
+    case RegexIssue::BudgetEpuise: return "BUDGET";
+    case RegexIssue::PilePleine: return "PILE";
+    case RegexIssue::Interrompu: return "INTERROMPU";
+    case RegexIssue::Trouve: break;
+  }
+  std::string r = std::to_string(c[0]);
+  for (size_t k = 0; k < c.size(); k += 2)
+    r += c[k] < 0 ? std::string("|U") : "|" + u8(sujet.substr(static_cast<size_t>(c[k]), static_cast<size_t>(c[k + 1] - c[k])));
+  return r;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- R1 : la grammaire
@@ -215,4 +237,110 @@ TEST(web_js_regex_bench_many_whitespace_escapes) {
   CHECK_EQ(compile_txt(m), std::string("OK"));
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
   std::printf("    banc : 32768 x \\s compilent en %lld ms\n", static_cast<long long>(ms));
+}
+
+// ---------------------------------------------------------------- R2 : la machine
+
+// LES SIX POINTS DU §11.2, chacun avec sa forme fausse en commentaire.
+TEST(web_js_regex_the_six_points_of_section_11_2) {
+  CHECK_EQ(ex(u"(?:(a)|b)+", u"ab"), std::string("0|ab|U"));               // 1 : sinon "a"
+  CHECK_EQ(ex(u"(z)((a+)?(b+)?(c))*", u"zaacbbbcac"), std::string("0|zaacbbbcac|z|ac|a|U|c"));   // 1 : sinon "bbb"
+  CHECK_EQ(ex(u"(a*)*", u"b"), std::string("0||U"));                        // 2 : sinon une boucle
+  CHECK_EQ(ex(u"(a*)b\\1+", u"baaaac"), std::string("0|b|"));               // 2
+  CHECK_EQ(ex(u"a|ab", u"abc"), std::string("0|a"));                         // 3 : sinon "ab"
+  CHECK_EQ(ex(u"((a)|(ab))((c)|(bc))", u"abc"), std::string("0|abc|a|a|U|bc|U|bc"));
+  CHECK_EQ(ex(u"\\1(a)", u"aa"), std::string("0|a|a"));                     // 4 : sinon null
+  CHECK_EQ(ex(u"(a)|\\1b", u"b"), std::string("0|b|U"));
+  CHECK_EQ(ex(u"(?=(a))", u"a"), std::string("0||a"));                      // 5 : (?= garde ses captures
+  CHECK_EQ(ex(u"(?!(a))b", u"b"), std::string("0|b|U"));                    // 5 : (?! les annule
+  CHECK_EQ(ex(u"(?=(a|ab))\\1c", u"abc"), std::string("null"));             // 6 : sinon 0|abc|ab
+  CHECK_EQ(ex(u"(?:(?=(a))ax|a)", u"ab"), std::string("0|a|U"));            // 6 : le JOURNAL survit à la troncature
+}
+
+// Les exemples d'ES5.1 §15.10.2, rejoués tels que la norme les écrit.
+TEST(web_js_regex_the_examples_of_es51_15_10_2) {
+  CHECK_EQ(ex(u"a[a-z]{2,4}", u"abcdefghi"), std::string("0|abcde"));
+  CHECK_EQ(ex(u"a[a-z]{2,4}?", u"abcdefghi"), std::string("0|abc"));
+  CHECK_EQ(ex(u"(aa|aabaac|ba|b|c)*", u"aabaac"), std::string("0|aaba|ba"));
+  CHECK_EQ(ex(u"(?=(a+))", u"baaabac"), std::string("1||aaa"));
+  CHECK_EQ(ex(u"(?=(a+))a*b\\1", u"baaabac"), std::string("3|aba|a"));
+  CHECK_EQ(ex(u"(.*?)a(?!(a+)b\\2c)\\2(.*)", u"baaabaac"), std::string("0|baaabaac|ba|U|abaac"));
+  CHECK_EQ(ex(u"^(a+)\\1*,\\1+$", u"aaaaaaaaaa,aaaaaaaaaaaaaaa"), std::string("0|aaaaaaaaaa,aaaaaaaaaaaaaaa|aaaaa"));
+}
+
+TEST(web_js_regex_assertions_classes_and_escapes_match_as_es51_says) {
+  CHECK_EQ(ex(u"[]", u"a"), std::string("null"));                           // [] ne matche RIEN
+  CHECK_EQ(ex(u"[^]", u"\n"), std::string("0|\\u000a"));                    // [^] matche TOUT
+  CHECK_EQ(ex(u".", u"\n"), std::string("null"));
+  CHECK_EQ(ex(u"a.c", u"a\u2028c"), std::string("null"));
+  CHECK_EQ(ex(u"[\\b]", u"x\by"), std::string("1|\\u0008"));                // \b dans une classe : U+0008
+  CHECK_EQ(ex(u"\\bfoo\\b", u"a foo b"), std::string("2|foo"));
+  CHECK_EQ(ex(u"\\Bo\\B", u"foo"), std::string("1|o"));
+  CHECK_EQ(ex(u"^b", u"a\nb"), std::string("null"));
+  CHECK_EQ(ex(u"^b", u"a\nb", u"m"), std::string("2|b"));
+  CHECK_EQ(ex(u"a$", u"a\nb", u"m"), std::string("0|a"));
+  CHECK_EQ(ex(u"\\s+", u"a \u00a0\ufeff\u2029b"), std::string("1| \\u00a0\\ufeff\\u2029"));   // \s = est_blanc
+  CHECK_EQ(ex(u"\\s", u"\u180e"), std::string("null"));                     // U+180E : pas un blanc (Unicode 3)
+  CHECK_EQ(ex(u"\\S", u" \u3000x"), std::string("2|x"));
+  CHECK_EQ(ex(u"\\x41\\u0042\\cA\\0", std::u16string(u"AB\u0001") + std::u16string(1, u'\0')), std::string("0|AB\\u0001\\u0000"));
+  CHECK_EQ(ex(u"[a-c-e]", u"-"), std::string("0|-"));
+  CHECK_EQ(ex(u"(a){0}b", u"ab"), std::string("1|b|U"));
+  CHECK_EQ(ex(u"(a{0,2}){2,3}b", u"aaab"), std::string("0|aaab|a"));
+  CHECK_EQ(ex(u"(?:a|())*b", u"aab"), std::string("0|aab|U"));
+  CHECK_EQ(ex(u"(()|a)+b", u"ab"), std::string("0|ab|a|U"));
+  CHECK_EQ(ex(u"(a?)??b", u"ab"), std::string("0|ab|a"));
+  CHECK_EQ(ex(u"^(?:(a)|(b))+$", u"ab"), std::string("0|ab|U|b"));
+  CHECK_EQ(ex(u"a*ab", u"aaab"), std::string("0|aaab"));                   // une course RENDUE caractère par caractère
+  CHECK_EQ(ex(u"a{2,4}?b", u"aaaaab"), std::string("1|aaaab"));            // une course paresseuse PROLONGÉE
+}
+
+// L'ANNEXE B À L'APPARIEMENT (décision du contrôleur) : rejoué contre Node.
+TEST(web_js_regex_annex_b_extensions_match_as_browsers_do) {
+  CHECK_EQ(ex(u"\\$\\{(\\w+)\\}", u"${ab}"), std::string("0|${ab}|ab"));
+  CHECK_EQ(ex(u"\\2(a)", u"\u0002a"), std::string("0|\\u0002a|a"));
+  CHECK_EQ(ex(u"(a)\\2", u"a\u0002"), std::string("0|a\\u0002|a"));         // \2 > 1 groupe : octal
+  CHECK_EQ(ex(u"\\10(a)", u"\u0008a"), std::string("0|\\u0008a|a"));         // \10 : octal 10 = U+0008
+  CHECK_EQ(ex(u"\\377", u"\u00ff"), std::string("0|\\u00ff"));
+  CHECK_EQ(ex(u"[\\c1]", u"\u0011"), std::string("0|\\u0011"));
+  CHECK_EQ(ex(u"\\c", u"\\c"), std::string("0|\\c"));
+  CHECK_EQ(ex(u"\\u12", u"u12"), std::string("0|u12"));
+  CHECK_EQ(ex(u"a{", u"a{"), std::string("0|a{"));
+  CHECK_EQ(ex(u"[\\d-z]", u"-"), std::string("0|-"));
+  CHECK_EQ(ex(u"[\\d-z]", u"y"), std::string("null"));
+  CHECK_EQ(ex(u"(?=a)*", u"b"), std::string("0|"));
+  CHECK_EQ(ex(u"(?=(a))+a", u"a"), std::string("0|a|a"));
+  CHECK_EQ(ex(u"(?!a){2}b", u"b"), std::string("0|b"));
+}
+
+// §11.4 : DEUX bornes, NOMMÉES. La main est rendue -- jamais un « pas trouvé ».
+TEST(web_js_regex_catastrophic_backtracking_hits_a_named_budget) {
+  CHECK_EQ(ex(u"(a*)*b", std::u16string(30, u'a'), u"", 200000), std::string("BUDGET"));
+  CHECK_EQ(ex(u"(a+)+b", std::u16string(30, u'a'), u"", 200000), std::string("BUDGET"));
+  CHECK_EQ(ex(u"(a+)+b", std::u16string(12, u'a') + u"b"), std::string("0|aaaaaaaaaaaab|aaaaaaaaaaaa"));
+}
+
+TEST(web_js_regex_the_backtrack_stack_is_bounded_and_a_run_takes_one_entry) {
+  RegexStats st;
+  CHECK_EQ(ex(u"(a|b)*", std::u16string(300000, u'a'), u"", kMaxBacktrackSteps, &st), std::string("PILE"));
+  CHECK(st.pile_max == kMaxBacktrackDepth);
+  RegexStats course;
+  const std::u16string grand(Str::kMaxLength, u'x');
+  CHECK_EQ(ex(u".*$", grand, u"", kMaxBacktrackSteps, &course).substr(0, 2), std::string("0|"));
+  CHECK(course.pile_max <= 1);                                             // UNE entrée pour 8 Mi unités
+}
+
+TEST(web_js_regex_matching_yields_to_a_stop_and_replays_from_scratch) {
+  Interrupt in0;
+  RegexProgram p;
+  std::u16string err;
+  REQUIRE(regex_compile(u"(a+)+c|a", u"", in0, p, err) == RegexCompil::Ok);
+  const std::u16string s = std::u16string(18, u'a') + u"b";
+  std::vector<int32_t> c(4, 7);
+  int appels = 0;
+  Interrupt in([&] { return ++appels == 2; });
+  CHECK(regex_search(p, s, 0, s.size(), in, kMaxBacktrackSteps, c, nullptr) == RegexIssue::Interrompu);
+  CHECK(c[0] == 7 && c[1] == 7);                                          // RIEN écrit (§11.5)
+  Interrupt suite;
+  REQUIRE(regex_search(p, s, 0, s.size(), suite, kMaxBacktrackSteps, c, nullptr) == RegexIssue::Trouve);
+  CHECK(c[0] == 0 && c[1] == 1);
 }
