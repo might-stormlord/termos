@@ -215,4 +215,30 @@ class Args final : public Obj {
   std::vector<Str*> mapped_;   // nullptr = délié
 };
 
+// ⚠️ ES5.1 §8.6.2 : [[Class]] n'est observable que par
+// Object.prototype.toString (11b) ; c'est la seule raison d'être de Math et
+// Json ici (un objet ordinaire porteur d'une classe).
+enum class BoxClass : uint8_t { Number, String, Boolean, Date, Error, Math, Json };
+
+// UNE VALEUR PRIMITIVE ET UNE CLASSE (§6.2). `new Number(3)`, l'enveloppe de
+// ToObject, les prototypes String/Number/Boolean, chaque objet d'erreur
+// (BoxClass::Error, primitive undefined), Math, JSON, et une Date (tâche 14).
+// ⚠️ UNE Box String A DES PROPRIÉTÉS PROPRES VIRTUELLES (ES5.1 §15.5.5.1-.2) :
+// `length` et les indices < length, de DONNÉES, non inscriptibles, non
+// configurables (les indices énumérables, `length` non) -- comme `length` d'un
+// Arr, elles ne sont PAS dans props_ : trouver(), ecrire(), supprimer() et
+// for-in les connaissent par leur nom.
+class Box final : public Obj {
+ public:
+  [[nodiscard]] BoxClass box_class() const { return classe_; }
+  [[nodiscard]] const Value& primitive_value() const { return prim_; }
+
+ private:
+  friend class Heap;
+  Box(Obj* proto, Value prim, BoxClass k) : Obj(CellKind::Box, proto), prim_(prim), classe_(k) {}
+  ~Box() = default;   // privé : seul Heap détruit
+  Value prim_;        // TRACÉE (une Str pour String)
+  BoxClass classe_;
+};
+
 }  // namespace sshos::web::js

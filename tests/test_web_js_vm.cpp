@@ -1188,16 +1188,16 @@ TEST(web_js_vm_an_outer_variable_survives_a_tostring_planted_on_object_prototype
   CHECK_EQ(ev(vm, u"var r; with ({}) { r = toString } r"), std::string("7"));
 }
 
-// `with` : null/undefined -> TypeError ; une primitive -> refus NOMMÉ
-// (temporaire, phase B) ; l'écriture, la suppression, le mutateur et
-// l'accesseur passent par l'objet ; le maillon est retiré à la sortie.
+// `with` : null/undefined -> TypeError ; une primitive est ENVELOPPÉE (ToObject,
+// ES5.1 §12.10 ; le refus temporaire de la phase A est retiré par la tâche 11a
+// de la phase B) ; l'écriture, la suppression, le mutateur et l'accesseur
+// passent par l'objet ; le maillon est retiré à la sortie.
 TEST(web_js_vm_with_reads_writes_and_deletes_through_its_object) {
   Heap h;
   Vm vm(h);
   CHECK(leve(h, vm, u"with (null) {}", ErrorKind::TypeError));
   CHECK(leve(h, vm, u"with (undefined) {}", ErrorKind::TypeError));
-  CHECK_EQ(message_de(h, vm, u"with (1) {}"),
-           std::string("`with` sur une primitive arrive avec les enveloppes (phase B)"));
+  CHECK_EQ(ev(vm, u"var lg; with ('ab') { lg = length } lg"), std::string("2"));
   CHECK_EQ(ev(vm, u"var o = { a: 1 }; var a = 'g'; with (o) { a = 2 } o.a + ',' + a"), std::string("2,g"));
   CHECK_EQ(ev(vm, u"var p = { b: 1 }; var r; with (p) { r = delete b } r + ',' + ('b' in p)"),
            std::string("true,false"));

@@ -39,12 +39,18 @@ enum class ErrorKind : uint8_t { Error, TypeError, RangeError, SyntaxError, Refe
                                  EvalError, URIError, kCount };
 
 // LES PROTOTYPES INTRINSÈQUES -- VIDES EN PHASE A, remplis par la phase B.
-// Ils existent dès maintenant pour que la FORME des chaînes de prototypes
+// Ils existent dès la phase A pour que la FORME des chaînes de prototypes
 // soit juste : un objet littéral hérite d'Object.prototype dès la tâche 7.
 struct Intrinsics {
   Obj* object_proto = nullptr;
   Obj* function_proto = nullptr;
+  // ⚠️ UN Arr (ES5.1 §15.4.4 : « The Array prototype object is itself an
+  // array ») -- vm.cpp le créait par new_object jusqu'à la phase B.
   Obj* array_proto = nullptr;
+  Obj* string_proto = nullptr;     // Box(String, "")   -- ES5.1 §15.5.4
+  Obj* number_proto = nullptr;     // Box(Number, +0)   -- ES5.1 §15.7.4
+  Obj* boolean_proto = nullptr;    // Box(Boolean, false) -- ES5.1 §15.6.4
+  // Box(Error, undefined) : « itself an Error object » (ES5.1 §15.11.4).
   std::array<Obj*, static_cast<size_t>(ErrorKind::kCount)> error_proto{};
   // L'`eval` INTRINSÈQUE (tâche 8), aussi posé sur le global. `CallEval` le
   // reconnaît PAR IDENTITÉ : appelé sous ce nom nu, c'est un eval DIRECT ;
@@ -83,7 +89,7 @@ class Vm final : public RootSource {
   [[nodiscard]] const Intrinsics& intrinsics() const { return intr_; }
   [[nodiscard]] Heap& heap() const { return heap_; }
 
-  // Une erreur JS NOMMÉE : un PlainObj de prototype error_proto[k], avec
+  // Une erreur JS NOMMÉE : une Box(Error) de prototype error_proto[k], avec
   // `message` propre. `name` vit sur le prototype (posé à la construction).
   // ⚠️ undefined AU PLAFOND DU TAS -- jamais une cellule nulle dans une Value ;
   // l'appelant interne en fait un Abort(Heap).
@@ -161,6 +167,9 @@ class Vm final : public RootSource {
   [[nodiscard]] Step appel_interne(Value fn, Value this_v, uint32_t argv, uint32_t argc,
                                    uint32_t etape);
   [[nodiscard]] Fun* creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v);
+  // ToObject D'UNE PRIMITIVE (ES5.1 §9.9) -- jamais null/undefined (l'appelant
+  // a levé avant). nullptr au plafond du tas. N'exécute jamais de JS.
+  [[nodiscard]] Box* envelopper(const Value& primitive);
   // LA REMONTÉE D'UN CODE GLOBAL OU D'EVAL (ES5.1 §10.5) dans le maillon
   // `variables` (le global, ou le maillon variable de l'appelant d'un eval
   // direct) ; les fonctions ferment sur `portee`. `configurable` : vrai pour

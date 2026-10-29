@@ -102,10 +102,31 @@ std::u16string decrire(const Value& v) {
 
 bool est_fonction(const Value& v) { return v.js_type() == Type::Function; }
 
+// LE PROTOTYPE OÙ UNE PRIMITIVE CHERCHE SES PROPRIÉTÉS, SANS ENVELOPPE (§6.2) :
+// `'ab'.k`, `(3).k`, `true.k` lisent String/Number/Boolean.prototype avec
+// `this` = la primitive. nullptr pour null/undefined (l'appelant a levé).
+Obj* prototype_primitif(const Intrinsics& in, const Value& v) {
+  if (v.is_string()) return in.string_proto;
+  if (v.is_number()) return in.number_proto;
+  if (v.is_bool()) return in.boolean_proto;
+  return nullptr;
+}
+
+// LA CHAÎNE D'UNE Box String, ou nullptr : ses propriétés VIRTUELLES (`length`
+// et les indices < length, ES5.1 §15.5.5.1-.2) en dépendent.
+const Str* chaine_de_box(const Obj* o) {
+  if (o == nullptr || o->cell_kind() != CellKind::Box) return nullptr;
+  const Box* b = static_cast<const Box*>(o);
+  return b->box_class() == BoxClass::String ? b->primitive_value().as_str() : nullptr;
+}
+
 }  // namespace
 
 // CE QUE trouver() REND : `prop` est nul pour une propriété VIRTUELLE d'un
-// tableau (`length`, case dense) -- jamais un accesseur, jamais en zone morte.
+// tableau (`length`, case dense) ou d'une Box String (`length`, indice) --
+// jamais un accesseur, jamais en zone morte. ⚠️ L'INDICE d'une Box String est
+// rendu PRÉSENT SANS VALEUR (undefined) : lire() seul fabrique l'unité, au
+// tas -- trouver() n'alloue jamais.
 struct Vm::Trouve {
   bool present = false;
   Value valeur;
@@ -130,19 +151,33 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   intr_.object_proto = heap_.new_object(nullptr);
   if (intr_.object_proto == nullptr) { naufrage_ = true; return; }
   intr_.function_proto = heap_.new_object(intr_.object_proto);
-  intr_.array_proto = heap_.new_object(intr_.object_proto);
+  intr_.array_proto = heap_.new_array(intr_.object_proto);   // ES5.1 §15.4.4 : un tableau
   global_ = heap_.new_object(intr_.object_proto);
   if (intr_.function_proto == nullptr || intr_.array_proto == nullptr || global_ == nullptr) {
     naufrage_ = true;
     return;
+  }
+  // LES TROIS PROTOTYPES À VALEUR PRIMITIVE (ES5.1 §15.5.4, §15.7.4,
+  // §15.6.4) : ce sont eux-mêmes des objets String, Number et Boolean.
+  {
+    Str* vide = heap_.new_string(u"");
+    if (vide == nullptr) { naufrage_ = true; return; }
+    intr_.string_proto = heap_.new_box(intr_.object_proto, Value::string(vide), BoxClass::String);
+    intr_.number_proto = heap_.new_box(intr_.object_proto, Value::number(0), BoxClass::Number);
+    intr_.boolean_proto = heap_.new_box(intr_.object_proto, Value::boolean(false), BoxClass::Boolean);
+    if (intr_.string_proto == nullptr || intr_.number_proto == nullptr || intr_.boolean_proto == nullptr) {
+      naufrage_ = true;
+      return;
+    }
   }
   env_global_ = heap_.new_env(EnvKind::Global, global_, nullptr);
   if (env_global_ == nullptr) { naufrage_ = true; return; }
   env_lexical_ = heap_.new_env(EnvKind::Declarative, nullptr, env_global_);
   if (env_lexical_ == nullptr) { naufrage_ = true; return; }
   // `eval` (ES5.1 §15.1.2.1) : inscriptible, configurable, NON énumérable.
+  // Sa `length` vaut 1 (ES5.1 §15.1.2.1), figée comme celle de toute fonction.
   intr_.eval = heap_.new_intrinsic(intr_.function_proto, IntrinsicId::Eval);
-  if (intr_.eval == nullptr ||
+  if (intr_.eval == nullptr || !intr_.eval->add_own(heap_, atomes_[kLength], Value::number(1), 0) ||
       !global_->add_own(heap_, atomes_[kEval], Value::function(intr_.eval), kWritable | kConfigurable)) {
     naufrage_ = true;
     return;
@@ -165,8 +200,9 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   static_assert(std::size(erreurs) == static_cast<size_t>(ErrorKind::kCount));
   for (size_t i = 0; i < std::size(erreurs); ++i) {
     // Error.prototype hérite d'Object.prototype ; les six autres, d'Error.prototype.
+    // Chacun est « itself an Error object » (ES5.1 §15.11.4) : une Box(Error).
     Obj* parent = i == 0 ? intr_.object_proto : intr_.error_proto[0];
-    PlainObj* p = heap_.new_object(parent);
+    Box* p = heap_.new_box(parent, Value(), BoxClass::Error);
     Str* nom = heap_.new_string(erreurs[i]);
     if (p == nullptr || nom == nullptr ||
         !p->add_own(heap_, atomes_[kName], Value::string(nom), kWritable | kConfigurable)) {
@@ -200,6 +236,9 @@ void Vm::trace_roots(Tracer& t) {
   t.trace(intr_.object_proto);
   t.trace(intr_.function_proto);
   t.trace(intr_.array_proto);
+  t.trace(intr_.string_proto);
+  t.trace(intr_.number_proto);
+  t.trace(intr_.boolean_proto);
   for (Obj* p : intr_.error_proto) t.trace(p);
   t.trace(programme_);
   for (Str* a : atomes_) t.trace(a);
@@ -221,7 +260,7 @@ Value Vm::objet(Obj* o) const {
 
 Value Vm::make_error(ErrorKind k, std::u16string_view message) {
   if (naufrage_) return Value();
-  PlainObj* o = heap_.new_object(intr_.error_proto[static_cast<size_t>(k)]);
+  Box* o = heap_.new_box(intr_.error_proto[static_cast<size_t>(k)], Value(), BoxClass::Error);
   if (o == nullptr) return Value();
   Str* m = heap_.new_string(message);
   if (m == nullptr || !o->add_own(heap_, atomes_[kMessage], Value::string(m), kWritable | kConfigurable))
@@ -554,6 +593,20 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   if (trames_.size() >= kMaxStack / 2 || sp_ + 64 >= kMaxStack) return Empile::Profondeur;
   Chunk* ch = f->chunk();
   const FunctionTemplate& g = ch->gabarits[f->gabarit()];
+  // LE `this` DE LA TRAME (ES5.1 §10.4.3, code NON strict -- le seul, §5.3) :
+  // null/undefined -> le global ; une primitive est ENVELOPPÉE (étape 3) ;
+  // une fléchée garde son `this` lexical. L'enveloppe est la PREMIÈRE
+  // allocation : un refus ne laisse rien de poussé (rejouable).
+  Value this_trame = this_v;
+  if (g.flags & kFunArrow) {
+    this_trame = f->lexical_this();
+  } else if (this_v.is_nullish()) {
+    this_trame = Value::object(global_);
+  } else if (!this_v.is_object()) {
+    Box* b = envelopper(this_v);
+    if (b == nullptr) return Empile::Tas;
+    this_trame = Value::object(b);
+  }
   Env* env = heap_.new_env(EnvKind::Declarative, nullptr, f->scope());
   if (env == nullptr) return Empile::Tas;
   Obj* liaisons = env->object();
@@ -594,9 +647,7 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   nf.chunk = ch;
   nf.pc = g.entree;
   nf.env = env;
-  // ⚠️ Une primitive reste primitive (l'enveloppe de ToObject arrive en phase B).
-  nf.this_v = (g.flags & kFunArrow) ? f->lexical_this()
-              : (this_v.is_nullish() ? Value::object(global_) : this_v);   // non strict, §5.3
+  nf.this_v = this_trame;
   nf.callee = f;
   nf.retour = retour;
   nf.dest = dest;
@@ -913,6 +964,22 @@ Property* Vm::liaison_liee(Obj* o, const Str* cle) {
   return a->env()->object()->find_own(a->mapped()[i]);
 }
 
+// ToObject D'UNE PRIMITIVE (ES5.1 §9.9) : une Box de la classe de la valeur,
+// de prototype String/Number/Boolean.prototype.
+Box* Vm::envelopper(const Value& v) {
+  switch (v.js_type()) {
+    case Type::String: return heap_.new_box(intr_.string_proto, v, BoxClass::String);
+    case Type::Number: return heap_.new_box(intr_.number_proto, v, BoxClass::Number);
+    case Type::Bool: return heap_.new_box(intr_.boolean_proto, v, BoxClass::Boolean);
+    case Type::Undefined:
+    case Type::Null:
+    case Type::Object:
+    case Type::Function: break;
+  }
+  assert(false && "envelopper hors d'une primitive non nulle");
+  return nullptr;
+}
+
 // UNE FERMETURE. Une expression de fonction NOMMÉE lie son nom dans un
 // maillon à elle, entre sa portée et son corps (ES5.1 §13) ; une fonction
 // non fléchée reçoit son `prototype` (dont `constructor` la désigne).
@@ -926,6 +993,11 @@ Fun* Vm::creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v) {
   }
   Fun* f = heap_.new_function(intr_.function_proto, c, g, scope, fleche ? this_v : Value());
   if (f == nullptr) return nullptr;
+  // `length` = le nombre de paramètres, ni inscriptible, ni énumérable, ni
+  // configurable (ES5.1 §13.2 étape 15, §12.9 de la spec) -- posée AVANT
+  // `prototype` : l'ordre des navigateurs, ["length", …, "prototype"].
+  if (!f->add_own(heap_, atomes_[kLength], Value::number(static_cast<double>(t.parametres.size())), 0))
+    return nullptr;
   if (scope != portee && !scope->object()->add_own(heap_, t.nom, Value::function(f), 0)) return nullptr;
   if (!fleche) {
     PlainObj* proto = heap_.new_object(intr_.object_proto);
@@ -948,6 +1020,11 @@ Vm::Trouve Vm::trouver(Obj* o, const Str* cle, bool chaine) {
       uint32_t i = 0;
       if (indice_de_tableau(cle, i) && i < a->dense().size()) return Trouve{true, a->dense()[i], nullptr, x};
     }
+    if (const Str* s = chaine_de_box(x)) {
+      if (same_text(cle, atomes_[kLength])) return Trouve{true, Value::number(s->length()), nullptr, x};
+      uint32_t i = 0;
+      if (indice_de_tableau(cle, i) && i < s->length()) return Trouve{true, Value(), nullptr, x};   // voir lire()
+    }
     if (Property* p = x->find_own(cle)) {
       // `arguments` LIÉ : la liaison du paramètre fait foi, la valeur de la
       // propriété est périmée (object.hpp, Args).
@@ -961,8 +1038,8 @@ Vm::Trouve Vm::trouver(Obj* o, const Str* cle, bool chaine) {
 // [[Get]] : rend Next et `out`, ou Pushed si un accesseur est en vol (il
 // rendra dans `recu` ; l'appelant le lira à l'étape `etape_appel`).
 // ⚠️ SUR UNE PRIMITIVE, AUCUNE ENVELOPPE (§6.2) : une chaîne répond à `length`
-// et à ses indices en direct, le reste se cherche sur Object.prototype
-// (String.prototype arrive en phase B) avec `this` = la primitive.
+// et à ses indices en direct, le reste se cherche sur String/Number/
+// Boolean.prototype avec `this` = la primitive.
 Step Vm::lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out) {
   Obj* o = nullptr;
   if (base.is_nullish()) {
@@ -983,9 +1060,9 @@ Step Vm::lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out) {
       out = Value::string(r);
       return Step::Next;
     }
-    o = intr_.object_proto;
+    o = intr_.string_proto;
   } else if (!base.is_object()) {
-    o = intr_.object_proto;
+    o = prototype_primitif(intr_, base);
   } else {
     o = base.as_obj();
   }
@@ -1001,6 +1078,19 @@ Step Vm::lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out) {
   }
   if (t.prop != nullptr && (t.prop->flags & kUninit))
     return lever(ErrorKind::ReferenceError, std::u16string(cle->view()) + u" n'est pas initialisé");
+  if (t.prop == nullptr) {
+    // L'INDICE D'UNE Box String : trouver() l'a dit présent sans valeur ; la
+    // seule lecture qui la consomme fabrique ici l'unité.
+    uint32_t i = 0;
+    const Str* s = chaine_de_box(t.porteur);
+    if (s != nullptr && indice_de_tableau(cle, i) && i < s->length()) {
+      const char16_t u = s->unit_at(i);
+      Str* r = heap_.new_string(std::u16string_view(&u, 1));
+      if (r == nullptr) return refus_du_tas();
+      out = Value::string(r);
+      return Step::Next;
+    }
+  }
   out = t.valeur;
   return Step::Next;
 }
@@ -1028,6 +1118,11 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
       return Step::Next;
     }
   }
+  if (const Str* s = chaine_de_box(o)) {
+    // `length` et les indices d'une Box String : non inscriptibles -- ignoré (non strict).
+    uint32_t i = 0;
+    if (same_text(cle, atomes_[kLength]) || (indice_de_tableau(cle, i) && i < s->length())) return Step::Next;
+  }
   if (Property* p = o->find_own(cle)) {
     if (p->flags & kAccessor) {
       if (est_fonction(p->setter)) return appel_interne(p->setter, receveur, slot_v, 1, etape_appel);
@@ -1043,6 +1138,9 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
     return Step::Next;
   }
   const Trouve t = trouver(o->prototype(), cle, true);
+  // HÉRITÉE d'une Box String (`length`, indice) : non inscriptible, l'écriture
+  // est ignorée -- et ne crée PAS de propriété propre (ES5.1 §8.12.4 étape 8.b).
+  if (t.present && t.prop == nullptr && chaine_de_box(t.porteur) != nullptr) return Step::Next;
   if (t.present && t.prop != nullptr) {
     if (t.prop->flags & kAccessor) {
       if (est_fonction(t.prop->setter)) return appel_interne(t.prop->setter, receveur, slot_v, 1, etape_appel);
@@ -1070,6 +1168,10 @@ int Vm::supprimer(Obj* o, Str* cle) {
       if (a->own_count() + (a->dense().size() - i - 1) > Obj::kMaxOwnProperties) return -2;
       return a->remove_index(heap_, i) ? 1 : -1;
     }
+  }
+  if (const Str* s = chaine_de_box(o)) {
+    uint32_t i = 0;   // `length` et les indices d'une Box String : non configurables
+    if (same_text(cle, atomes_[kLength]) || (indice_de_tableau(cle, i) && i < s->length())) return 0;
   }
   if (o->find_own(cle) == nullptr) return 1;
   const bool lie = liaison_liee(o, cle) != nullptr;
@@ -1544,12 +1646,14 @@ Step Vm::op_for_in_prepare() {
   uint32_t d = 0;   // la partie dense paresseuse : indices 0..d-1
   if (v.is_string()) {
     d = static_cast<uint32_t>(v.as_str()->length());
-    depart = intr_.object_proto;
+    depart = intr_.string_proto;
   } else if (v.is_object()) {
     depart = v.as_obj();
     if (depart->cell_kind() == CellKind::Arr) d = static_cast<uint32_t>(static_cast<Arr*>(depart)->dense().size());
+    // Une Box String se parcourt comme sa chaîne : [0, length) toujours présent.
+    else if (const Str* s = chaine_de_box(depart)) d = static_cast<uint32_t>(s->length());
   } else if (!v.is_nullish()) {
-    depart = intr_.object_proto;
+    depart = prototype_primitif(intr_, v);
   }
   if (!cles->put_index(heap_, 0, Value::number(d))) return refus_du_tas();
   // L'ENSEMBLE DE DÉDOUBLONNAGE, CHARGÉ : une vue par nom propre de la
@@ -1561,6 +1665,9 @@ Step Vm::op_for_in_prepare() {
   for (Obj* x = depart; x != nullptr; x = x->prototype()) {
     attendues += x->own_count() + 1;
     if (x != depart && x->cell_kind() == CellKind::Arr) attendues += static_cast<Arr*>(x)->dense().size();
+    if (x != depart) {
+      if (const Str* s = chaine_de_box(x)) attendues += s->length();
+    }
   }
   if (!heap_.charge(attendues * kOctetsParVue)) return refus_du_tas();
   struct Decharge {
@@ -1587,6 +1694,15 @@ Step Vm::op_for_in_prepare() {
       Arr* a = static_cast<Arr*>(x);
       if (x != depart) {   // le reliquat déclaré : un tableau-prototype, en bloc
         for (uint32_t i = 0; i < a->dense().size(); ++i) {
+          Str* k = heap_.new_string(large(std::to_string(i)));
+          if (k == nullptr || !voir(k, true)) return refus_du_tas();
+        }
+      }
+      if (!voir(atomes_[kLength], false)) return refus_du_tas();
+    }
+    if (const Str* s = chaine_de_box(x)) {   // le même régime qu'un tableau
+      if (x != depart) {   // une Box String prototype : ses indices, en bloc
+        for (uint32_t i = 0; i < s->length(); ++i) {
           Str* k = heap_.new_string(large(std::to_string(i)));
           if (k == nullptr || !voir(k, true)) return refus_du_tas();
         }
@@ -1641,11 +1757,11 @@ Step Vm::op_for_in_next(uint32_t sortie) {
     uint32_t j = 0;
     if (o.is_string()) {
       encore = (indice_de_tableau(cle, j) && j < o.as_str()->length()) ||
-               trouver(intr_.object_proto, cle, true).present;
+               trouver(intr_.string_proto, cle, true).present;
     } else if (o.is_object()) {
       encore = trouver(o.as_obj(), cle, true).present;
     } else {
-      encore = trouver(intr_.object_proto, cle, true).present;
+      encore = trouver(prototype_primitif(intr_, o), cle, true).present;
     }
   }
   pile_[sp_ - 1] = Value::number(i + 1);   // plus rien n'alloue : le curseur avance
@@ -1747,10 +1863,16 @@ Step Vm::executer(Op op) {
       // o -> : un maillon de nature OBJET au-dessus du courant (§5.4).
       const Value o = pile_[sp_ - 1];
       if (o.is_nullish()) return lever(ErrorKind::TypeError, u"`with` sur " + decrire(o));
-      // ⚠️ RETIRÉ PAR LA PHASE B : ToObject d'une primitive exige ses
-      // enveloppes (String, Number, Boolean) ; refus NOMMÉ et temporaire.
-      if (!o.is_object()) return lever(ErrorKind::TypeError, u"`with` sur une primitive arrive avec les enveloppes (phase B)");
-      Env* e = heap_.new_env(EnvKind::With, o.as_obj(), f.env);
+      // ToObject (ES5.1 §12.10 étape 2) : une primitive est ENVELOPPÉE. Un
+      // refus du tas tombe avant tout effet : rejouable.
+      Obj* cible = nullptr;
+      if (o.is_object()) {
+        cible = o.as_obj();
+      } else {
+        cible = envelopper(o);
+        if (cible == nullptr) return refus_du_tas();
+      }
+      Env* e = heap_.new_env(EnvKind::With, cible, f.env);
       if (e == nullptr) return refus_du_tas();
       f.env = e;
       --sp_;

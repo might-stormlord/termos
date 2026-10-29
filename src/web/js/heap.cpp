@@ -171,6 +171,12 @@ void Heap::detruire(Cell* c) {
       delete a;
       break;
     }
+    case CellKind::Box: {
+      Box* b = static_cast<Box*>(c);
+      octets += b->props_.capacity() * sizeof(Property) + b->index_.capacity() * sizeof(uint32_t);
+      delete b;
+      break;
+    }
     case CellKind::Chunk: {
       Chunk* k = static_cast<Chunk*>(c);
       // Le montant RETENU au scellement, pas les capacités du moment : c'est
@@ -264,6 +270,20 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
       }
       t.trace(a->env_);
       for (Str* nom : a->mapped_) t.trace(nom);
+      break;
+    }
+    case CellKind::Box: {
+      // La partie Obj, PUIS la valeur primitive : une Box String tient seule
+      // sa chaîne (l'enveloppe de `with ('a' + i)` n'a pas d'autre racine).
+      Box* b = static_cast<Box*>(c);
+      t.trace(b->proto_);
+      for (const Property& p : b->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      t.trace(b->prim_);
       break;
     }
     case CellKind::Chunk: {
@@ -421,6 +441,14 @@ Fun* Heap::new_intrinsic(Obj* prototype, IntrinsicId id) {
   Fun* f = new (mem) Fun(prototype, id);
   enfiler(f, sizeof(Fun));
   return f;
+}
+
+Box* Heap::new_box(Obj* prototype, Value primitive, BoxClass k) {
+  void* mem = allouer(sizeof(Box));
+  if (mem == nullptr) return nullptr;
+  Box* b = new (mem) Box(prototype, primitive, k);
+  enfiler(b, sizeof(Box));
+  return b;
 }
 
 Args* Heap::new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& mapped) {

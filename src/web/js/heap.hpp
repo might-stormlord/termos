@@ -48,7 +48,7 @@ class WeakHolder {
 // mention à son arrivée. Les *_for_tests n'en auront jamais. Tout le reste a
 // le sien : new_string, intern, new_chunk, charge, decharge
 // (Compiler::compile(), Obj), new_object, new_array, new_env, new_function,
-// new_intrinsic, new_arguments, pressure, Execution,
+// new_intrinsic, new_arguments, new_box, pressure, Execution,
 // add/remove_root_source (la machine, tâche 7), collect_when_idle
 // (Vm::collecter_au_repos(), pour Vm::eval() : avant de compiler, puis pour
 // recompiler ou rejouer la remontée après un refus ; WindowHeap s'y ajoutera
@@ -82,6 +82,10 @@ class Heap {
   // l'indice i lie dans `env`, ou nullptr. Le vecteur est CHARGÉ à sa
   // capacité, et déchargé par detruire().
   [[nodiscard]] Args* new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& mapped);
+  // UNE BOX (§6.2). ⚠️ Le prototype est un PARAMÈTRE, et la signature diverge de
+  // la spec (§10 : `new_box(Value prim, BoxClass k)`) : le tas ne connaît pas
+  // les intrinsèques -- ils appartiennent à la Vm, comme pour new_object().
+  [[nodiscard]] Box* new_box(Obj* prototype, Value primitive, BoxClass k);
   // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les quatre vecteurs
   // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
   // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.
