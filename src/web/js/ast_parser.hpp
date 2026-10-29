@@ -12,14 +12,13 @@
 #include <string_view>
 #include "web/engine/interrupt.hpp"
 #include "web/js/ast.hpp"
+#include "web/js/bornes.hpp"
 #include "web/js/lexer.hpp"
 
 namespace sshos::web::js {
 
-// ⚠️ NON MESURÉE (§16.1). La même valeur, et le même esprit, que
-// TreeBuilder::kMaxProfondeur. Elle borne aussi la profondeur JSON (phase B)
-// et l'imbrication d'un motif (satellite R1).
-inline constexpr size_t kMaxNestingDepth = 256;
+// kMaxNestingDepth (256) vit dans web/js/bornes.hpp : la MÊME borne pour
+// l'analyseur de script, JSON (phase B) et l'imbrication d'un motif (satellite R1).
 
 struct ParseError {
   std::u16string message;       // en français, NOMMÉ : il devient une rangée visible
