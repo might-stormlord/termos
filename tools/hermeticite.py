@@ -25,12 +25,29 @@ import tempfile
 # jusqu'à ce que la commande passe, une inclusion ne se relâche pas.
 AUTORISE = {
     "web/js": [r"^src/web/js/", r"^src/web/engine/interrupt\.hpp$"],
+    # SATELLITE R1 : la FEUILLE. Une liste d'inclusion ancrée, fichier par fichier.
+    "web/js/regex": [r"^src/web/js/regex/", r"^src/web/js/bornes\.hpp$", r"^src/web/js/number\.hpp$",
+                     r"^src/web/js/casse\.hpp$", r"^src/web/js/case_table\.hpp$",
+                     r"^src/web/engine/interrupt\.hpp$"],
     # url.hpp : il arrive par document.hpp, que host.hpp inclut ; web/url est
     # une feuille de type-valeur. web/bind N'A PAS le droit de l'inclure
     # DIRECTEMENT (couches.py) -- la division du travail, pas une contradiction.
     "web/bind": [r"^src/web/js/", r"^src/web/bind/", r"^src/web/dom/",
                  r"^src/web/url/url\.hpp$", r"^src/web/engine/interrupt\.hpp$"],
 }
+
+
+def sous_modules_non_declares(racine):
+    """⚠️ verifier() globe src/<module>/*.cpp NON récursivement : un .cpp d'un
+    sous-répertoire n'était mesuré par RIEN (satellite R1). Tout sous-répertoire
+    de web/js ou web/bind qui porte un .cpp doit être un module de AUTORISE."""
+    out = []
+    for m in ("web/js", "web/bind"):
+        for d in sorted(glob.glob(os.path.join(racine, "src", m, "*", ""))):
+            rel = os.path.relpath(d, os.path.join(racine, "src")).replace(os.sep, "/").rstrip("/")
+            if glob.glob(os.path.join(d, "*.cpp")) and rel not in AUTORISE:
+                out.append(rel)
+    return out
 
 
 def deps(racine, cpp):
@@ -93,22 +110,38 @@ def essai():
     Code de sortie : 0 = l'épreuve a réussi, non nul = l'outil est cassé."""
     racine = tempfile.mkdtemp(dir="/var/tmp", prefix="hermeticite-essai-")
     try:
-        for d in ("src/web/dom", "src/web/js", "src/web/bind", "src/web/engine"):
+        for d in ("src/web/dom", "src/web/js", "src/web/js/regex", "src/web/bind", "src/web/engine"):
             os.makedirs(os.path.join(racine, d))
-        for h in ("web/dom/host.hpp", "web/engine/interrupt.hpp"):
+        for h in ("web/dom/host.hpp", "web/engine/interrupt.hpp", "web/js/heap.hpp", "web/js/casse.hpp"):
             open(os.path.join(racine, "src", h), "w").close()
         with open(os.path.join(racine, "src/web/js/a.cpp"), "w") as f:
             f.write('#include "web/js/../dom/host.hpp"\n')
         with open(os.path.join(racine, "src/web/js/b.cpp"), "w") as f:
             f.write('#include "web/engine/interrupt.hpp"\n')
+        # SATELLITE R1 : la feuille. c.cpp atteint la machine (doit ressortir),
+        # d.cpp ne prend que casse.hpp (doit passer).
+        with open(os.path.join(racine, "src/web/js/regex/c.cpp"), "w") as f:
+            f.write('#include "web/js/heap.hpp"\n')
+        with open(os.path.join(racine, "src/web/js/regex/d.cpp"), "w") as f:
+            f.write('#include "web/js/casse.hpp"\n')
         import io
         import contextlib
         sortie = io.StringIO()
         with contextlib.redirect_stdout(sortie):
             rc_js = verifier(racine, "web/js")
             rc_bind = verifier(racine, "web/bind")
+            rc_rx = verifier(racine, "web/js/regex")
         texte = sortie.getvalue()
         ok = True
+        if rc_rx != 1:
+            print("ECHEC DE L'EPREUVE : web/js/regex rend %d, attendu 1" % rc_rx)
+            ok = False
+        if "c.cpp atteint" not in texte:
+            print("ECHEC DE L'EPREUVE : c.cpp (web/js/heap.hpp) n'est PAS ressorti")
+            ok = False
+        if "d.cpp atteint" in texte:
+            print("ECHEC DE L'EPREUVE : d.cpp (casse.hpp seul) refuse A TORT")
+            ok = False
         if rc_js != 1:
             print("ECHEC DE L'EPREUVE : web/js rend %d, attendu 1" % rc_js)
             ok = False
@@ -139,6 +172,18 @@ def essai():
         if rc_bind != 2:
             print("ECHEC DE L'EPREUVE : web/bind sans .cpp rend %d, attendu 2" % rc_bind)
             ok = False
+        # SATELLITE R1 : la garde des sous-repertoires. Un src/web/js/autre/e.cpp,
+        # sans module dans AUTORISE, doit faire rendre main() non nul en le nommant.
+        os.makedirs(os.path.join(racine, "src/web/js/autre"))
+        with open(os.path.join(racine, "src/web/js/autre/e.cpp"), "w") as f:
+            f.write("")
+        sortie2 = io.StringIO()
+        with contextlib.redirect_stdout(sortie2):
+            rc_main = main(["--racine", racine])
+        if rc_main == 0 or "src/web/js/autre" not in sortie2.getvalue():
+            print("ECHEC DE L'EPREUVE : un sous-repertoire non declare (web/js/autre) ne fait pas "
+                  "rendre main() non nul en le nommant (rc=%d)" % rc_main)
+            ok = False
         if not ok:
             print(texte)
             return 1
@@ -148,14 +193,19 @@ def essai():
         shutil.rmtree(racine, ignore_errors=True)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--racine", default=".", help="racine du depot")
     ap.add_argument("--module", choices=sorted(AUTORISE), help="un seul module")
     ap.add_argument("--essai", action="store_true", help="l'epreuve sur un arbre-temoin")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.essai:
         return essai()
+    orphelins = sous_modules_non_declares(a.racine)
+    for o in orphelins:
+        print("NON MESURE : src/%s porte des .cpp sans module dans AUTORISE" % o)
+    if orphelins:
+        return 1
     modules = [a.module] if a.module else [
         m for m in sorted(AUTORISE)
         if glob.glob(os.path.join(a.racine, "src", m, "*.cpp"))]

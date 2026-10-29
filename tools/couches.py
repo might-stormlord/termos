@@ -172,6 +172,12 @@ def couche(chemin_relatif):
     leurs échanges mutuels, et c'est cette couche unique que la vérification
     du 21 août 2026 désigne."""
     parts = chemin_relatif.split("/")
+    # SATELLITE R1 : web/js/regex est la FEUILLE du satellite RegExp (trois
+    # segments). ⚠️ AVANT la règle des deux segments : sinon web/js/regex/x.cpp
+    # tombe dans "web/js", et scan() JETTE ses arêtes vers web/js (même couche) --
+    # la feuille pourrait inclure la machine sans que rien ne sonne.
+    if len(parts) > 2 and parts[0] == "web" and parts[1] == "js" and parts[2] == "regex":
+        return "web/js/regex"
     if parts[0] == "web" and len(parts) > 1:
         return "web/" + parts[1]
     if parts[0] == "apps" and len(parts) > 1 and parts[1] == "browser":
@@ -266,11 +272,22 @@ def _js_interdit(a, b):
     inclus QUE par web/bind. La seconde clause porte la MOITIÉ INVERSE
     (web/dom, web/html, web/paint, web/text -> web/js) : aucune paire n'est
     nécessaire."""
-    if a == "web/js" and b.startswith("web/") and b != "web/engine":
+    # SATELLITE R1 : web/js a le droit d'inclure sa feuille web/js/regex ; la
+    # feuille n'est pas « web/js » pour la seconde clause, elle a sa règle.
+    if a == "web/js" and b.startswith("web/") and b not in ("web/engine", "web/js/regex"):
         return True
     # ⚠️ I1 : la couche de tests "tests/web_js" N'EST PAS visée -- elle inclut
     # web/js LÉGITIMEMENT (c'est sa raison d'être) et a sa règle propre.
-    return b == "web/js" and a != "web/bind" and not a.startswith("tests/")
+    return b == "web/js" and a not in ("web/bind", "web/js/regex") and not a.startswith("tests/")
+
+
+def _regex_interdit(a, b):
+    """§25.1 : web/js/regex est une FEUILLE -- de web/, elle ne voit que trois
+    en-têtes de web/js et interrupt.hpp (EN_TETES) ; et seul web/js l'inclut
+    (web/bind passe par la façade, les tests aussi : _test_js_interdit)."""
+    if a == "web/js/regex" and b.startswith("web/") and b not in ("web/js", "web/engine"):
+        return True
+    return b == "web/js/regex" and a != "web/js"
 
 
 def _bind_interdit(a, b):
@@ -319,6 +336,8 @@ def _test_js_interdit(a, b):
 EN_TETES[("web/js", "web/engine")] = {"web/engine/interrupt.hpp"}
 EN_TETES[("web/bind", "web/engine")] = {"web/engine/interrupt.hpp"}
 EN_TETES[("tests/web_js", "web/engine")] = {"web/engine/interrupt.hpp"}
+EN_TETES[("web/js/regex", "web/js")] = {"web/js/bornes.hpp", "web/js/number.hpp", "web/js/casse.hpp"}
+EN_TETES[("web/js/regex", "web/engine")] = {"web/engine/interrupt.hpp"}
 
 
 def refus(aretes):
@@ -351,7 +370,8 @@ def refus(aretes):
         elif _browser_interdit(a, b):
             out.append((f, a, b, inc, "arete interdite"))
         elif (_js_interdit(a, b) or _bind_interdit(a, b) or _hors_web_interdit(a, b)
-              or _daemon_interdit(a, b) or _test_js_interdit(a, b)):
+              or _daemon_interdit(a, b) or _test_js_interdit(a, b)
+              or _regex_interdit(a, b)):
             out.append((f, a, b, inc, "arete interdite"))
         elif (a, b) in EN_TETES and inc not in EN_TETES[(a, b)]:
             out.append((f, a, b, inc, "en-tete hors table (R-C1)"))
@@ -447,6 +467,15 @@ def essai():
          "arete interdite"),
         ("tests/test_web_js_x.cpp", "tests/web_js", "web/engine", "web/engine/page.hpp",
          "en-tete hors table (R-C1)"),
+        # SATELLITE R1 : web/js/regex est une FEUILLE (§25.1). Elle n'inclut, de
+        # web/js, que bornes.hpp, number.hpp et casse.hpp -- jamais la machine.
+        ("src/web/js/regex/faux.cpp", "web/js/regex", "web/js", "web/js/vm.hpp",
+         "en-tete hors table (R-C1)"),
+        ("src/web/js/regex/faux.cpp", "web/js/regex", "web/dom", "web/dom/document.hpp",
+         "arete interdite"),
+        # ... et elle n'est incluse QUE par web/js (le pont passe par web/js/js.hpp).
+        ("src/web/bind/faux.cpp", "web/bind", "web/js/regex", "web/js/regex/regex.hpp",
+         "arete interdite"),
     ]
     negatifs = [
         # LES DEUX FEUILLES DE web/engine, nommables depuis l'arbre.
@@ -471,6 +500,12 @@ def essai():
         ("tests/test_web_js_x.cpp", "tests/web_js", "web/js", "web/js/js.hpp"),
         ("tests/test_web_js_x.cpp", "tests/web_js", "web/engine",
          "web/engine/interrupt.hpp"),
+        # SATELLITE R1 : la feuille a le droit de ses trois en-tetes et d'interrupt.hpp,
+        # et web/js a le droit d'inclure sa feuille.
+        ("src/web/js/regex/vrai.cpp", "web/js/regex", "web/js", "web/js/casse.hpp"),
+        ("src/web/js/regex/vrai.cpp", "web/js/regex", "web/js", "web/js/bornes.hpp"),
+        ("src/web/js/regex/vrai.cpp", "web/js/regex", "web/engine", "web/engine/interrupt.hpp"),
+        ("src/web/js/vrai.cpp", "web/js", "web/js/regex", "web/js/regex/regex.hpp"),
     ]
     v = refus([(f, a, b, inc) for f, a, b, inc, _ in positifs])
     if len(v) != len(positifs):
@@ -505,9 +540,14 @@ def essai_disque():
     racine = tempfile.mkdtemp(dir="/var/tmp", prefix="couches-essai-")
     try:
         os.makedirs(os.path.join(racine, "src/web/js"))
+        os.makedirs(os.path.join(racine, "src/web/js/regex"))
         os.makedirs(os.path.join(racine, "tests"))
         with open(os.path.join(racine, "src/web/js/faux.cpp"), "w") as f:
             f.write('#include "web/js/../dom/host.hpp"\n')
+        # SATELLITE R1 : le temoin qui traverse scan(), seul capable de prouver
+        # le correctif de couche() (un tuple en memoire porte deja sa couche).
+        with open(os.path.join(racine, "src/web/js/regex/faux.cpp"), "w") as f:
+            f.write('#include "web/js/heap.hpp"\n')
         with open(os.path.join(racine, "tests/test_web_js_faux.cpp"), "w") as f:
             f.write('#include "web/dom/document.hpp"\n')
         aretes, _n = scan(racine)
@@ -515,7 +555,7 @@ def essai_disque():
         # ⚠️ scan() rend les chemins de src/ RELATIFS À src/ ("web/js/faux.cpp",
         # le format historique de la sortie --strict) et ceux de tests/
         # relatifs à la RACINE. Le brief écrivait "src/web/js/faux.cpp" : faux.
-        attendus = {"web/js/faux.cpp", "tests/test_web_js_faux.cpp"}
+        attendus = {"web/js/faux.cpp", "tests/test_web_js_faux.cpp", "web/js/regex/faux.cpp"}
         trouves = {f for f, *_r in v}
         if trouves != attendus:
             print("ECHEC DE L'EPREUVE SUR DISQUE : attendu %s, obtenu %s"
