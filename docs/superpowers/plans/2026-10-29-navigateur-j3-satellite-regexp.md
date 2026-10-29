@@ -45,10 +45,11 @@ retélécharge la même page.
 **Le code de ce plan a été ÉPROUVÉ, pas seulement écrit.** Le compilateur de motifs (R1), la machine
 (R2) et la casse (R3) ci-dessous ont été compilés dans `/var/tmp/regexp-plan/m/` sous
 `-Wall -Wextra -Wpedantic -Werror`, puis : (1) les cas de `tests/test_web_js_regex.cpp` donnés ici
-passent tous sous ASan/UBSan `-O0` contre ce code (19 cas, ~10 s) ; (2) un différentiel contre Node
+passent tous sous ASan/UBSan `-O0` contre ce code (~10 s) ; (2) un différentiel contre Node
 v20.20.0 sur 559 couples (motif, sujet), drapeaux `""`, `m` et `i`, rend **0 écart d'appariement** —
-les seuls écarts sont les 13 motifs que la grammaire STRICTE d'ES5.1 refuse et que Node accepte par
-l'annexe B (décision contestée n° 9) ; (3) deux mutations de `LookEnd` (troncature retirée, journal
+et, depuis la décision du contrôleur sur l'annexe B (n° 9), un second différentiel de 2 040 couples
+visant les extensions (les 13 motifs que la grammaire stricte refusait, et 47 autres) rend lui aussi
+**0 écart** ; au total **2 599 couples, 0 écart**, et les 21 cas de la feuille passent sous ASan ; (3) deux mutations de `LookEnd` (troncature retirée, journal
 jeté) font rougir les cas qui les visent. La table de casse de cet essai venait de Node, pas de la
 tâche 10b : **les cas de R3 doivent être revus au rouge contre la vraie table** (Unicode 15.1.0).
 ⚠️ **Ce qui n'a PAS été éprouvé** : tout ce qui touche `web/js` hors de la feuille (R4a, R4b, R5) —
@@ -170,24 +171,31 @@ Le reste est porté tel quel, chaque décision à sa tâche.
    `test_web_js*.cpp`). ⚠️ Mais O6 ne voit **pas** les instructions de motif (`RxOp`) : la même
    classe de défaut (« une branche, jamais émise ») y est fermée par un cas propre,
    `web_js_regex_every_instruction_is_reached` (R3), qui **nomme** chaque instruction jamais
-   exécutée. (b) O6 exclut du corpus « `o6` et `fuzz` » (l.3797) : le fuzz du satellite s'appelle
-   `tests/test_web_js_regex_fuzz.cpp`, et R6a vérifie que l'exclusion est bien **par sous-chaîne**.
+   exécutée. (b) O6 exclut des fichiers de son corpus. **Décision du contrôleur : par NOM DE FICHIER EXACT**,
+   une liste FERMÉE écrite dans le cas O6 (plan B, tâche 16) : `test_web_js_o6.cpp`,
+   `test_web_js_fuzz.cpp` et `tests/test_web_js_regex_fuzz.cpp`. R6a ajoute ce dernier nom à la liste
+   si 16 est déjà livrée.
    (c) Le fuzz ne dépend pas de 17a : R6a, avant 12c.
-9. **QUESTION OUVERTE, tranchée PROVISOIREMENT : grammaire stricte d'ES5.1 ou extensions de
-   l'annexe B ?** La revue (l.557) l'a laissée ouverte, non chiffrée. **Chiffrée ici** : sur les 80
+9. **TRANCHÉE PAR LE CONTRÔLEUR (29 octobre 2026) : les EXTENSIONS DE L'ANNEXE B, sur le modèle
+   d'ES2015 B.1.4** — échappement d'identité de tout caractère sauf `c` (`\$`, `\-`, `\/`…) ;
+   `{`, `}` et `]` littéraux quand ils n'ouvrent ni un quantificateur ni une classe (mais `{2}` en
+   tête d'atome reste une erreur, InvalidBracedQuantifier) ; échappements octaux hérités (`\0`…`\377`)
+   et `\c` hérité (`\c` sans lettre = un `\` littéral ; `[\c1]`, `[\c_]` dans une classe) ; `\8`,
+   `\9` et les rétro-références hors plage lus comme des échappements (octal ou identité) ;
+   `(?=…)` et `(?!…)` quantifiables ; dans une classe, `\B` = « B », `\1` octal, et une plage dont
+   un bout est un ensemble (`[\d-z]`) = l'union des deux et du `-`. **Licite** : ES5.1 §16, cité sur
+   place dans `regex_compile.cpp` ; **déclarée** comme extension délibérée au §20 de la spec par
+   17b. Ce n'est pas un quatrième écart. L'historique de la question : La revue (l.557) l'a laissée ouverte, non chiffrée. **Chiffrée ici** : sur les 80
    motifs du premier différentiel, 13 sont refusés par la grammaire stricte (§15.10.1) et acceptés par Node
    (annexe B d'ES2015) : `(?=a)*`, `[\1]`, `[\B]`, `\$`, `\01`, `\2(a)`, `\c`, `\k`, `\u12`, `\x4`,
    `]`, `a{`, `{`. ⚠️ **`\$` en fait partie** : `$` est un IdentifierPart (ES5.1 §7.6), donc
    `IdentityEscape` (« SourceCharacter but not IdentifierPart ») le refuse — or `/\$\{(\w+)\}/` est
    partout dans le web réel. **Et l'extension est LICITE** : ES5.1 §16 — « An implementation may
    extend program syntax and regular expression pattern or flag syntax » (et §2, conformité) ; ce
-   ne serait **pas** un quatrième écart. Ce plan implémente la grammaire **stricte** (la lettre du
-   §11.2 : « ES5.1 §15.10, entière »), parce que la décision n'est pas la sienne ; le changement est
-   **local** (la branche `default` de `echappement_caractere`, les cas `{ } ]` d'`atome`, et la
-   ligne `assertion` de `terme`) et le cas `web_js_regex_refuses_by_name_what_es51_refuses` est le
-   seul à rougir. **À trancher par le contrôleur avant R1 si possible.** (Le `\1`…`\9` du §11.2 est
-   lui aussi plus étroit que la norme : DecimalEscape lit **tout** l'entier ; R1 suit ES5.1 — `\10`
-   est une rétro-référence s'il y a dix groupes, une `SyntaxError` sinon.)
+   ne serait **pas** un quatrième écart. Les 13 motifs apparient désormais **comme Node** (cas
+   `web_js_regex_accepts_the_annex_b_extensions` et `web_js_regex_annex_b_extensions_match_as_browsers_do`).
+   (Le `\1`…`\9` du §11.2 est plus étroit que la norme : DecimalEscape lit **tout** l'entier — `\10`
+   est une rétro-référence s'il y a dix groupes, un échappement octal sinon.)
 10. **S9 — CONFIRMÉE, trois précisions.** (a) **Le cas des 100 000 parenthèses ne prouve PAS la
     borne de profondeur** : 100 000 > `kMaxPatternBytes` (65 536), il est refusé par la **taille**,
     avant toute analyse. La sonde serait aveugle au défaut qu'elle couvre. R1 ajoute 257 niveaux et
@@ -232,13 +240,20 @@ sont livrées. Ordre recommandé (vingt-cinq tâches au total, les huit du satel
 | **R6a** le fuzz du motif, de bout en bout | R5 | avant 16 : O6 voit alors toutes les intrinsèques RegExp |
 | **R6b** test262 §15.10, le banc, la clôture du satellite | 17a (le harnais), R6a | avant 17b, qui clôt la phase en voyant le satellite |
 
-⚠️ **Ce que 17b doit savoir** (son texte l'ignore — incohérences n° 4 et 5 ci-dessous) : à sa
-date, les formes à motif ne sont **plus** des refus nommés, `canonicaliser` n'est **plus** une
-orpheline, et ses commandes `nm` doivent couvrir `src/web/js/regex/*.o`. R6b écrit ces lignes.
+⚠️ **17b s'exécute APRÈS R6b** (le plan B le dit désormais en tête, avec cet ordre) : à sa date,
+les formes à motif ne sont plus des refus nommés, `canonicaliser` n'est plus une orpheline, ses
+commandes `nm` couvrent `src/web/js/regex/*.o` (`find`), et elle fait les retouches de spec du
+satellite (incohérences n° 4 et 5, corrigées dans le plan B).
 
 ---
 
-## Incohérences relevées dans le plan B (signalées, PAS corrigées — le contrôleur tranche)
+## Incohérences relevées dans le plan B — CORRIGÉES dans le plan B (décisions du contrôleur, 29 octobre 2026)
+
+(1) `#include <cstdint>` ajouté ; (2) le cas supprimé, le refus marqué « ⚠️ RETIRÉ PAR R5
+(satellite) » ; (3) la promesse réécrite tâche par tâche ; (4) 17b après R6b, liste des orphelines et
+retouches de spec du satellite ; (5) `find … -name '*.o'` avec garde de non-vacuité ; (6) la
+troisième raison admise dans `ATTENTES.txt` ; (7) l'exclusion d'O6 par nom de fichier exact, liste
+fermée. Le relevé d'origine :
 
 1. **`casse.hpp` (10b, l.729-760) ne compile pas** : `enum class Casse : uint8_t` sans `<cstdint>`.
    Preuve : l'en-tête extrait tel quel dans `/var/tmp/regexp-plan/t/web/js/casse.hpp`, puis
@@ -302,9 +317,9 @@ aucune souche, l'amorce ne lit aucun nom global). Neuves pour le satellite :
   `bornes.hpp`, déclarées NON MESURÉES.
 - **Aucun cas n'épuise le budget PAR DÉFAUT** (décision n° 5) : un cas qui vise le budget passe un
   budget réduit (paramètre de `regex_search`, ou `Vm::set_regex_step_budget_for_tests`).
-- **La grammaire est la STRICTE d'ES5.1 §15.10.1** jusqu'à décision contraire du contrôleur
-  (décision n° 9). Toute extension serait une décision écrite, jamais un relâchement silencieux d'un
-  cas.
+- **La grammaire est celle d'ES5.1 §15.10.1 ÉTENDUE par l'annexe B d'ES2015 (B.1.4)**, décision du
+  contrôleur (n° 9), licite par ES5.1 §16. Chaque point d'extension porte « ANNEXE B » en
+  commentaire ; aucune autre extension sans décision écrite.
 - **ES5.1, pas ES2015.** Là où une édition postérieure diffère (neuf endroits relevés dans les cas
   de R4a et R4b), le cas suit ES5.1 **et le dit en commentaire** : sinon le premier lecteur muni de
   Node le « corrigera ».
@@ -792,20 +807,41 @@ TEST(web_js_regex_compiles_the_es51_grammar) {
     }
 }
 
-// La grammaire STRICTE d'ES5.1 §15.10.1 (pas l'annexe B d'ES2015) : chacun est
-// une SyntaxError NOMMÉE -- jamais un plantage, jamais un motif « au mieux ».
-TEST(web_js_regex_refuses_by_name_what_es51_refuses) {
-  for (const char16_t* m : {u"(", u")", u"a)", u"[", u"[a", u"]", u"{", u"}", u"a{", u"a{1", u"a{,2}", u"*", u"+a", u"?",
-                            u"a**", u"a+*", u"^*", u"$+", u"\\b*", u"(?=a)*", u"(?!a){2}", u"(?<a)", u"(?a)", u"\\",
-                            u"\\c", u"\\c1", u"\\x4", u"\\xg0", u"\\u12", u"\\u12g4", u"\\k", u"\\a", u"\\_", u"\\01",
-                            u"a{2,1}", u"(a)\\2", u"[b-a]", u"[\\d-z]", u"[a-\\w]", u"[\\B]", u"[\\1]", u"\\$"})
+// LES EXTENSIONS DE L'ANNEXE B (ES2015 B.1.4), LICITES par ES5.1 §16 (décision
+// du contrôleur) : les 13 motifs que la grammaire stricte refusait et que les
+// navigateurs acceptent, et leur sens -- lu sur le programme.
+TEST(web_js_regex_accepts_the_annex_b_extensions) {
+  for (const char16_t* m : {u"(?=a)*", u"[\\1]", u"[\\B]", u"\\$", u"\\01", u"\\2(a)", u"\\c", u"\\k", u"\\u12",
+                            u"\\x4", u"]", u"a{", u"{", u"}", u"a{,2}", u"a{1", u"\\8", u"\\_", u"\\a", u"[\\d-z]",
+                            u"[a-\\w]", u"(?!a){2}", u"\\c1", u"[\\c_]", u"(a)\\2"})
+    if (compile_txt(m) != "OK") {
+      std::printf("    refusé à tort : %s -> %s\n", u8(m).c_str(), compile_txt(m).c_str());
+      CHECK(false);
+    }
+  CHECK_EQ(dis(u"\\$"), std::string("0 Char $\n1 Match\n"));                      // IdentityEscape : tout sauf `c`
+  CHECK_EQ(dis(u"\\2(a)"), std::string("0 Char \\u0002\n1 Save 2\n2 Char a\n3 Save 3\n4 Match\n"));   // UN groupe : octal
+  CHECK_EQ(dis(u"\\08"), std::string("0 Char \\u0000\n1 Char 8\n2 Match\n"));
+  CHECK_EQ(dis(u"\\8"), std::string("0 Char 8\n1 Match\n"));
+  CHECK_EQ(dis(u"[\\1\\B]"), std::string("0 Class [\\u0001B]\n1 Match\n"));          // dans une classe : jamais une rétro-référence
+  CHECK_EQ(dis(u"[\\d-z]"), std::string("0 Class [\\u002D0-9z]\n1 Match\n"));          // ensemble - caractère : l'UNION et `-`
+  CHECK_EQ(dis(u"\\c"), std::string("0 Char \\u005C\n1 Char c\n2 Match\n"));          // `\c` sans lettre : un `\` littéral
+  CHECK_EQ(dis(u"\\x4"), std::string("0 Char x\n1 Char 4\n2 Match\n"));
+  CHECK_EQ(dis(u"a{,2}"), std::string("0 Char a\n1 Char {\n2 Char ,\n3 Char 2\n4 Char }\n5 Match\n"));
+  CHECK_EQ(dis(u"]}"), std::string("0 Char \\u005D\n1 Char }\n2 Match\n"));
+}
+
+// Ce que MÊME l'annexe B refuse : chacun est une SyntaxError NOMMÉE -- jamais un
+// plantage, jamais un motif « au mieux ».
+TEST(web_js_regex_refuses_by_name_what_even_annex_b_refuses) {
+  for (const char16_t* m : {u"(", u")", u"a)", u"[", u"[a", u"*", u"+a", u"?", u"a**", u"a+*", u"^*", u"$+",
+                            u"\\b*", u"(?<a)", u"(?a)", u"\\", u"a{2,1}", u"[b-a]", u"{2}", u"a{1}{2}"})
     if (compile_txt(m).rfind("SyntaxError: ", 0) != 0) {
       std::printf("    accepté à tort : %s\n", utf8(m).c_str());
       CHECK(false);
     }
   CHECK_EQ(compile_txt(u"a{2,1}"), std::string("SyntaxError: quantificateur à l'envers ({n,m} avec m < n) (position 6)"));
   CHECK_EQ(compile_txt(u"[b-a]"), std::string("SyntaxError: plage de classe à l'envers (position 4)"));
-  CHECK_EQ(compile_txt(u"(a)\\2"), std::string("SyntaxError: rétro-référence \\2 vers un groupe qui n'existe pas (position 5)"));
+  CHECK_EQ(compile_txt(u"{2}"), std::string("SyntaxError: quantificateur sans rien à répéter (position 0)"));
 }
 
 TEST(web_js_regex_flags_are_g_and_m_and_nothing_else) {
@@ -893,16 +929,17 @@ TEST(web_js_regex_compilation_yields_to_a_stop) {
 }
 ```
 
-  (⚠️ `\\$` est dans la liste des refus : c'est la décision n° 9, provisoire. Si le contrôleur tranche
-  pour l'annexe B, ce cas et la branche `default` d'`echappement_caractere` changent ensemble.)
+  (Les extensions de l'annexe B — décision n° 9 — ont leur cas propre ; les attendus de désassemblage
+  et d'appariement ont été rejoués contre le code ci-dessous, et les appariements contre Node.)
 - [ ] **Step 6 : rouge** (la compilation échoue : `regex.hpp` n'existe pas — c'est le rouge).
 - [ ] **Step 7 : implémenter.** `bornes.hpp` ; `ast_parser.hpp` : retirer
   `inline constexpr size_t kMaxNestingDepth = 256;` (l.22) et inclure `web/js/bornes.hpp` — la suite
   de la phase A doit rester verte **sans autre changement** (c'est la preuve que la constante est la
   même) ; `regex.hpp` ; puis `regex.cpp` et `regex_compile.cpp`, ENTIERS — chaque piège y est
   commenté (la taille AVANT l'analyse ; la profondeur vérifiée AVANT de descendre ; les sauts
-  RELATIFS et l'insertion du préfixe d'un quantificateur DEVANT son atome ; la rétro-référence
-  vérifiée À LA FIN ; `ClassEscape` distinct d'`AtomEscape` ; la classe triée et fusionnée ; `\s` par
+  RELATIFS et l'insertion du préfixe d'un quantificateur DEVANT son atome ; les groupes
+  COMPTÉS AVANT l'analyse — une rétro-référence hors plage est, par l'annexe B, un échappement octal
+  ou d'identité ; chaque extension de l'annexe B marquée « ANNEXE B », citant ES5.1 §16 ; `ClassEscape` distinct d'`AtomEscape` ; la classe triée et fusionnée ; `\s` par
   `est_blanc` ; la saturation des `{n,m}` ; le refus temporaire du drapeau `i`) :
 
 ```cpp
@@ -996,12 +1033,6 @@ int valeur_hexa(int c) {
   if (c >= u'A' && c <= u'F') return c - u'A' + 10;
   return -1;
 }
-// IdentifierPart d'ES5.1 (§7.6), APPROCHÉ comme le lexeur (lexer.cpp:61-67) :
-// lettres ASCII, chiffres, `$`, `_`, et tout non-ASCII qui n'est ni blanc ni fin de ligne.
-bool partie_identifiant(char16_t c) {
-  if ((c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || est_chiffre(c) || c == u'$' || c == u'_') return true;
-  return c >= 0x80 && !est_blanc(c);
-}
 
 // Les ensembles des échappements de classe (§15.10.2.12), en plages triées.
 void plages_de(char16_t e, std::vector<RxPlage>& out) {
@@ -1025,6 +1056,30 @@ void plages_de(char16_t e, std::vector<RxPlage>& out) {
     d = p.fin + 1u;
   }
   if (d <= 0xFFFF) out.push_back({static_cast<char16_t>(d), u'\xFFFF'});
+}
+
+// L'EXTENSION DE L'ANNEXE B (ES2015 B.1.4), LICITE en ES5.1 : « An implementation
+// may extend program syntax and regular expression pattern or flag syntax » (ES5.1
+// §16, et §2). Décision du contrôleur, 29 octobre 2026 : le web réel écrit `\$`,
+// `/{/`, `/]/`, `\1` sans groupe, et tous les navigateurs l'acceptent. Ce n'est
+// PAS un écart (§20.1) : c'est une extension DÉCLARÉE (§20, ajoutée en 17b).
+// Les points d'extension sont marqués « ANNEXE B » ci-dessous ; tout le reste
+// est la grammaire d'ES5.1 §15.10.1.
+
+// NcapturingParens AVANT l'analyse : `\2` est une rétro-référence ssi le motif
+// ENTIER a au moins deux groupes (annexe B : sinon un échappement octal), et le
+// groupe peut venir APRÈS (`\1(a)`). Une passe qui saute échappements et classes.
+uint32_t compter_groupes(std::u16string_view m) {
+  uint32_t n = 0;
+  bool classe = false;
+  for (size_t i = 0; i < m.size(); ++i) {
+    const char16_t c = m[i];
+    if (c == u'\\') { ++i; continue; }
+    if (classe) { if (c == u']') classe = false; continue; }
+    if (c == u'[') classe = true;
+    else if (c == u'(' && !(i + 1 < m.size() && m[i + 1] == u'?')) ++n;
+  }
+  return n;
 }
 
 class AnalyseMotif {
@@ -1054,14 +1109,19 @@ class AnalyseMotif {
   bool alternative();
   bool terme();
   // L'atome ; `simple` : une seule instruction à un caractère (course possible) ;
-  // `assertion` : non quantifiable (^ $ \b \B (?= (?!).
+  // `assertion` : non quantifiable (^ $ \b \B -- ANNEXE B : (?= et (?! le sont).
   bool atome(bool& simple, bool& assertion);
   bool echappement(bool& simple, bool& assertion);
   bool classe();
-  // CharacterEscape (§15.10.2.10), le `\` et la lettre déjà vus en ch(0).
-  bool echappement_caractere(char16_t& out);
+  // CharacterEscape (§15.10.2.10, ANNEXE B comprise), ch(0) est l'unité qui suit
+  // le `\`. `classe` : dans une classe, `\c` admet aussi un chiffre et `_`.
+  bool echappement_caractere(char16_t& out, bool classe);
+  // LegacyOctalEscapeSequence (ANNEXE B) : ch(0) est un chiffre octal.
+  char16_t octal_herite();
+  // `{n}`, `{n,}`, `{n,m}` À PARTIR de ch(0) == '{', SANS consommer : la longueur,
+  // ou 0 si ce n'est pas un quantificateur (ANNEXE B : alors `{` est littéral).
+  size_t quantificateur_en_accolades(uint64_t& mn, uint64_t& mx) const;
   bool quantificateur(uint32_t debut, bool simple, uint32_t paren_index);
-  bool lire_nombre(uint64_t& n);   // DecimalDigits, SATURÉ (jamais d'enroulement)
 
   std::u16string_view m_;
   size_t i_ = 0;
@@ -1071,17 +1131,41 @@ class AnalyseMotif {
   bool interrompu_ = false;
   size_t profondeur_ = 0;
   uint32_t groupes_ = 0;
-  uint64_t retro_max_ = 0;
+  uint32_t total_groupes_ = 0;   // compter_groupes(), AVANT l'analyse
 };
 
-bool AnalyseMotif::lire_nombre(uint64_t& n) {
-  if (!est_chiffre(ch())) return false;
-  n = 0;
-  while (est_chiffre(ch())) {
-    if (n < (uint64_t(1) << 40)) n = n * 10 + static_cast<uint64_t>(ch() - u'0');   // saturé, l'ordre reste juste
-    avancer();
+size_t AnalyseMotif::quantificateur_en_accolades(uint64_t& mn, uint64_t& mx) const {
+  size_t k = 1;
+  auto nombre = [&](uint64_t& n) {
+    if (!est_chiffre(ch(k))) return false;
+    n = 0;
+    while (est_chiffre(ch(k))) {
+      if (n < (uint64_t(1) << 40)) n = n * 10 + static_cast<uint64_t>(ch(k) - u'0');   // SATURÉ
+      ++k;
+    }
+    return true;
+  };
+  if (!nombre(mn)) return 0;
+  mx = mn;
+  if (ch(k) == u',') {
+    ++k;
+    mx = kRxInfini;
+    if (est_chiffre(ch(k))) nombre(mx);
   }
-  return true;
+  return ch(k) == u'}' ? k + 1 : 0;
+}
+
+char16_t AnalyseMotif::octal_herite() {
+  auto oct = [](int c) { return c >= u'0' && c <= u'7'; };
+  uint32_t v = static_cast<uint32_t>(ch() - u'0');
+  avancer();
+  if (oct(ch())) {
+    const bool trois = v <= 3;
+    v = v * 8 + static_cast<uint32_t>(ch() - u'0');
+    avancer();
+    if (trois && oct(ch())) { v = v * 8 + static_cast<uint32_t>(ch() - u'0'); avancer(); }
+  }
+  return static_cast<char16_t>(v);   // au plus \377 = 255
 }
 
 bool AnalyseMotif::disjonction() {
@@ -1115,7 +1199,10 @@ bool AnalyseMotif::terme() {
   bool simple = false, assertion = false;
   if (!atome(simple, assertion)) return false;
   const int c = ch();
-  if (c != u'*' && c != u'+' && c != u'?' && c != u'{') return true;
+  uint64_t mn = 0, mx = 0;
+  // ANNEXE B : un `{` qui ne forme pas un quantificateur n'en est pas un (il sera
+  // l'atome littéral suivant).
+  if (c != u'*' && c != u'+' && c != u'?' && !(c == u'{' && quantificateur_en_accolades(mn, mx) > 0)) return true;
   if (assertion) return echouer(u"une assertion ne se répète pas");
   return quantificateur(debut, simple, paren_index);
 }
@@ -1127,16 +1214,7 @@ bool AnalyseMotif::quantificateur(uint32_t debut, bool simple, uint32_t paren_in
   else if (c == u'+') { mn = 1; avancer(); }
   else if (c == u'?') { mx = 1; avancer(); }
   else {
-    avancer();   // `{`
-    if (!lire_nombre(mn)) return echouer(u"`{` qui n'ouvre pas un quantificateur");
-    mx = mn;
-    if (ch() == u',') {
-      avancer();
-      mx = kRxInfini;
-      if (est_chiffre(ch())) lire_nombre(mx);
-    }
-    if (ch() != u'}') return echouer(u"quantificateur `{` non fermé");
-    avancer();
+    avancer(quantificateur_en_accolades(mn, mx));   // terme() a vérifié qu'il en est un
     if (mx != kRxInfini && mx < mn) return echouer(u"quantificateur à l'envers ({n,m} avec m < n)");   // §15.10.2.5
   }
   bool gourmand = true;
@@ -1194,7 +1272,8 @@ bool AnalyseMotif::atome(bool& simple, bool& assertion) {
           if (!disjonction()) return false;
           emettre(RxOp::LookEnd);
           p_.code[look].b = static_cast<int32_t>(ici() - look);
-          assertion = true;   // ES5.1 : Assertion, donc NON quantifiable
+          // ANNEXE B (QuantifiableAssertion) : `(?=a)*` est permis -- ni `simple`
+          // ni `assertion` : une répétition générale, que le test du vide borne.
         }
       } else {
         const uint32_t k = ++groupes_;
@@ -1209,7 +1288,16 @@ bool AnalyseMotif::atome(bool& simple, bool& assertion) {
     }
     case u')': return echouer(u"`)` sans `(`");
     case u'*': case u'+': case u'?': return echouer(u"quantificateur sans rien à répéter");
-    case u'{': case u'}': case u']': return echouer(u"`" + std::u16string(1, char16_t(c)) + u"` doit être échappé");
+    case u'{': {
+      // ANNEXE B (InvalidBracedQuantifier) : `{2}` en tête d'atome reste une
+      // erreur ; tout autre `{` est un caractère (ExtendedPatternCharacter).
+      uint64_t mn = 0, mx = 0;
+      if (quantificateur_en_accolades(mn, mx) > 0) return echouer(u"quantificateur sans rien à répéter");
+      avancer();
+      emettre_caractere(u'{');
+      simple = true;
+      return true;
+    }
     default:
       avancer();
       emettre_caractere(static_cast<char16_t>(c));
@@ -1218,7 +1306,7 @@ bool AnalyseMotif::atome(bool& simple, bool& assertion) {
   }
 }
 
-bool AnalyseMotif::echappement_caractere(char16_t& out) {
+bool AnalyseMotif::echappement_caractere(char16_t& out, bool classe) {
   const int c = ch();
   switch (c) {
     case u'f': out = 0x0C; avancer(); return true;
@@ -1228,32 +1316,41 @@ bool AnalyseMotif::echappement_caractere(char16_t& out) {
     case u'v': out = 0x0B; avancer(); return true;
     case u'c': {
       const int l = ch(1);
-      if (!((l >= u'a' && l <= u'z') || (l >= u'A' && l <= u'Z'))) return echouer(u"`\\c` sans lettre de contrôle");
-      out = static_cast<char16_t>(l % 32);
-      avancer(2);
+      const bool lettre = (l >= u'a' && l <= u'z') || (l >= u'A' && l <= u'Z');
+      // ANNEXE B (ClassControlLetter) : dans une classe, un chiffre ou `_` aussi.
+      if (lettre || (classe && (est_chiffre(l) || l == u'_'))) {
+        out = static_cast<char16_t>(l % 32);
+        avancer(2);
+        return true;
+      }
+      // ANNEXE B : `\c` sans lettre est un `\` LITTÉRAL ; le `c` (non consommé)
+      // sera lu comme le caractère suivant.
+      out = u'\\';
       return true;
     }
     case u'x': case u'u': {
       const size_t n = c == u'x' ? 2 : 4;
       uint32_t v = 0;
-      for (size_t k = 1; k <= n; ++k) {
+      bool hexa = true;
+      for (size_t k = 1; k <= n && hexa; ++k) {
         const int h = valeur_hexa(ch(k));
-        if (h < 0) return echouer(c == u'x' ? u"`\\x` sans deux chiffres hexadécimaux" : u"`\\u` sans quatre chiffres hexadécimaux");
-        v = v * 16 + static_cast<uint32_t>(h);
+        if (h < 0) hexa = false; else v = v * 16 + static_cast<uint32_t>(h);
       }
-      out = static_cast<char16_t>(v);
-      avancer(n + 1);
+      if (hexa) { out = static_cast<char16_t>(v); avancer(n + 1); return true; }
+      out = static_cast<char16_t>(c);   // ANNEXE B : `\x4` vaut « x4 »
+      avancer();
       return true;
     }
     default:
       if (c < 0) return echouer(u"`\\` en fin de motif");
-      // IdentityEscape (§15.10.1) : tout SAUF IdentifierPart, plus ZWJ/ZWNJ.
-      if (c == 0x200C || c == 0x200D || !partie_identifiant(static_cast<char16_t>(c))) {
-        out = static_cast<char16_t>(c);
-        avancer();
-        return true;
-      }
-      return echouer(u"échappement inconnu `\\" + std::u16string(1, char16_t(c)) + u"`");
+      // ANNEXE B (LegacyOctalEscapeSequence) : `\0`…`\377` ; `\8` et `\9` sont
+      // des échappements d'identité.
+      if (c >= u'0' && c <= u'7') { out = octal_herite(); return true; }
+      // ANNEXE B (IdentityEscape) : TOUT caractère sauf `c` (traité plus haut).
+      // ES5.1 refusait un IdentifierPart -- dont `$` : `/\$/` était une SyntaxError.
+      out = static_cast<char16_t>(c);
+      avancer();
+      return true;
   }
 }
 
@@ -1261,14 +1358,20 @@ bool AnalyseMotif::echappement(bool& simple, bool& assertion) {
   avancer();   // le `\`
   const int c = ch();
   if (c == u'b' || c == u'B') { avancer(); emettre(c == u'b' ? RxOp::WordB : RxOp::NotWordB); assertion = true; return true; }
-  if (c == u'0' && !est_chiffre(ch(1))) { avancer(); emettre_caractere(0); simple = true; return true; }
-  if (est_chiffre(c)) {
-    if (c == u'0') return echouer(u"`\\0` suivi d'un chiffre");
+  if (c >= u'1' && c <= u'9') {
+    // DecimalEscape : une rétro-référence SI le motif a assez de groupes ; sinon
+    // (ANNEXE B) un échappement octal ou d'identité, relu depuis le même chiffre.
+    size_t k = 0;
     uint64_t n = 0;
-    lire_nombre(n);
-    retro_max_ = std::max(retro_max_, n);    // vérifiée À LA FIN : le groupe peut venir APRÈS
-    emettre(RxOp::Backref, static_cast<uint32_t>(std::min<uint64_t>(n, kRxInfini)));
-    return true;
+    while (est_chiffre(ch(k))) {
+      if (n < (uint64_t(1) << 40)) n = n * 10 + static_cast<uint64_t>(ch(k) - u'0');
+      ++k;
+    }
+    if (n <= total_groupes_) {
+      avancer(k);
+      emettre(RxOp::Backref, static_cast<uint32_t>(n));
+      return true;
+    }
   }
   if (c == u'd' || c == u'D' || c == u's' || c == u'S' || c == u'w' || c == u'W') {
     avancer();
@@ -1283,7 +1386,7 @@ bool AnalyseMotif::echappement(bool& simple, bool& assertion) {
     return true;
   }
   char16_t u = 0;
-  if (!echappement_caractere(u)) return false;
+  if (!echappement_caractere(u, false)) return false;
   emettre_caractere(u);
   simple = true;
   return true;
@@ -1302,20 +1405,16 @@ bool AnalyseMotif::classe() {
     if (c != u'\\') { un = static_cast<char16_t>(c); ok_un = true; avancer(); return true; }
     avancer();
     const int e = ch();
-    // ClassEscape (§15.10.2.19) -- PAS AtomEscape : `\b` y vaut U+0008, `\B` et
-    // une rétro-référence y sont des erreurs (D.2 m20).
+    // ClassEscape (§15.10.2.19) -- PAS AtomEscape : `\b` y vaut U+0008 (D.2 m20).
     if (e == u'b') { un = 0x08; ok_un = true; avancer(); return true; }
-    if (e == u'B') return echouer(u"`\\B` dans une classe");
-    if (est_chiffre(e)) {
-      if (e == u'0' && !est_chiffre(ch(1))) { un = 0; ok_un = true; avancer(); return true; }
-      return echouer(u"rétro-référence dans une classe");
-    }
+    // ANNEXE B : `\B` y vaut « B », et `\1` un échappement OCTAL (jamais une
+    // rétro-référence : ES5.1 en faisait une erreur) -- par echappement_caractere.
     if (e == u'd' || e == u'D' || e == u's' || e == u'S' || e == u'w' || e == u'W') {
       avancer();
       plages_de(static_cast<char16_t>(e), v);
       return true;
     }
-    if (!echappement_caractere(un)) return false;
+    if (!echappement_caractere(un, true)) return false;
     ok_un = true;
     return true;
   };
@@ -1326,10 +1425,17 @@ bool AnalyseMotif::classe() {
     if (ch() == u'-' && ch(1) != u']' && ch(1) >= 0) {
       avancer();
       if (!atome_de_classe(b, un_b)) return false;
-      // CharacterRange (§15.10.2.15) : deux caractères, dans l'ordre.
-      if (!un_a || !un_b) return echouer(u"plage de classe avec un ensemble (`\\d-z`)");
-      if (a > b) return echouer(u"plage de classe à l'envers");
-      v.push_back({a, b});
+      // CharacterRange (§15.10.2.15) : deux caractères, dans l'ordre. ANNEXE B
+      // (CharacterRangeOrUnion) : si un bout est un ENSEMBLE (`[\\d-z]`), c'est
+      // l'union des deux et du `-` -- les plages de l'ensemble sont déjà dans v.
+      if (!un_a || !un_b) {
+        if (un_a) v.push_back({a, a});
+        if (un_b) v.push_back({b, b});
+        v.push_back({u'-', u'-'});
+      } else {
+        if (a > b) return echouer(u"plage de classe à l'envers");
+        v.push_back({a, b});
+      }
     } else if (un_a) {
       v.push_back({a, a});
     }
@@ -1354,13 +1460,10 @@ bool AnalyseMotif::classe() {
 }
 
 RegexCompil AnalyseMotif::programme() {
+  total_groupes_ = compter_groupes(m_);
   if (!disjonction()) return interrompu_ ? RegexCompil::Interrompue : RegexCompil::Syntaxe;
   if (interrompu_) return RegexCompil::Interrompue;
   if (ch() == u')') { echouer(u"`)` sans `(`"); return RegexCompil::Syntaxe; }
-  if (retro_max_ > groupes_) {
-    echouer(u"rétro-référence \\" + ascii16(std::to_string(retro_max_)) + u" vers un groupe qui n'existe pas");
-    return RegexCompil::Syntaxe;
-  }
   emettre(RxOp::Match);
   p_.captures = groupes_;
   return RegexCompil::Ok;
@@ -1434,8 +1537,10 @@ RegexCompil regex_compile(std::u16string_view motif, std::u16string_view drapeau
   (a) déplacer le test de taille de `regex_compile` APRÈS l'analyse : le cas des 100 000 `(` rend
   « imbrication… » au lieu de « motif trop long » — rouge ; (b) retirer `if (++profondeur_ >
   kMaxNestingDepth)` : `web_js_regex_the_group_depth_is_bounded` **doit planter** sous ASan Debug
-  (débordement de pile sur 60 000 niveaux) — le dire, avec la sortie d'ASan ; (c) retirer la
-  vérification finale de `retro_max_` : `(a)\2` est accepté — rouge ; (d) dans `atome_de_classe`,
+  (débordement de pile sur 60 000 niveaux) — le dire, avec la sortie d'ASan ; (c) remplacer `n <= total_groupes_` par `true` dans `echappement` : `\2(a)` devient une
+  rétro-référence, son désassemblage rougit ; (c') retirer le test d'`InvalidBracedQuantifier` dans
+  `atome` : `{2}` est accepté — rouge ; (c'') rendre à la branche `default` d'`echappement_caractere`
+  le refus d'ES5.1 strict : `\$` est refusé — rouge ; (d) dans `atome_de_classe`,
   traiter `\b` comme `echappement` le fait : `[\b]` n'est plus `Class [\u0008]` — rouge ; (e) retirer
   le tri des plages : `[c-ea-bx]` ≠ `[xa-e]` — rouge ; (f) dans `couches.py`, rendre à `couche()` sa
   forme à deux segments : `--essai` rouge par le témoin **sur disque** (et par lui seul — le dire :
@@ -1446,7 +1551,7 @@ RegexCompil regex_compile(std::u16string_view motif, std::u16string_view drapeau
   `kRegexMultiline`, `RxOp`, `kRxOpCount`, `RxInstr`, `kRxInfini`, `RxQuant`, `RxPlage`, `RxClasse`,
   `RegexProgram`, `RegexCompil`, `regex_compile`, `RegexIssue`, `RegexStats`, `regex_search`,
   `regex_disassemble_for_tests`, `AnalyseMotif`, `source_echappee`, `plages_de`,
-  `partie_identifiant` ; `grep -rn kMaxNestingDepth src/web/js/` → la définition dans `bornes.hpp`
+  `compter_groupes`, `octal_herite`, `quantificateur_en_accolades`, `total_groupes_` ; `grep -rn kMaxNestingDepth src/web/js/` → la définition dans `bornes.hpp`
   **seule** ; `nm build-release/CMakeFiles/sshos_core.dir/src/web/js/regex/*.o | grep _GLOBAL__sub_I_`
   → vide (⚠️ `plages_de` pour `\s` construit un vecteur LOCAL à chaque appel, jamais une statique de
   portée de fichier).
@@ -1885,6 +1990,24 @@ TEST(web_js_regex_assertions_classes_and_escapes_match_as_es51_says) {
   CHECK_EQ(ex(u"^(?:(a)|(b))+$", u"ab"), std::string("0|ab|U|b"));
   CHECK_EQ(ex(u"a*ab", u"aaab"), std::string("0|aaab"));                   // une course RENDUE caractère par caractère
   CHECK_EQ(ex(u"a{2,4}?b", u"aaaaab"), std::string("1|aaaab"));            // une course paresseuse PROLONGÉE
+}
+
+// L'ANNEXE B À L'APPARIEMENT (décision du contrôleur) : rejoué contre Node.
+TEST(web_js_regex_annex_b_extensions_match_as_browsers_do) {
+  CHECK_EQ(ex(u"\\$\\{(\\w+)\\}", u"${ab}"), std::string("0|${ab}|ab"));
+  CHECK_EQ(ex(u"\\2(a)", u"\u0002a"), std::string("0|\\u0002a|a"));
+  CHECK_EQ(ex(u"(a)\\2", u"a\u0002"), std::string("0|a\\u0002|a"));         // \2 > 1 groupe : octal
+  CHECK_EQ(ex(u"\\10(a)", u"\u0008a"), std::string("0|\\u0008a|a"));         // \10 : octal 10 = U+0008
+  CHECK_EQ(ex(u"\\377", u"\u00ff"), std::string("0|\\u00ff"));
+  CHECK_EQ(ex(u"[\\c1]", u"\u0011"), std::string("0|\\u0011"));
+  CHECK_EQ(ex(u"\\c", u"\\c"), std::string("0|\\c"));
+  CHECK_EQ(ex(u"\\u12", u"u12"), std::string("0|u12"));
+  CHECK_EQ(ex(u"a{", u"a{"), std::string("0|a{"));
+  CHECK_EQ(ex(u"[\\d-z]", u"-"), std::string("0|-"));
+  CHECK_EQ(ex(u"[\\d-z]", u"y"), std::string("null"));
+  CHECK_EQ(ex(u"(?=a)*", u"b"), std::string("0|"));
+  CHECK_EQ(ex(u"(?=(a))+a", u"a"), std::string("0|a|a"));
+  CHECK_EQ(ex(u"(?!a){2}b", u"b"), std::string("0|b"));
 }
 
 // §11.4 : DEUX bornes, NOMMÉES. La main est rendue -- jamais un « pas trouvé ».
@@ -3160,7 +3283,8 @@ unités tirées dans `{a, b, A, é, É, ß, ſ, \u212A, \n, " "}`.
   écrire `regex_search` dans `captures` sur `PasTrouve` : l'oracle 2 rougit-il ? Le dire.
   (c) Injecter un `abort()` dans la branche `kCourseLente` : la graine le rejoue. Retirer les trois.
 - [ ] **Step 5 : vérifications.** O6 (si 16 est déjà livrée ; sinon à 16) : vérifier que
-  l'exclusion « `fuzz` » du corpus est par **sous-chaîne** (`test_web_js_regex_fuzz.cpp` exclu), et
+  `test_web_js_regex_fuzz.cpp` figure dans la liste FERMÉE des exclusions d'O6, par nom exact
+  (l'y ajouter s'il n'y est pas : décision n° 8 b), et
   que les six intrinsèques et le natif RegExp sont **atteints** — un zéro nommé est un cas manquant
   dans le fichier de sa tâche ; `couches.py --strict` (le fuzz n'inclut que `harness.hpp`,
   `js_eval.hpp` et `web/js/js.hpp`).
@@ -3182,8 +3306,8 @@ sans le satellite).
   17a) : zones `test/built-ins/RegExp/`, `test/language/literals/regexp/`,
   `test/built-ins/String/prototype/match/`, `…/replace/`, `…/search/`, `…/split/` ; **les mêmes
   exclusions par métadonnées** que 17a (`features:` non vide écarte `u`, `y`, `s`, les groupes nommés,
-  `Symbol.match`… ; `flags` ; `includes`) ; **plus** : tout chemin sous `annexB/` (décision n° 9 :
-  la grammaire est stricte). Le plafond de 17a vaut pour le TOTAL : si la zone dépasse sa part, un
+  `Symbol.match`… ; `flags` ; `includes`) ; **plus** : les zones `test/annexB/built-ins/RegExp/` et
+  `test/annexB/language/literals/regexp/` (décision n° 9 : ce sont nos extensions), mêmes exclusions. Le plafond de 17a vaut pour le TOTAL : si la zone dépasse sa part, un
   échantillon **déterministe** (un fichier sur k par ordre de chemin, k écrit dans la règle) —
   jamais un choix à la main. Rapporter le compte par zone, et `du -sh tests/vectors` avant/après.
 - [ ] **Step 2 : la vente** (`python3 tools/vecteurs.py --test262 /var/tmp/test262/test262-<commit>
@@ -3215,27 +3339,29 @@ sans le satellite).
   (`_GLOBAL__sub_I_` → vide), n° 5 (`push_frame` → `vm.cpp` seul), n° 7 avec les noms neufs du
   satellite. **Les orphelines** (`tools/atteignabilite.py`, comparées par ENSEMBLES à l'état d'avant
   R1) : fermée par le satellite — `canonicaliser` ; aucune neuve.
-- [ ] **Step 7 : les retouches de spec, dans le même commit** : §4.6 (les fichiers de
+- [ ] **Step 7 : les retouches de spec — PAS ICI : 17b les fait toutes** (décision du contrôleur ;
+  sa liste, plan B tâche 17b étape 5, porte celles du satellite). R6b les vérifie dans le rapport :
+  §4.6 (les fichiers de
   `web/js/regex/`, et `bornes.hpp`, `regexp.hpp/.cpp`, `natives_regexp.cpp`) ; §11.2 (la grammaire
-  stricte et la décision du contrôleur sur l'annexe B ; DecimalEscape entier, pas `\1`…`\9`) ; §11.3
+  étendue par l'annexe B, décision du contrôleur ; DecimalEscape entier, pas `\1`…`\9`) ; §11.3
   (le jeu d'instructions retenu, et pourquoi quatre instructions de répétition partagent un
   descripteur ; la course) ; §11.4 (la valeur relevée de `kMaxBacktrackSteps`) ; §12.1 (`exec` et
   `test` en habillages, décision n° 11) ; §16.1 (`kMaxBacktrackDepth` : une constante NON MESURÉE de
   plus — refaire le compte constante par constante, après celles de la phase B) ; §20.1 n° 2
-  (`kMaxBacktrackDepth` et `kMaxPatternBytes` dans la liste) ; §24.5 (la troisième raison
-  d'attente).
+  (`kMaxBacktrackDepth` et `kMaxPatternBytes` dans la liste) ; §20 (l'annexe B, extension
+  DÉLIBÉRÉE licite par ES5.1 §16) ; §24.5 (la troisième raison d'attente).
 - [ ] **Step 8 : la reprise.** Dans `docs/superpowers/notes/2026-09-03-j3-reprise.md` §1, une
   section « Le satellite RegExp est livré » : ce qui est vrai (les formes à motif, la grammaire
-  stricte ou non), les chiffres **mesurés** (suite, banc, test262), ce que 17b doit en reprendre
-  (incohérences n° 4 et 5).
+  étendue par l'annexe B), les chiffres **mesurés** (suite, banc, test262), ce que 17b reprend
+  (ses retouches de spec).
 - [ ] **Step 9 : commit** — `test(js): test262 15.10, le banc du budget de retour arriere, la cloture du satellite RegExp`.
 
 ---
 
 ## Ce que ce plan ne contient pas
 
-- **L'annexe B** (`/]/`, `/{/`, `\$`, `\c` seul, `RegExp.prototype.compile`, `RegExp.$1`…) : la
-  grammaire est stricte jusqu'à décision du contrôleur (décision n° 9).
+- **Le reste de l'annexe B** (`RegExp.prototype.compile`, `RegExp.$1`…, `\k` des groupes nommés) :
+  seules les extensions de GRAMMAIRE de B.1.4 sont retenues (décision n° 9).
 - **Les drapeaux `u`, `y`, `s`, les groupes nommés, les rétro-anticipations `(?<=…)`** : postérieurs
   à ES5.1, refusés NOMMÉMENT par la grammaire (une `SyntaxError` qui dit le drapeau ou la forme).
 - **Un automate sans retour arrière** (Thompson, ou le repli d'un moteur de production) : le §11.4

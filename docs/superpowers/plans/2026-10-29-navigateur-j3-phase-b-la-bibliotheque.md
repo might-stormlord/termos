@@ -141,10 +141,16 @@ définition, `object.hpp:36` ; aucun appelant) ; **R12** (`ls tests/ | grep -i '
 
 Ce plan couvre les tâches **10 à 17** du §25.2 de la spec, découpées en lettres (R1). Il ne
 contient **pas** :
-- **le satellite `RegExp`** (`web/js/regex`, tâches R1 à R6 du §25.2 bis) : son propre plan. D'ici
-  là, toute forme à **motif** (`/…/`, `new RegExp`, `match`, `search`, `replace` et `split` avec un
-  motif) reçoit un **refus nommé** — jamais un résultat faux (§11.1, §25.1). Ce plan livre
-  `case_table.hpp` et `canonicaliser()`, que le satellite consomme (tâche R3) ;
+- **le satellite `RegExp`** (`web/js/regex`, tâches R1 à R6b de
+  `docs/superpowers/plans/2026-10-29-navigateur-j3-satellite-regexp.md`) : son propre plan, exécuté
+  SUR CETTE BRANCHE, ENTRE ces tâches (ordre ci-dessous). Ce que chaque forme à motif fait, tâche par
+  tâche — jamais un résultat faux (§11.1, §25.1) : le littéral `/…/` est refusé à la compilation
+  (`compiler.cpp:450`, phase A) jusqu'à **R4a** ; `match` et `search` sont des refus nommés posés
+  par **11e** (« ⚠️ RETIRÉ PAR R5 (satellite) »), retirés par **R5** ; `split` et `replace` (12b)
+  n'ont pas de forme à motif tant qu'aucune RegExp n'existe, puis **R4b** y pose des refus nommés
+  TEMPORAIRES que **R5** retire ; `new RegExp` n'existe pas (le `ReferenceError` générique) jusqu'à
+  **R4b**, qui livre le vrai constructeur. Ce plan livre `case_table.hpp` et `canonicaliser()`, que
+  le satellite consomme (tâche R3) ;
 - **le pont** (`web/bind`, tâches 18 à 22 : phase C) — `PageBindings` réexportera les constantes
   de `js::LogRing` et injectera `ScriptClock`/`RandomSource` par `VmCoutures` ;
 - **les défauts du J2** (tâches 23 à 29 : phase D).
@@ -302,8 +308,15 @@ tests/vectors/test262/          le sous-ensemble vendu, ATTENTES.txt, PROVENANCE
 ```
 
 **L'ordre des tâches** suit les dépendances : 10a → 10b → 11a → 11b → 11c → 11d → 11e → 11f → 12a →
-12b → 12c → 13 → 14 → 15 → 16 → 17a → 17b (dix-sept tâches). 10b ne dépend que de 10a pour la forme ; le satellite RegExp
-est démarrable dès 10b livrée (§25.1).
+12b → 12c → 13 → 14 → 15 → 16 → 17a → 17b (dix-sept tâches). 10b ne dépend que de 10a pour la forme.
+
+**L'ordre d'ENTRELACEMENT avec le satellite RegExp** (décision du contrôleur, 29 octobre 2026 ;
+vingt-cinq tâches, celles du satellite en gras — son plan donne les dépendances une à une) :
+
+> 10a → 10b → **R1** → **R2** → **R3** → 11a → 11b → 11c → 11d → 11e → 11f → 12a → 12b →
+> **R4a** → **R4b** → **R5** → **R6a** → 12c → 13 → 14 → 15 → 16 → 17a → **R6b** → 17b
+
+⚠️ **17b s'exécute APRÈS R6b** : elle clôt la phase en voyant le satellite livré.
 
 ---
 ### Task 10a : `number.hpp` — ToString et ToNumber sortis de vm.cpp, et la base
@@ -728,6 +741,7 @@ inline constexpr std::array<Expansion, /*N*/> kMinusculeEtendue = {{ /* … */ }
 // §15.5.4.16-.19 et §15.10.2.8). Lit case_table.hpp (généré).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include "web/engine/interrupt.hpp"
@@ -2230,7 +2244,7 @@ laissé » est la règle de `Coerce` (native.hpp) : le natif applique la norme.
 | `slice` (2), `substring` (2), `substr` (2, annexe B.2.3) | §15.5.4.13, .15, B.2.3 | `ToNumber` ; **undefined = la longueur (fin) / +∞ (substr)** |
 | `toLowerCase`, `toUpperCase` (0), `toLocaleLowerCase`, `toLocaleUpperCase` (0) | §15.5.4.16-.19 | `casse.hpp` ; `TropLongue` → RangeError, `Interrompu` → Interrupted ; les `Locale` sont des ALIAS (§20.1 n° 3) |
 | `trim` (0) | §15.5.4.20 | `est_blanc` (number.hpp) |
-| `match`, `search` (1) | §15.5.4.10, .12 | **refus NOMMÉ** : `TypeError` « String.prototype.match arrive avec le satellite RegExp » — ES5.1 fait TOUJOURS d'un argument un motif (`new RegExp(x)`), il n'existe pas de forme à chaîne |
+| `match`, `search` (1) | §15.5.4.10, .12 | **refus NOMMÉ TEMPORAIRE** (« ⚠️ RETIRÉ PAR R5 (satellite) », à écrire en commentaire au-dessus des deux natifs) : `TypeError` « String.prototype.match arrive avec le satellite RegExp » — ES5.1 fait TOUJOURS d'un argument un motif (`new RegExp(x)`), il n'existe pas de forme à chaîne. **Sans cas** (Global Constraints : un refus temporaire n'a pas de cas ; R5 porte le cas du comportement réel) |
 
   Toute nouvelle chaîne par `new_string` ; au plafond `native_heap_refusal()` (aucune écriture :
   rejouable).
@@ -2264,13 +2278,6 @@ TEST(web_js_string_case_conversion_is_unicode) {
   CHECK_EQ(ev(vm, u"'\\u0130'.toLowerCase().length"), std::string("2"));
   CHECK_EQ(ev(vm, u"'ÉTÉ'.toLocaleLowerCase()"), std::string("été"));
   CHECK_EQ(ev(vm, u"'\\u0391\\u03A3'.toLowerCase() === '\\u03B1\\u03C3'"), std::string("true"));   // §20.1 n° 3
-}
-
-TEST(web_js_string_pattern_forms_are_refused_by_name) {
-  Heap h;
-  Vm vm(h);
-  CHECK_EQ(ev_err(vm, u"'abc'.match('b')"), std::string("TypeError: String.prototype.match arrive avec le satellite RegExp"));
-  CHECK_EQ(ev_err(vm, u"'abc'.search('b')").rfind("TypeError", 0), 0u);
 }
 
 // REVIEW FOCUS N° 1 : le receveur converti PAR LE RÉPARTITEUR (§9.4), avant
@@ -3794,7 +3801,11 @@ rien, vérifié) : il entre ici, la bibliothèque complète sous la main.
 ```
 
 **Le cas unique** — `web_js_oracle_o6_every_opcode_and_every_native_is_reached_by_the_corpus` :
-1. **Le corpus** : les sources JavaScript de TOUS les `tests/test_web_js*.cpp` (sauf `o6` et `fuzz`),
+1. **Le corpus** : les sources JavaScript de TOUS les `tests/test_web_js*.cpp`, SAUF une liste
+   FERMÉE de fichiers exclus **par NOM DE FICHIER EXACT**, écrite dans le cas (décision du
+   contrôleur, 29 octobre 2026 — jamais une sous-chaîne, qui exclurait en silence un fichier neuf) :
+   `test_web_js_o6.cpp`, `test_web_js_fuzz.cpp`, `test_web_js_regex_fuzz.cpp` (le fuzz du satellite,
+   tâche R6a). Un fichier ajouté à la liste l'est par une décision écrite ;
    relues à l'exécution (le dossier par `TERMOS_VECTORS_DIR/..` puis `__FILE__`, patron de
    `test_web_html5lib.cpp:20-35`) : un **script** = une suite maximale de littéraux `u"…"` adjacents
    (séparés seulement de blancs), décodés (`\\`, `\"`, `\'`, `\n`, `\t`, `\r`, `\0`, `\xHH`,
@@ -3894,11 +3905,15 @@ intégrées postérieures à ES5.1 : MESURER, et s'il le faut l'exclure par la r
   par la même règle de métadonnées ; sinon il **imprime** « suite entière : 0 fichier,
   TERMOS_TEST262_DIR absent » — jamais un saut silencieux (§24.5).
 
-`ATTENTES.txt` : une ligne par échec connu — `chemin  # raison` — chaque raison renvoyant à un
-écart déclaré (§20.1) ou à un défaut à corriger NOMMÉ. ⚠️ Un échec de cette tâche est d'abord
-**un défaut du moteur** : le corriger dans la tâche qui possède le code (avec son cas propre dans
-le fichier de la tâche), et ne le mettre aux attentes que s'il relève d'un écart déclaré ou d'une
-borne — le dire, un par un, au rapport.
+`ATTENTES.txt` : une ligne par échec connu — `chemin  # raison` — chaque raison relevant d'une de
+TROIS sortes (décision du contrôleur, 29 octobre 2026 ; la même forme dans le plan du satellite) :
+(1) un écart déclaré (§20.1) ; (2) un défaut à corriger NOMMÉ ; (3) **« ES5.1 §N dit X ; le fichier
+vérifie l'édition Y »** — X cité mot pour mot depuis le texte d'ES5.1, une ligne par fichier, jamais
+en bloc (test262 vérifie la sémantique COURANTE : ordre des clés, attributs, `arguments`… peuvent y
+différer d'ES5.1 sans que le moteur ait tort). ⚠️ Un échec de cette tâche est d'abord **un défaut
+du moteur** : le corriger dans la tâche qui possède le code (avec son cas propre dans le fichier de
+la tâche), et ne le mettre aux attentes que s'il relève d'une des trois sortes — le dire, un par
+un, au rapport.
 
 - [ ] **Step 1 : la règle, l'outil, la vente** (`python3 tools/vecteurs.py --test262 /var/tmp/test262/test262-<commit> tests/vectors/test262`).
 - [ ] **Step 2 : `assert.js` seul, vert.** **Step 3 : le sous-ensemble, les attentes.**
@@ -3924,10 +3939,12 @@ borne — le dire, un par un, au rapport.
 - [ ] **Step 3 : les commandes du §25.3 qui s'appliquent à la phase B**, sorties recopiées :
   - n° 1 : `python3 tools/couches.py --essai` et `--strict` → rc=0 ;
   - n° 2 : `python3 tools/hermeticite.py --essai` et sans argument → rc=0 (rc=2 = PAS DE MESURE) ;
-  - n° 3 : `ls build-release/CMakeFiles/sshos_core.dir/src/web/js/*.o | wc -l` (> 0) puis
-    `nm … | grep _GLOBAL__sub_I_` → VIDE — les objets NEUFS compris (`native.cpp.o`,
-    `natives_*.cpp.o`, `casse.cpp.o`, `builtins_boot.cpp.o`, `clock.cpp.o`, `random.cpp.o`,
-    `log_ring.cpp.o`, `number.cpp.o`) ;
+  - n° 3 : RÉCURSIF (les objets de `src/web/js/regex/` compris), avec sa garde de non-vacuité :
+    `O=$(find build-release/CMakeFiles/sshos_core.dir/src/web/js -name '*.o'); echo "$O" | grep -c .`
+    → > 0 (sinon RIEN N'EST MESURÉ : échec), puis `nm $O | grep _GLOBAL__sub_I_` → VIDE — les
+    objets NEUFS compris (`native.cpp.o`, `natives_*.cpp.o`, `casse.cpp.o`, `builtins_boot.cpp.o`,
+    `clock.cpp.o`, `random.cpp.o`, `log_ring.cpp.o`, `number.cpp.o`, `regexp.cpp.o`,
+    `natives_regexp.cpp.o`, `regex/regex*.cpp.o`) ;
   - n° 5 : `grep -rn "\.collect_garbage()" src/web/` → 1 ligne ; `grep -rn "collect_when_idle();"
     src/web/ | grep -v 'heap\.' | grep -v '//'` → 1 ligne (vm.cpp ; window_heap.cpp n'existe pas
     encore) ; `grep -rn "push_frame" src/` → vm.cpp seul ;
@@ -3938,17 +3955,30 @@ borne — le dire, un par un, au rapport.
 - [ ] **Step 4 : les orphelines** : `python3 -u tools/atteignabilite.py --travail /var/tmp/att`,
   comparé **par ensembles** à la sortie de `navigateur-j3-phase-a` (§25.3 n° 8). Fermées par cette
   phase (doivent disparaître) : `parse_function_parts`, `prevent_extensions`, `set_prototype`
-  (supprimée). Neuves déclarées (doivent apparaître, chacune avec sa mention) : `Vm(Heap&, Chunk*)`,
-  `canonicaliser`, `LogRing::take_lines`. Toute autre ligne nouvelle : un défaut, à corriger.
+  (supprimée), et `canonicaliser` (déclarée en 10b, fermée par R3 du satellite). Neuves déclarées
+  (doivent apparaître, chacune avec sa mention) : `Vm(Heap&, Chunk*)`, `LogRing::take_lines`. Toute
+  autre ligne nouvelle : un défaut, à corriger.
 - [ ] **Step 5 : les retouches de spec**, dans le même commit : §9.2 et §15.2 (exceptions nommées :
   `despecialiser`, et chaque natif `rejouable = false` s'il en existe) ; §12.6 (`ScriptClock`, et les
   deux formats que `Date.parse` relit) ; §12.5 (la citation sur les substituts isolés de `JSON.stringify`,
   éprouvée à la tâche 13) ; §16.1 (`kMaxDepliage`, `kMaxArgumentsApply` — deux constantes non mesurées
   de plus : le compte passe de quatorze à seize, à refaire constante par constante) ; §23.4 (une Vm
   PAR SCRIPT dans O6, décision contestée n° 9) ; §20.2 (`bind` sans `caller`/`arguments` empoisonnés).
+  **Et celles du satellite RegExp** (son plan, R6b étape 7, les liste et les vérifie) : §4.6 contre
+  §25.1 (l'emplacement : le sous-répertoire `src/web/js/regex/`, plus `bornes.hpp`,
+  `regexp.hpp/.cpp`, `natives_regexp.cpp`) ; §11.2 (grammaire d'ES5.1 ÉTENDUE par l'annexe B,
+  DecimalEscape entier) ; §11.3 (le jeu d'instructions retenu, la course) ; §11.4 (la valeur relevée
+  de `kMaxBacktrackSteps`) ; §12.1 (`RegExp.prototype.exec`/`test` et le constructeur sont des
+  HABILLAGES JavaScript autour de `%RegexExecRaw`/`%RegexCreate` — `ToInteger(lastIndex)` peut
+  exécuter du JS ; seul `toString` reste un natif) ; §16.1 (`kMaxBacktrackDepth`, une constante non
+  mesurée de plus — le compte passe à dix-sept) ; §20 (**l'annexe B d'ES2015 B.1.4 pour les motifs,
+  EXTENSION DÉLIBÉRÉE**, licite par ES5.1 §16 : ni un écart, ni un oubli) et §20.1 n° 2
+  (`kMaxBacktrackDepth`, `kMaxPatternBytes`) ; §24.5 (la troisième raison admise dans
+  `ATTENTES.txt`).
 - [ ] **Step 6 : la section « Fin de la phase B — ce qui est vrai, ce qui ne l'est pas encore »**,
   ajoutée à `docs/superpowers/notes/2026-09-03-j3-reprise.md` §1, pour la phase C : la suite
-  (chiffres mesurés), ce que `Vm` fait, ce qui reste en refus nommé (formes à motif : satellite),
+  (chiffres mesurés), ce que `Vm` fait (formes à motif comprises : le satellite est livré), ce qui
+  reste en refus nommé (les noms postérieurs à ES5.1, §12.2),
   les orphelines déclarées et leur appelant attendu (`Vm(Heap&, Chunk*)` → `WindowHeap` ;
   `LogRing::take_lines` → `PageBindings` ; `VmCoutures` → `PageBindings`), le coût mesuré de
   l'amorce et la décision de l'étape 8 de 12a, et les reports vers C (ceux de la phase A, repris
