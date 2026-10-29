@@ -1,6 +1,7 @@
 // LE MOTEUR DE MOTIFS, SEUL (satellite RegExp, tâches R1 à R3 ; §11 de la spec).
 // La feuille web/js/regex se teste SANS machine, SANS tas, SANS Vm : un motif et
 // un sujet sont des chaînes. N'inclut que harness.hpp et web/js/js.hpp.
+#include <chrono>
 #include <cstdio>
 #include <iterator>
 #include <string>
@@ -193,4 +194,25 @@ TEST(web_js_regex_compilation_yields_to_a_stop) {
   std::u16string err;
   CHECK(regex_compile(std::u16string(60000, u'a'), u"", in, p, err) == RegexCompil::Interrompue);
   CHECK(appels >= 2);
+}
+
+// Revue R1, passe 1 : la saturation d'un nombre de quantificateur est MONOTONE.
+// 10995116277759 dépasse 2^40 et 1099511627776000 aussi : tous deux saturent au
+// même plafond, donc min == max et le motif est licite (Node l'accepte).
+TEST(web_js_regex_quantifier_numbers_saturate_monotonically) {
+  CHECK_EQ(compile_txt(u"a{10995116277759,1099511627776000}"), std::string("OK"));
+  CHECK_EQ(compile_txt(u"a{5,3}").rfind("SyntaxError: quantificateur à l'envers", 0), 0u);
+  CHECK_EQ(compile_txt(u"(a)\\99999999999999999999999"), std::string("OK"));   // saturé aussi côté DecimalEscape
+}
+
+// UN BANC IMPRIMÉ, PAS UN TEST (revue R1, passe 1) : 32 768 `\s` se compilaient
+// en 7,28 s à -O2 (65 536 appels d'est_blanc par `\s`). Aucun seuil : le temps
+// est imprimé pour le rapport, le cas ne vérifie que l'acceptation.
+TEST(web_js_regex_bench_many_whitespace_escapes) {
+  std::u16string m;
+  for (int i = 0; i < 32768; ++i) m += u"\\s";
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK_EQ(compile_txt(m), std::string("OK"));
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("    banc : 32768 x \\s compilent en %lld ms\n", static_cast<long long>(ms));
 }

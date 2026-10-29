@@ -11,6 +11,10 @@ namespace sshos::web::js {
 namespace {
 
 std::u16string ascii16(const std::string& s) { return std::u16string(s.begin(), s.end()); }
+// Plafond des nombres lus dans un motif ({n,m}, \n) : n <= 2^40 donc n*10+9 ne déborde
+// jamais. ⚠️ MONOTONE (min) : « si n < plafond alors n*10+d » gelait n au premier
+// dépassement et faisait de {10995116277759,1099511627776000} un « m < n ».
+constexpr uint64_t kPlafondNombre = uint64_t(1) << 40;
 bool est_chiffre(int c) { return c >= u'0' && c <= u'9'; }
 int valeur_hexa(int c) {
   if (c >= u'0' && c <= u'9') return c - u'0';
@@ -20,20 +24,30 @@ int valeur_hexa(int c) {
 }
 
 // Les ensembles des échappements de classe (§15.10.2.12), en plages triées.
-void plages_de(char16_t e, std::vector<RxPlage>& out) {
-  std::vector<RxPlage> base;
-  const char16_t m = static_cast<char16_t>(e | 0x20);   // d, s, w
-  if (m == u'd') base = {{u'0', u'9'}};
-  else if (m == u'w') base = {{u'0', u'9'}, {u'A', u'Z'}, {u'_', u'_'}, {u'a', u'z'}};
-  else {
-    // \s : WhiteSpace ∪ LineTerminator -- est_blanc() de number.hpp, la MÊME
-    // définition que trim() et ToNumber (une seule liste dans le moteur).
+// \s : WhiteSpace ∪ LineTerminator -- est_blanc() de number.hpp, la MÊME
+// définition que trim() et ToNumber (une seule liste dans le moteur). Le parcours
+// des 65 536 unités est fait UNE SEULE FOIS : 32 768 `\s` coûtaient 7,28 s à -O2
+// (revue R1, passe 1). ⚠️ STATIQUE LOCALE de fonction, jamais une globale : aucun
+// constructeur global dans src/web/ (nm : pas de _GLOBAL__sub_I_).
+const std::vector<RxPlage>& plages_des_blancs() {
+  static const std::vector<RxPlage> blancs = [] {
+    std::vector<RxPlage> v;
     for (uint32_t c = 0; c <= 0xFFFF; ++c) {
       if (!est_blanc(static_cast<char16_t>(c))) continue;
-      if (!base.empty() && base.back().fin + 1u == c) base.back().fin = static_cast<char16_t>(c);
-      else base.push_back({static_cast<char16_t>(c), static_cast<char16_t>(c)});
+      if (!v.empty() && v.back().fin + 1u == c) v.back().fin = static_cast<char16_t>(c);
+      else v.push_back({static_cast<char16_t>(c), static_cast<char16_t>(c)});
     }
-  }
+    return v;
+  }();
+  return blancs;
+}
+
+void plages_de(char16_t e, std::vector<RxPlage>& out) {
+  std::vector<RxPlage> locale;
+  const char16_t m = static_cast<char16_t>(e | 0x20);   // d, s, w
+  if (m == u'd') locale = {{u'0', u'9'}};
+  else if (m == u'w') locale = {{u'0', u'9'}, {u'A', u'Z'}, {u'_', u'_'}, {u'a', u'z'}};
+  const std::vector<RxPlage>& base = m == u's' ? plages_des_blancs() : locale;
   if (e == m) { out.insert(out.end(), base.begin(), base.end()); return; }
   uint32_t d = 0;                                     // \D \S \W : le COMPLÉMENT
   for (const RxPlage& p : base) {
@@ -77,7 +91,7 @@ class AnalyseMotif {
   [[nodiscard]] int ch(size_t k = 0) const { return i_ + k < m_.size() ? m_[i_ + k] : -1; }
   void avancer(size_t n = 1) {
     i_ += n;
-    in_.poll();   // UN POLL PAR UNITÉ LUE (§15.1, boucle n° 4)
+    in_.poll();   // UN POLL PAR APPEL (§15.1, boucle n° 4), pas par unité : avancer(n) saute n unités d'un coup
     if (in_.stopped()) interrompu_ = true;
   }
   bool echouer(const std::u16string& raison) {
@@ -125,7 +139,7 @@ size_t AnalyseMotif::quantificateur_en_accolades(uint64_t& mn, uint64_t& mx) con
     if (!est_chiffre(ch(k))) return false;
     n = 0;
     while (est_chiffre(ch(k))) {
-      if (n < (uint64_t(1) << 40)) n = n * 10 + static_cast<uint64_t>(ch(k) - u'0');   // SATURÉ
+      n = std::min<uint64_t>(n * 10 + static_cast<uint64_t>(ch(k) - u'0'), kPlafondNombre);   // SATURÉ, MONOTONE
       ++k;
     }
     return true;
@@ -349,7 +363,7 @@ bool AnalyseMotif::echappement(bool& simple, bool& assertion) {
     size_t k = 0;
     uint64_t n = 0;
     while (est_chiffre(ch(k))) {
-      if (n < (uint64_t(1) << 40)) n = n * 10 + static_cast<uint64_t>(ch(k) - u'0');
+      n = std::min<uint64_t>(n * 10 + static_cast<uint64_t>(ch(k) - u'0'), kPlafondNombre);   // SATURÉ, MONOTONE
       ++k;
     }
     if (n <= total_groupes_) {
