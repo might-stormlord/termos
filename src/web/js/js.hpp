@@ -8,6 +8,7 @@
 #include "web/js/frame.hpp"
 #include "web/js/heap.hpp"
 #include "web/js/lexer.hpp"
+#include "web/js/number.hpp"
 #include "web/js/object.hpp"
 #include "web/js/opcode.hpp"
 #include "web/js/string.hpp"
