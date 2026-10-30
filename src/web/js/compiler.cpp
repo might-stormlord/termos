@@ -1474,6 +1474,7 @@ void Compilation::traverser_un(size_t i, uint32_t tenues_sous) {
       // ne doivent pas les voir. Une fermeture du bloc, compilée une fois et réutilisée
       // par toutes les copies (gabarit_du_noeud_), a donc toujours l'instantané du `try`.
       const size_t nl = dessus.front().lexicales_ouvertes, nc = dessus.front().catch_ouverts;
+      [[maybe_unused]] const size_t prof_lex = lexicales_.size(), prof_catch = catch_ouverts_.size();
       std::vector<std::vector<std::u16string_view>> lex_dessus(
           std::make_move_iterator(lexicales_.begin() + static_cast<std::ptrdiff_t>(nl)),
           std::make_move_iterator(lexicales_.end()));
@@ -1488,6 +1489,9 @@ void Compilation::traverser_un(size_t i, uint32_t tenues_sous) {
       for (Controle& c : dessus) controles_.push_back(std::move(c));
       for (auto& l : lex_dessus) lexicales_.push_back(std::move(l));
       catch_ouverts_.insert(catch_ouverts_.end(), catch_dessus.begin(), catch_dessus.end());
+      // Les push/pop appariés de bloc() et de corps_d_essai() comptent sur cette profondeur.
+      assert(lexicales_.size() == prof_lex && catch_ouverts_.size() == prof_catch &&
+             "copie de finally : portées compilées non rendues à leur profondeur");
       return;
     }
   }

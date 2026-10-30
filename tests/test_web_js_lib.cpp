@@ -760,6 +760,9 @@ TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
   CHECK(refuse(u"(function () { try { { let b = 1; if (b) return 0 } } finally { (function () { return b })() } })()", "b"));
   CHECK(refuse(u"(function () { try { throw 1 } catch (b) { return 0 } finally { (function () { return b })() } })()", "b"));
   CHECK(refuse(u"(function () { for (;;) { try { { let b = 1; if (b) break } } finally { (function () { return b })() } } })()", "b"));
+  // Ronde 3 (N3) : la copie d'un `break` sortant d'une boucle `for (let …)` ne doit pas
+  // laisser la portée de la boucle ouverte APRÈS elle (lexicales_ rendue à sa profondeur).
+  CHECK(refuse(u"(function () { for (let i = 0; i < 2; i++) { try { if (i) break } finally { } } (function () { return i })() })()", "i"));
   CHECK(refuse(u"(function () { { let b = 1 } return b })()", "b"));       // un let d'un bloc FERMÉ
   CHECK(refuse(u"(function () { try {} catch (e) {} return e })()", "e"));
   CHECK(refuse(u"(function () { var o = {}; with (o) {} })()", "with"));
@@ -772,6 +775,7 @@ TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
       u"  try { throw 1 } catch (e) { (function () { return e })() }"
       u"  { let b = 2; (function () { return b })() }"
       u"  var h = function nomme() { return nomme }; var k = () => arguments;"
+      u"  try { try { throw 1 } catch (e) { if (e) return 0; (function () { return e })() } } finally { }"   // ronde 3 (N4)
       u"  return v; var v;"
       u"})()", CompileMode::Bootstrap, in, err);
   if (c == nullptr) std::printf("    refusée à tort, ligne %u : %s\n", err.line, jstest::en_utf8(err.message).c_str());
