@@ -588,11 +588,15 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
 // dans un tas temporaire, et le résultat est recopié HORS du tas : du code, des
 // nombres, des textes. Chaque Vm SCELLE ensuite l'image dans son propre tas
 // (seal_bootstrap) : internement des noms, chaînes de contenu, new_chunk.
-BootstrapImage produire_image() {
+// ⚠️ SANS Interrupt : la compilation de l'image ne s'arrête pas -- une fois par
+// processus, ~5 ms en Release, 0,2-0,3 s en Debug ASan (mesurés en 12c). Le premier
+// Vm(h) (en phase C : le premier WindowHeap) la paie sans pouvoir l'interrompre :
+// exception à inscrire au §15.2 (tâche 17b).
+BootstrapImage produire_image(std::u16string_view source) {
   BootstrapImage img;
   Heap h;
   Interrupt in;   // sans source : rien ne l'arrête
-  Chunk* c = Compiler::compile(h, kSourceAmorce, CompileMode::Bootstrap, in, img.erreur);
+  Chunk* c = Compiler::compile(h, source, CompileMode::Bootstrap, in, img.erreur);
   if (c == nullptr) return img;   // un DÉFAUT DE CONSTRUCTION : chaque Vm fera naufrage
   img.code = c->code;
   img.constantes.reserve(c->constantes.size());
@@ -620,6 +624,11 @@ BootstrapImage produire_image() {
     x.ligne = g.ligne;
     img.gabarits.push_back(std::move(x));
   }
+  // ⚠️ UN CHAMP NEUF de FunctionTemplate ou de Chunk doit être recopié ici ET
+  // scellé dans seal_bootstrap : ces tailles le rappellent à la compilation
+  // (Linux x86-64, la seule cible -- revue de 12c, M2).
+  static_assert(sizeof(FunctionTemplate) == 96, "un champ neuf de FunctionTemplate : produire_image et seal_bootstrap");
+  static_assert(sizeof(Chunk) - sizeof(Cell) == 152, "un champ neuf de Chunk : produire_image et seal_bootstrap");
   img.lignes = c->lignes;
   img.noms_appeles = c->noms_appeles;
   img.motifs.reserve(c->motifs.size());
@@ -630,13 +639,8 @@ BootstrapImage produire_image() {
 
 }  // namespace
 
-const BootstrapImage& bootstrap_image() {
-  static const BootstrapImage image = produire_image();
-  return image;
-}
-
-Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image) {
-  if (!image.valide) return nullptr;
+namespace {
+Chunk* sceller(Heap& h, const BootstrapImage& image) {
   std::vector<Value> constantes;
   constantes.reserve(image.constantes.size());
   for (const BootstrapImage::Constante& k : image.constantes) {
@@ -677,20 +681,34 @@ Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image) {
                      std::move(motifs));
 }
 
-Chunk* compile_bootstrap(Heap& h, Interrupt& in, CompileError& err) {
-  (void)in;   // l'image se compile une fois, sans source d'arrêt (bootstrap.hpp)
-  err = CompileError{};
-  const BootstrapImage& image = bootstrap_image();
+}  // namespace
+
+const BootstrapImage& bootstrap_image() {
+  static const BootstrapImage image = produire_image(kSourceAmorce);
+  return image;
+}
+
+BootstrapImage bootstrap_image_from_source_for_tests(std::u16string_view source) { return produire_image(source); }
+
+std::u16string_view bootstrap_source_for_tests() { return kSourceAmorce; }
+
+Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image, CompileError* err) {
+  if (err != nullptr) *err = CompileError{};
   if (!image.valide) {
-    err = image.erreur;
+    if (err != nullptr) *err = image.erreur;
     return nullptr;
   }
-  Chunk* c = seal_bootstrap(h, image);
-  if (c == nullptr) {
-    err.message = u"amorce : le tas est plein au scellement";
-    err.heap = true;
+  Chunk* c = sceller(h, image);
+  if (c == nullptr && err != nullptr) {
+    err->message = u"amorce : le tas est plein au scellement";
+    err->heap = true;
   }
   return c;
+}
+
+Chunk* compile_bootstrap(Heap& h, Interrupt& in, CompileError& err) {
+  (void)in;   // l'image se compile une fois, sans source d'arrêt : exception à inscrire au §15.2 (tâche 17b)
+  return seal_bootstrap(h, bootstrap_image(), &err);
 }
 
 }  // namespace sshos::web::js

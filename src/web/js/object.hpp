@@ -179,15 +179,20 @@ class Arr final : public Obj {
   // PRÉCONDITION : dense().size() == length() (aucune clé d'indice propre). Les
   // `nb` cases [debut, debut + nb) sont remplacées par `items[0..n)` ; length()
   // suit. Faux au plafond du tas -- le tableau INTACT (la capacité réservée avant
-  // la première écriture). O(size) en une instruction, comme remove_index :
-  // EXCEPTION NOMMÉE au §15.2. `items` ne pointe pas dans ce tableau.
+  // la première écriture). O(size) en une instruction, sans poll, borné par le
+  // plafond du tas : exception à inscrire au §15.2 (tâche 17b). `items` ne pointe
+  // pas dans ce tableau.
   [[nodiscard]] bool splice_dense(Heap& h, uint32_t debut, uint32_t nb, const Value* items, size_t n);
-  void reverse_dense();   // PRÉCONDITION de splice_dense ; compte l'époque
+  // PRÉCONDITION de splice_dense ; compte l'époque. O(size) en une instruction,
+  // sans poll, borné par le plafond du tas : exception à inscrire au §15.2 (tâche 17b).
+  void reverse_dense();
 
  private:
   friend class Heap;
   enum class Reprise : uint8_t { Faite, Tas };
-  // put_index, ajout en queue avec des clés d'indice propres (object.cpp).
+  // put_index, ajout en queue avec des clés d'indice propres (object.cpp). Une
+  // reprise est O(p) en une instruction, amortie linéaire, bornée par
+  // kMaxOwnProperties : exception à inscrire au §15.2 (tâche 17b).
   [[nodiscard]] Reprise reprendre_la_queue(Heap& h, uint32_t i, Value v);
   explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}
   ~Arr() = default;   // privé : seul Heap détruit

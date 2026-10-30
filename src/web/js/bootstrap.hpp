@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -58,7 +59,15 @@ struct BootstrapImage {
 // rien n'est alors retenu (les chaînes déjà faites sont des déchets). Aucune
 // collecte ne peut tomber pendant le scellement (le tas ne collecte qu'aux
 // points de sûreté de la machine) : les chaînes non encore enracinées tiennent.
-[[nodiscard]] Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image);
+// `err` (facultative) : l'erreur de compilation de l'image (`image.erreur`) si
+// elle n'est pas valide, ou le plafond nommé (`heap` vrai).
+[[nodiscard]] Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image, CompileError* err = nullptr);
+
+// POUR LES TESTS SEULEMENT (revue de 12c, M1 et M2) : une image produite d'une
+// AUTRE source (une amorce fautive, une amorce à motif) -- le même chemin que
+// bootstrap_image() --, et la source de l'amorce, pour la comparer à son image.
+[[nodiscard]] BootstrapImage bootstrap_image_from_source_for_tests(std::u16string_view source);
+[[nodiscard]] std::u16string_view bootstrap_source_for_tests();
 
 // LE CHUNK D'AMORCE de `h` : seal_bootstrap(h, bootstrap_image()). nullptr sur
 // erreur, `err` renseignée -- ⚠️ UNE ERREUR ICI EST UN DÉFAUT DE CONSTRUCTION

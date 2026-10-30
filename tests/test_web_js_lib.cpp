@@ -724,36 +724,108 @@ TEST(web_js_a_faulty_bootstrap_is_a_construction_defect) {
   CHECK(seal_bootstrap(h, BootstrapImage{}) == nullptr);
 }
 
+namespace {
+// DEUX CHUNK ÉGAUX CHAMP PAR CHAMP (revue de 12c, M2) : le désassemblage, chaque
+// constante (valeur, et internée ou non -- §7.1), chaque champ de chaque gabarit
+// (par TEXTE : deux tas), les lignes, les noms appelés, les motifs (leur source).
+std::string ecart_de_chunks(const Chunk& a, const Chunk& b) {
+  auto u8 = [](const Str* s) { return s == nullptr ? std::string("<nul>") : jstest::en_utf8(s->view()); };
+  if (disassemble_for_tests(a) != disassemble_for_tests(b)) return "désassemblage";
+  if (a.code != b.code) return "code";
+  if (a.constantes.size() != b.constantes.size()) return "nombre de constantes";
+  for (size_t i = 0; i < a.constantes.size(); ++i) {
+    const Value &x = a.constantes[i], &y = b.constantes[i];
+    if (x.js_type() != y.js_type()) return "type de constante " + std::to_string(i);
+    if (x.is_number() && !same_value(x, y)) return "nombre " + std::to_string(i);
+    if (x.is_string() && (u8(x.as_str()) != u8(y.as_str()) || x.as_str()->interned() != y.as_str()->interned()))
+      return "chaîne " + std::to_string(i);
+  }
+  if (a.gabarits.size() != b.gabarits.size()) return "nombre de gabarits";
+  for (size_t i = 0; i < a.gabarits.size(); ++i) {
+    const FunctionTemplate &g = a.gabarits[i], &k = b.gabarits[i];
+    if (g.entree != k.entree || u8(g.nom) != u8(k.nom) || g.fonctions != k.fonctions || g.flags != k.flags ||
+        g.ligne != k.ligne || g.parametres.size() != k.parametres.size() || g.vars.size() != k.vars.size())
+      return "gabarit " + std::to_string(i);
+    for (size_t j = 0; j < g.parametres.size(); ++j)
+      if (u8(g.parametres[j]) != u8(k.parametres[j])) return "paramètre du gabarit " + std::to_string(i);
+    for (size_t j = 0; j < g.vars.size(); ++j)
+      if (u8(g.vars[j]) != u8(k.vars[j])) return "var du gabarit " + std::to_string(i);
+  }
+  if (a.lignes != b.lignes) return "lignes";
+  if (a.noms_appeles != b.noms_appeles) return "noms appelés";
+  if (a.motifs.size() != b.motifs.size()) return "nombre de motifs";
+  for (size_t i = 0; i < a.motifs.size(); ++i)
+    if (a.motifs[i]->source != b.motifs[i]->source || a.motifs[i]->code.size() != b.motifs[i]->code.size() ||
+        a.motifs[i]->captures != b.motifs[i]->captures || a.motifs[i]->drapeaux != b.motifs[i]->drapeaux)
+      return "motif " + std::to_string(i);
+  return "";
+}
+}  // namespace
+
 // L'IMAGE D'AMORCE (12a étape 8, déclenchée en 12c par la règle 12a-8) : produite
-// UNE fois par processus, scellée dans chaque tas. Deux tas, deux Chunk scellés,
-// le MÊME bytecode ; les noms internés, le contenu non (§7.1), comme la compilation.
+// UNE fois par processus, scellée dans chaque tas. Le scellement est, champ par
+// champ, la COMPILATION DIRECTE de la source (M2 de la revue : comparer deux
+// scellements entre eux ne verrait pas un champ oublié par produire_image) ; deux
+// tas, deux Chunk scellés, le même bytecode.
 TEST(web_js_two_heaps_seal_the_same_bootstrap_image) {
   const BootstrapImage& image = bootstrap_image();
   REQUIRE(image.valide);
   CHECK(&image == &bootstrap_image());
+  Heap h0;
+  Interrupt in;
+  CompileError err;
+  Chunk* directe = Compiler::compile(h0, bootstrap_source_for_tests(), CompileMode::Bootstrap, in, err);
+  REQUIRE(directe != nullptr);
   Heap h1, h2;
   Chunk* a = seal_bootstrap(h1, image);
   Chunk* b = seal_bootstrap(h2, image);
   REQUIRE(a != nullptr && b != nullptr);
-  CHECK(disassemble_for_tests(*a) == disassemble_for_tests(*b));
+  CHECK_EQ(ecart_de_chunks(*directe, *a), std::string(""));
+  CHECK_EQ(ecart_de_chunks(*a, *b), std::string(""));
   CHECK(disassemble_for_tests(*a).size() > 10000);
   size_t noms = 0, contenus = 0;
   for (const Value& v : a->constantes)
     if (v.is_string()) ++(v.as_str()->interned() ? noms : contenus);
   CHECK(noms > 0 && contenus > 0);
-  CHECK_EQ(a->gabarits.size(), image.gabarits.size());
-  CHECK_EQ(a->motifs.size(), image.motifs.size());
-  CHECK_EQ(a->noms_appeles.size(), image.noms_appeles.size());
-  // Le bytecode SCELLÉ est celui d'une compilation directe de la même source :
-  // celle de l'image (deux Vm, l'une par Vm(h), l'autre par le Chunk d'un autre
-  // scellement, se comportent pareil sur l'intégrée la plus récente).
   Heap h3;
-  Interrupt in;
-  CompileError err;
   Chunk* c = compile_bootstrap(h3, in, err);
   REQUIRE(c != nullptr);
   Vm v(h3, c);
   CHECK_EQ(ev(v, u"[3, 1, 2].sort().join('') + typeof RegExp.prototype.exec"), std::string("123function"));
+}
+
+// M1 : L'AMORCE N'A AUCUN LITTÉRAL `/…/` -- la copie des motifs (produire_image,
+// puis le scellement) s'exerce sur une image d'une AUTRE source, qui en porte trois.
+// M2 : une image d'une source FAUTIVE n'est pas valide, et son erreur (nommée, avec
+// sa ligne) est celle que seal_bootstrap rend -- le chemin de compile_bootstrap.
+TEST(web_js_a_bootstrap_image_carries_its_patterns_and_its_error) {
+  const std::u16string_view source = u"(function () {\n"
+                                     u"  %Install('Global', 'rx', function (s) { return /a+(b)/g.global + ',' + /^x$/i.ignoreCase + ',' + /^x$/i.source + s }, 1);\n"
+                                     u"})();";
+  const BootstrapImage image = bootstrap_image_from_source_for_tests(source);
+  REQUIRE(image.valide);
+  CHECK_EQ(image.motifs.size(), size_t{3});
+  Heap h0;
+  Interrupt in;
+  CompileError err;
+  Chunk* directe = Compiler::compile(h0, source, CompileMode::Bootstrap, in, err);
+  REQUIRE(directe != nullptr);
+  Heap h;
+  Chunk* c = seal_bootstrap(h, image, &err);
+  REQUIRE(c != nullptr);
+  CHECK_EQ(ecart_de_chunks(*directe, *c), std::string(""));
+  CHECK(c->motifs[0].get() != image.motifs.data());   // une COPIE possédée par le Chunk
+  Vm vm(h, c);
+  // les littéraux s'instancient depuis les programmes COPIÉS (la RegExp.prototype de
+  // l'amorce d'essai n'a ni exec ni test : on lit leurs propriétés de données).
+  CHECK_EQ(ev(vm, u"rx('!')"), std::string("true,true,^x$!"));
+  const BootstrapImage fautive = bootstrap_image_from_source_for_tests(u"(function () {\n  %Nope(1);\n})();");
+  CHECK(!fautive.valide);
+  Heap h2;
+  CHECK(seal_bootstrap(h2, fautive, &err) == nullptr);
+  CHECK(jstest::en_utf8(err.message).find("intrinsèque inconnue %Nope") != std::string::npos);
+  CHECK_EQ(err.line, 2u);
+  CHECK(!err.heap);
 }
 
 // LE PLAFOND DU TAS REFUSE LE SCELLEMENT : nullptr, rien de retenu ; et une Vm dont

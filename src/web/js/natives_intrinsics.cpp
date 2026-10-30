@@ -880,8 +880,13 @@ Completion intr_join_strings(Vm& vm, const Value&, const Value* argv, size_t arg
   const Value sep = arg(argv, argc, 1);
   if (a == nullptr || !sep.is_string() || a->dense().size() != a->length())
     return defaut(vm, u"%JoinStrings(liste, séparateur)");
-  for (const Value& v : a->dense())
-    if (!v.is_string()) return defaut(vm, u"%JoinStrings : un morceau qui n'est pas une chaîne");
+  for (size_t k = 0; k < a->dense().size(); ++k) {
+    if ((k & 1023) == 1023) {   // revue de 12c, M4 : la vérification préalable polle aussi
+      in.poll();
+      if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+    }
+    if (!a->dense()[k].is_string()) return defaut(vm, u"%JoinStrings : un morceau qui n'est pas une chaîne");
+  }
   return assembler(vm, in, a->dense(), sep.as_str());
 }
 
