@@ -475,14 +475,14 @@ TEST(web_js_regexp_string_methods_surface_the_named_budget_error) {
 }
 
 // §11.5 par %RegexSearch : coupé en vol, il ne rend PAS « pas trouvé » ; la reprise
-// rejoue l'appariement en entier et rend la bonne position. `(a+)+c` coûte ~2^18
+// rejoue l'appariement en entier et rend la bonne position. `(a+)+c` coûte ~2^14
 // pas, un poll chacun, contre quelques dizaines d'instructions avant lui : le
-// 1 000e poll tombe DANS regex_search.
+// 1 000e poll tombe DANS regex_search (14 et non 18 : 21 s seul en Debug ASan).
 TEST(web_js_regexp_an_interrupted_search_is_replayed) {
   Heap h;
   Vm vm(h);
   REQUIRE(ev(vm, kJ) == "undefined");
-  REQUIRE(ev(vm, u"var s = 'a'; while (s.length < 18) s += 'a'; s += 'b'; 0") == "0");
+  REQUIRE(ev(vm, u"var s = 'a'; while (s.length < 14) s += 'a'; s += 'b'; 0") == "0");
   int appels = 0;
   Interrupt in([&] { return ++appels >= 1000; });
   Completion c = vm.eval(u"s.search(/(a+)+c|b/) + ',' + j(s.split(/(a+)+c|b/))", in);
@@ -490,5 +490,5 @@ TEST(web_js_regexp_an_interrupted_search_is_replayed) {
   Interrupt suite;
   c = vm.resume(suite);
   REQUIRE(c.kind == Completion::Kind::Normal);
-  CHECK_EQ(jstest::texte(c.value), std::string("18,aaaaaaaaaaaaaaaaaa|U|"));
+  CHECK_EQ(jstest::texte(c.value), std::string("14,aaaaaaaaaaaaaa|U|"));
 }
