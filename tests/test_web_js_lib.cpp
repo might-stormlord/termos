@@ -376,3 +376,128 @@ TEST(web_js_lib_the_epoch_assert_fires_on_a_retry_after_a_native_write) {
   CHECK(sortie.find("Retry après une écriture sur un objet préexistant") != std::string::npos);
 }
 #endif
+
+// --- tâche 11d : Function -- call, apply, bind, new Function, et le tremplin ---
+
+TEST(web_js_function_call_and_apply_rebind_this) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(a, b){ return this.x + a + b } f.call({x: 1}, 2, 3)"), std::string("6"));
+  CHECK_EQ(ev(vm, u"var x = 10; function g(){ return this.x } g.call(null)"), std::string("10"));   // script : nul -> global
+  CHECK_EQ(ev(vm, u"Object.prototype.toString.call(null) + Object.prototype.toString.call()"),
+           std::string("[object Null][object Undefined]"));                                        // natif : this BRUT
+  CHECK_EQ(ev(vm, u"f.apply({x: 1}, [2, 3])"), std::string("6"));
+  CHECK_EQ(ev(vm, u"f.apply({x: 1}, {length: 2, 0: 2, 1: 3})"), std::string("6"));
+  CHECK_EQ(ev(vm, u"function h(){ return f.apply({x: 0}, arguments) } h(1, 2)"), std::string("3"));
+  CHECK_EQ(ev(vm, u"f.apply(null, 1)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Function.prototype.call.call(f, {x: 4}, 5, 6)"), std::string("15"));
+  CHECK_EQ(ev(vm, u"Function.prototype.apply.call(f, {x: 4}, [5, 6])"), std::string("15"));
+  CHECK_EQ(ev(vm, u"f.apply({x: 1}, {length: -1})"), std::string("THROW"));   // ToUint32 : 2^32-1
+  // UN NATIF atteint par `apply` : le receveur est le 1er argument, PAS la cible d'apply.
+  CHECK_EQ(ev(vm, u"Object.prototype.toString.apply([])"), std::string("[object Array]"));
+  // … et avec un tableau d'arguments (le receveur n'est plus lu dans une case de
+  // l'instruction : le cas précédent, sans tableau, reste EN PLACE).
+  CHECK_EQ(ev(vm, u"Object.prototype.toString.apply([], [])"), std::string("[object Array]"));
+  CHECK_EQ(ev(vm, u"'' + ({}).hasOwnProperty.apply({ab: 1}, ['ab'])"), std::string("true"));
+  // UN `apply` DÉPLIÉ PAR UN AUTRE : le receveur (1er élément du premier tableau,
+  // déjà AU-DESSUS de sp_) ne doit pas être écrasé par les éléments du second.
+  CHECK_EQ(ev(vm, u"Function.prototype.apply.apply(function(a){ return this.n + a }, [{n: 'x'}, ['p']])"),
+           std::string("xp"));
+  // `call`/`apply` SANS argument : le receveur undefined n'est pas une case, et le
+  // natif qui le convertit (ToObject) lève quand même -- hors place, sans JS.
+  CHECK_EQ(ev(vm, u"Object.prototype.valueOf.call()"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.prototype.valueOf.apply()"), std::string("THROW"));
+  // O6 : le répartiteur compte ses intrinsèques.
+  CHECK(vm.intrinsic_counts_for_tests()[static_cast<size_t>(IntrinsicId::Call)] >= 4);
+  CHECK(vm.intrinsic_counts_for_tests()[static_cast<size_t>(IntrinsicId::Apply)] >= 6);
+}
+
+TEST(web_js_function_bind_flattens_and_constructs) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(a, b){ return this.x + a + b } var b = f.bind({x: 1}, 2); '' + b(3) + b.length"), std::string("61"));
+  CHECK_EQ(ev(vm, u"var bb = f.bind({x: 1}, 2).bind({x: 100}, 3); '' + bb() + bb.length"), std::string("60"));   // le this d'ORIGINE
+  CHECK_EQ(ev(vm, u"var P = function(a, b){ this.s = a + b }; var B = P.bind(null, 1); var o = new B(2);"
+                  u" '' + o.s + (o instanceof P) + (o instanceof B) + ('prototype' in B)"), std::string("3truetruefalse"));
+  // AUCUNE RÉCURSION C++ : cent mille bind successifs (Debug + ASan compris).
+  CHECK_EQ(ev(vm, u"var g = function(){ return 7 }; for (var i = 0; i < 100000; i++) g = g.bind(null); g()"), std::string("7"));
+  CHECK_EQ(ev(vm, u"new (Function.prototype.call.bind(f))()"), std::string("THROW"));   // call n'a pas de [[Construct]]
+  CHECK_EQ(ev(vm, u"new ((() => 1).bind(null))()"), std::string("THROW"));               // une fléchée non plus
+}
+
+TEST(web_js_function_constructor_compiles_in_the_global_scope) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"new Function('a', 'b', 'return a + b')(1, 2)"), std::string("3"));
+  CHECK_EQ(ev(vm, u"Function('a,b', 'return b')(1, 2)"), std::string("2"));
+  CHECK_EQ(ev(vm, u"Function('return this')() === this"), std::string("true"));
+  CHECK_EQ(ev(vm, u"var z = 1; function m(){ var z = 2; return Function('return z')() } m()"), std::string("1"));
+  CHECK_EQ(ev(vm, u"Function({ toString: function(){ return 'return 5' } })()"), std::string("5"));
+  CHECK_EQ(ev_err(vm, u"Function('}')").rfind("SyntaxError", 0), 0u);
+  CHECK_EQ(ev(vm, u"typeof Function.prototype + (Function.prototype.constructor === Function)"), std::string("functiontrue"));
+  CHECK_EQ(ev(vm, u"Function()()"), std::string("undefined"));
+}
+
+TEST(web_js_function_to_string_says_native_code_only_for_natives) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"Object.prototype.toString.toString()"), std::string("function toString() { [native code] }"));
+  CHECK_EQ(ev(vm, u"Function.prototype.call.toString()"), std::string("function call() { [native code] }"));
+  CHECK_EQ(ev(vm, u"(function f(a){ return a }).toString()"), std::string("function f() { [code source non conservé] }"));
+  CHECK_EQ(ev(vm, u"Function.prototype.toString.call({})"), std::string("THROW"));   // Verif::Fonction
+}
+
+// LE TREMPLIN : un appel déplié (bind) vers un natif dont l'argument exige du JS.
+TEST(web_js_function_the_trampoline_converts_outside_the_instruction) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = ''; var hop = Object.prototype.hasOwnProperty.bind({ab: 1});"
+                  u" hop({ toString: function(){ log += 't'; return 'ab' } }) + log"), std::string("truet"));
+  CHECK_EQ(ev(vm, u"Object.prototype.hasOwnProperty.apply({ab: 1}, [{ toString: function(){ return 'ab' } }])"), std::string("true"));
+  // UN `new` DÉPLIÉ par le tremplin garde son [[Construct]] (`String`, le cas du
+  // brief, arrive en 11e : `Function` est la seule cible constructible à conversion).
+  CHECK_EQ(ev(vm, u"new (Function.bind(null, 'a'))({ toString: function(){ return 'return a + 1' } })(2)"), std::string("3"));
+  // L'APPEL INTERNE (Recu) vers un natif qui exige du JS : le tremplin aussi.
+  CHECK_EQ(ev(vm, u"({ toString: Function.prototype.call.bind(hop, {ab: 1}, { toString: function(){ return 'ab' } }) }) + ''"),
+           std::string("true"));
+}
+
+TEST(web_js_function_a_self_containing_apply_chain_is_a_named_range_error) {
+  Heap h;
+  Vm vm(h);
+  const std::string m = ev_err(vm, u"var A = Function.prototype.apply; var a = []; a[0] = A; a[1] = a; A.apply(A, a)");
+  CHECK_EQ(m.rfind("RangeError", 0), 0u);
+  CHECK(m.find("dépliage") != std::string::npos);
+}
+
+TEST(web_js_function_calls_survive_the_gc_torture) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(a, b){ return [this.x, a, b].length + a } var s = 0;"
+                  u" for (var i = 0; i < 20; i++) s += f.call({x: [i]}, i, 0) + f.apply(null, [1, [2]]) + f.bind({}, 2)(3);"
+                  u" s"), std::string("430"));
+  CHECK(h.collections_for_tests() > 100);
+}
+
+// LE MUR BALAYÉ SUR UN APPEL DÉPLIÉ : les arguments liés sont posés AU-DESSUS de
+// sp_, jamais dans les cases de l'instruction -- un Retry (push_frame refusé par
+// le tas) rejoue l'instruction sur des opérandes intacts.
+TEST(web_js_function_a_bound_call_refused_by_the_heap_replays_on_intact_operands) {
+  constexpr size_t kMarge = 512, kBalayage = 8192, kPas = 32;
+  size_t rejeux = 0;
+  int faux = 0;
+  for (size_t delta = 0; delta < kBalayage; delta += kPas) {
+    Heap h;
+    Vm vm(h);
+    REQUIRE(ev(vm, u"var g = (function(a, b){ return a + b }).bind(null, 'x');"
+                   u" var hop = Object.prototype.hasOwnProperty.bind({ab: 1}); 0") == "0");
+    const size_t mur = h.live_bytes_for_tests() + kMarge + delta;
+    h.set_limits_for_tests(mur, mur);
+    const std::string r = ev(vm, u"'' + g('y') + hop({ toString: function(){ return 'ab' } }) + g('z') + g('w')");
+    if (r != "xytruexzxw" && r != "ABORT") { if (faux++ == 0) std::printf("    [bind] delta=%zu : %s\n", delta, r.c_str()); }
+    rejeux += vm.retries_for_tests();
+  }
+  CHECK_EQ(faux, 0);
+  CHECK(rejeux > 0);
+}

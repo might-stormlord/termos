@@ -27,6 +27,11 @@ enum class Op : uint8_t {
   // remplace le maillon déclaratif courant par une COPIE -- la liaison PAR
   // ITÉRATION de `for (let i…)`. Pile : → (rien).
   RenewBlockScope,
+  // Tâche 11d, EN FIN (les valeurs des précédents ne bougent pas). Aucun opérande.
+  // Pile de SA trame : this a1…an -> r. « Appelle trames_.back().callee avec le
+  // receveur dans la case base_pile et les arguments au-dessus » -- puis
+  // `Return`. Le seul code du Chunk Vm::tremplin_.
+  Tremplin,
   kCount
 };
 
@@ -75,7 +80,7 @@ inline constexpr OpInfo kOpInfo[] = {
   {"TryBegin", Operande::U32}, {"TryEnd", Operande::Aucun}, {"PushCatchScope", Operande::U32},
   {"ForInPrepare", Operande::Aucun}, {"ForInNext", Operande::U32},
   {"SetCompletion", Operande::Aucun}, {"End", Operande::Aucun},
-  {"RenewBlockScope", Operande::Aucun},
+  {"RenewBlockScope", Operande::Aucun}, {"Tremplin", Operande::Aucun},
 };
 static_assert(std::size(kOpInfo) == static_cast<size_t>(Op::kCount),
               "un opcode neuf sans sa ligne de table NE COMPILE PAS");
@@ -117,9 +122,10 @@ static_assert(op_porte_son_nom(Op::TryBegin, "TryBegin"));
 static_assert(op_porte_son_nom(Op::PushCatchScope, "PushCatchScope"));
 static_assert(op_porte_son_nom(Op::ForInNext, "ForInNext"));
 static_assert(op_porte_son_nom(Op::Undef, "Undef") && op_porte_son_nom(Op::End, "End"));
-// Sans opérande, mais la DERNIÈRE ligne : elle seule dit que la table finit
-// bien là où l'énumération finit (tâche 8).
 static_assert(op_porte_son_nom(Op::RenewBlockScope, "RenewBlockScope"));
+// Sans opérande, mais la DERNIÈRE ligne : elle seule dit que la table finit
+// bien là où l'énumération finit (tâche 8 ; Tremplin depuis 11d).
+static_assert(op_porte_son_nom(Op::Tremplin, "Tremplin"));
 
 // La longueur totale d'une instruction (opcode + opérande).
 [[nodiscard]] constexpr size_t op_length(Op op) {

@@ -94,6 +94,10 @@ enum class NativeId : uint16_t {
   ObjectProtoIsPrototypeOf,     // §15.2.4.6
   ObjectProtoPropertyIsEnumerable,   // §15.2.4.7
   ObjectProtoValueOf,           // §15.2.4.4
+  // --- 11d : Function.prototype (ES5.1 §15.3.4) ; call, apply et Function sont
+  // des INTRINSÈQUES (IntrinsicId), reconnues par le répartiteur ---
+  FunctionProtoBind,            // §15.3.4.5
+  FunctionProtoToString,        // §15.3.4.2
   kCount
 };
 
@@ -132,6 +136,8 @@ Completion nat_object_proto_has_own_property(Vm&, const Value&, const Value*, si
 Completion nat_object_proto_is_prototype_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_object_proto_property_is_enumerable(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_object_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_function_proto_bind(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_function_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -171,6 +177,12 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
   {NativeId::ObjectProtoValueOf, Porteur::ObjectProto, u"valueOf", nat_object_proto_value_of, nullptr, 0,
    Verif::Aucune, Coerce::ToObject, {}, Coerce::None, true, Porteur::Aucun},
+  // ES5.1 §15.3.4.5 : « If IsCallable(Target) is false, throw a TypeError » est
+  // l'étape 2 -- le contrôle du receveur ; aucun argument converti.
+  {NativeId::FunctionProtoBind, Porteur::FunctionProto, u"bind", nat_function_proto_bind, nullptr, 1,
+   Verif::Fonction, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::FunctionProtoToString, Porteur::FunctionProto, u"toString", nat_function_proto_to_string, nullptr, 0,
+   Verif::Fonction, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
 static_assert(kNativeCount == static_cast<size_t>(NativeId::kCount), "un NativeId sans sa ligne NE COMPILE PAS");

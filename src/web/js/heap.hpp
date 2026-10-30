@@ -75,8 +75,8 @@ class Heap {
   // `objet` : pour Declarative, nullptr => le tas crée un PlainObj À PROTOTYPE NUL.
   [[nodiscard]] Env* new_env(EnvKind k, Obj* objet, Env* parent);
   // LA PREMIÈRE des quatre fabriques de Fun du §10 de la spec ; new_native
-  // (11b) ; new_bound et new_foreign_method arrivent avec leurs producteurs
-  // (11d, phase C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
+  // (11b), new_bound (11d) ; new_foreign_method arrive avec son producteur
+  // (phase C). `portee` est un Env* (précision du 6 septembre au §5.4), pas un Obj*.
   [[nodiscard]] Fun* new_function(Obj* prototype, Chunk* c, uint32_t gabarit, Env* portee,
                                   Value this_lexical);
   // UNE INTRINSÈQUE RECONNUE PAR LE RÉPARTITEUR (§12.1) : `eval` (tâche 8).
@@ -85,6 +85,11 @@ class Heap {
   // (`new_native(const NativeEntry*, Obj*)`) : un NativeId se range dans un
   // uint16_t et ne pend jamais.
   [[nodiscard]] Fun* new_native(Obj* prototype, NativeId id);
+  // UNE FONCTION LIÉE (§6.2, §10). `argv` est recopié (chargé). nullptr au plafond.
+  // PRÉCONDITION : `cible` n'est pas une Bound (`bind` aplatit, object.hpp).
+  // ⚠️ Diverge de la spec (§10 : `new_bound(Fun*, Value, const Value*, size_t)`) :
+  // le prototype en premier, comme toutes les fabriques livrées.
+  [[nodiscard]] Fun* new_bound(Obj* prototype, Fun* cible, Value this_lie, const Value* argv, size_t argc);
   // L'OBJET `arguments` LIÉ (§20.2) : `mapped[i]` est le nom du paramètre que
   // l'indice i lie dans `env`, ou nullptr. Le vecteur est CHARGÉ à sa
   // capacité, et déchargé par detruire().

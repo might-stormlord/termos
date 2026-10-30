@@ -13,6 +13,7 @@
 #include "web/js/compiler.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -73,6 +74,9 @@ class Compilation {
   Compilation& operator=(const Compilation&) = delete;
 
   [[nodiscard]] Chunk* compiler();
+
+ private:
+  void programme();   // le gabarit [0] d'un Program ou d'un Eval
 
  private:
   // --- outillage ------------------------------------------------------------
@@ -1379,6 +1383,33 @@ void Compilation::retour(uint32_t id) {
 }
 
 Chunk* Compilation::compiler() {
+  if (mode_ == CompileMode::Function) {
+    // `new Function(p…, corps)` : la racine est un nœud Function anonyme
+    // (AstParser::parse_function_parts). Le gabarit [0] est un programme VIDE,
+    // jamais exécuté (`End`) ; la racine mise en file devient le gabarit [1],
+    // que Vm::construire_fonction ferme sur la portée GLOBALE.
+    FunctionTemplate p;
+    p.ligne = 1;
+    gabarits_.push_back(std::move(p));
+    g_ = 0;
+    emettre(Op::End);
+    const uint32_t g = nouveau_gabarit(ast_.root);
+    assert(g == 1);
+    (void)g;
+  } else {
+    programme();
+  }
+  // LES CORPS DE FONCTIONS : une FILE, jamais une récursion. Elle grossit
+  // pendant qu'on la parcourt (fonctions imbriquées).
+  for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
+  if (echec_) return nullptr;
+  rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
+  Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_));
+  if (c == nullptr) epuise();
+  return c;
+}
+
+void Compilation::programme() {
   const AstNode& prog = N(ast_.root);
   FunctionTemplate p;
   p.flags = prog.flags;
@@ -1399,20 +1430,11 @@ Chunk* Compilation::compiler() {
   // pousse pour chaque eval (ils ne fuient pas). Leurs DeclLexical sont émis
   // EN TÊTE du code, avant toute autre instruction : la machine les y lit
   // pour refuser une redéclaration AVANT d'exécuter quoi que ce soit.
-  (void)mode_;
   lexicales_.push_back(noms_lexicaux(prog.list));
   declarer_lexicales(prog.list, false);
   suite(prog.list);
   situer(prog);
   emettre(Op::End);
-  // LES CORPS DE FONCTIONS : une FILE, jamais une récursion. Elle grossit
-  // pendant qu'on la parcourt (fonctions imbriquées).
-  for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
-  if (echec_) return nullptr;
-  rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
-  Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_));
-  if (c == nullptr) epuise();
-  return c;
 }
 
 }  // namespace
@@ -1433,6 +1455,25 @@ Chunk* Compiler::compile(Heap& h, std::u16string_view source, CompileMode mode, 
     }
   }
   Compilation c(h, ast, mode, in, err);
+  return c.compiler();
+}
+
+Chunk* Compiler::compile_function(Heap& h, std::u16string_view params, std::u16string_view corps,
+                                  Interrupt& in, CompileError& err) {
+  err = CompileError{};
+  Ast ast;
+  {
+    AstParser p(corps);
+    ParseError perr;
+    if (!p.parse_function_parts(params, ast, in, perr)) {
+      err.message = std::move(perr.message);
+      err.line = perr.line;
+      err.col = perr.col;
+      err.interrupted = perr.interrupted;
+      return nullptr;
+    }
+  }
+  Compilation c(h, ast, CompileMode::Function, in, err);
   return c.compiler();
 }
 

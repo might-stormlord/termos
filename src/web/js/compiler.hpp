@@ -29,6 +29,7 @@ struct CompileError {
 enum class CompileMode : uint8_t {
   Program,      // un <script> : `var` et fonctions remontés dans l'objet GLOBAL
   Eval,         // eval direct : `var` remontés dans le maillon VARIABLE de l'appelant (tâche 8)
+  Function,     // `new Function(p…, corps)` : gabarit [1] = la fonction, gabarit [0] = un programme vide
 };
 
 // Appelant : Vm::eval() (tâche 7) -- elle-même orpheline déclarée jusqu'au
@@ -51,6 +52,14 @@ class Compiler {
   // (eval : programme_).
   [[nodiscard]] static Chunk* compile(Heap& h, std::u16string_view source, CompileMode mode,
                                       Interrupt& in, CompileError& err);
+  // LE CONSTRUCTEUR Function (ES5.1 §15.3.2.1). `params` : les paramètres joints
+  // par des virgules ; `corps` : le corps, où un `}` est une erreur et jamais la
+  // fin. Premier appelant de production d'AstParser::parse_function_parts
+  // (orpheline de la phase A). Même contrat que compile() (Chunk* nu : §9.2).
+  // Appelant : Vm::construire_fonction.
+  [[nodiscard]] static Chunk* compile_function(Heap& h, std::u16string_view params,
+                                               std::u16string_view corps, Interrupt& in,
+                                               CompileError& err);
 };
 
 }  // namespace sshos::web::js

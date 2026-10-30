@@ -120,6 +120,8 @@ class Vm final : public RootSource {
   void force_retry_after_a_native_write_for_tests() { rejeu_force_ = true; }
   // O6 (§23.4) : le nombre d'appels de chaque natif. Livrés ICI, lus par la tâche 16.
   [[nodiscard]] const std::array<uint32_t, kNativeCount>& native_counts_for_tests() const { return natifs_; }
+  // O6 : le nombre de passages de chaque intrinsèque au répartiteur (Vm::appeler).
+  [[nodiscard]] const std::array<uint32_t, kIntrinsicIdCount>& intrinsic_counts_for_tests() const { return intrinseques_; }
 
   // LES NOMS QUE LA MACHINE ET LES NATIFS ÉCRIVENT, internés une fois et TRACÉS
   // (la table d'internement est FAIBLE : non tracés, ils seraient purgés).
@@ -207,17 +209,51 @@ class Vm final : public RootSource {
   // aussi les let/const de tête du script ; sinon (un eval qui déclare dans
   // le global) seulement ses var et fonctions.
   [[nodiscard]] Step verifier_couche_lexicale(Chunk* c, bool programme);
-  // TOUT APPEL D'UN Fun passe ici : la forme Script pousse sa trame ; la
-  // forme Intrinsic est reconnue par le répartiteur (§12.1) ; la forme Native
-  // passe par appeler_natif (§9.5). Rend Next (Pile), Pushed (Recu), Returned
-  // (Recu rendu sans trame : l'eval d'une non-chaîne, un natif), ou l'échec.
+  // TOUT APPEL D'UN Fun passe ici, `new` compris (Construit) : la forme Script
+  // pousse sa trame ; la forme Intrinsic est reconnue par le répartiteur (§12.1) ;
+  // la forme Native passe par appeler_natif (§9.5) ; `call`, `apply` et une Bound
+  // se DÉPLIENT -- une boucle bornée (kMaxDepliage), jamais une récursion. Rend
+  // Next (Pile, Construit), Pushed (Recu), Returned (Recu rendu sans trame :
+  // l'eval d'une non-chaîne, un natif), ou l'échec.
   [[nodiscard]] Step appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers retour,
                              uint32_t dest);
+  // ⚠️ NON MESURÉE (§16.1). Au-delà : RangeError « pile d'exécution épuisée ».
+  // Une chaîne `apply` qui se contient elle-même ([A, a] avec a[1] = a) dépilerait
+  // sans fin DANS une instruction.
+  static constexpr uint32_t kMaxDepliage = 1024;
+  // ⚠️ NON MESURÉE. Les arguments d'un `apply` au-delà : RangeError.
+  static constexpr uint32_t kMaxArgumentsApply = kMaxStack / 4;
+  // LE TREMPLIN : une trame à soi pour un appel dont les opérandes ne sont plus
+  // des cases de l'instruction. Pousse [this, args] au-dessus de sp_, dans SA
+  // trame (callee = f, chunk = tremplin_). Rend Pushed (Recu) ou Next.
+  [[nodiscard]] Step pousser_tremplin(Fun* f, Value this_v, uint32_t argv, uint32_t argc,
+                                      RetourVers retour, uint32_t dest);
+  // `Function(p…, corps)` (ES5.1 §15.3.2.1), appelé ou construit : chaque
+  // argument en ToString -- EN PLACE si `en_place`, sans JS sinon (appeler() a
+  // pris le tremplin s'il en fallait) --, compile_function, et une fermeture sur
+  // la portée GLOBALE.
+  [[nodiscard]] Step construire_fonction(uint32_t argv, uint32_t argc, bool en_place,
+                                         RetourVers retour, uint32_t dest);
+  // VRAI si appeler `f` (un natif, ou l'intrinsèque Function) exigerait du JS :
+  // un ToString/ToNumber sur un receveur (sauf `construit`) ou un argument qui
+  // est un OBJET. Pur.
+  [[nodiscard]] bool exige_js_pour(const Fun* f, bool construit, const Value& recv, uint32_t argv,
+                                   uint32_t argc) const;
+  // LE CHEMIN EN DONNÉES DE `apply` (ES5.1 §15.3.4.3 étapes 5-7) : `length` puis
+  // chaque indice de `o`, lus SANS JS, écrits dans [vers, vers + n). ExigeJs : un
+  // accesseur trouvé, ou un `length` objet ; TropLong : ToUint32(length) > max ;
+  // Tas : la clé d'un indice (ou l'unité d'une Box String) ne s'alloue pas.
+  enum class Lecture : uint8_t { Ok, ExigeJs, TropLong, Tas };
+  [[nodiscard]] Lecture lire_tableau_en_donnees(Obj* o, uint32_t vers, uint32_t max, uint32_t& n);
+  // [[Construct]] d'une fonction de SCRIPT (ES5.1 §13.2.2) : l'objet neuf, de
+  // prototype F.prototype (ou Object.prototype), puis la trame.
+  [[nodiscard]] Step construire_script(Fun* f, uint32_t argv, uint32_t argc, uint32_t dest);
   // L'APPEL D'UN NATIF (§9.5), voir vm.cpp.
   // `operandes_en_place` : le receveur (s'il est une case) et les arguments sont des
-  // CASES DE L'INSTRUCTION -- vrai pour `Call` et `New`, et pour `CallIntrinsic` (12a,
-  // receveur hors pile MAIS arguments en place) ; faux pour un appel interne (Recu)
-  // et pour un appel déplié (11d : bind, apply). ⚠️ `this_slot == kHorsPile` ne dit
+  // CASES DE L'INSTRUCTION -- vrai pour `Call`, `New`, `Tremplin` (et pour
+  // `CallIntrinsic`, 12a : receveur hors pile MAIS arguments en place) ; faux pour
+  // un appel interne (Recu) et pour un appel déplié (bind, apply) -- qui n'arrivent
+  // ici que si aucune conversion n'exige de JS (sinon : le tremplin). ⚠️ `this_slot == kHorsPile` ne dit
   // PAS « hors place » : c'est pourquoi le paramètre est explicite.
   [[nodiscard]] Step appeler_natif(Fun* f, Value this_v, uint32_t this_slot, uint32_t argv,
                                    uint32_t argc, bool operandes_en_place, RetourVers retour,
@@ -302,6 +338,8 @@ class Vm final : public RootSource {
   size_t rejeux_ = 0;              // retries_for_tests()
   bool naufrage_ = false;          // le constructeur a manqué de tas : tout eval() avorte
   std::array<uint32_t, kNativeCount> natifs_{};      // O6
+  std::array<uint32_t, kIntrinsicIdCount> intrinseques_{};   // O6
+  Chunk* tremplin_ = nullptr;      // [Tremplin][Return] -- TRACÉ
   bool rejeu_force_ = false;       // force_retry_after_a_native_write_for_tests()
   // OÙ L'INSTALLATEUR POSE (Porteur -> objet) : TRACÉS. Remplis par le
   // constructeur AVANT installer_natifs() pour les objets qui existent déjà,

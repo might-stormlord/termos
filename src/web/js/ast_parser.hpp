@@ -34,14 +34,12 @@ class AstParser {
   // reprenable (§8) : une interruption ABANDONNE, et l'appelant recompile.
   // Appelant de production : Compiler::compile() (tâche 6).
   [[nodiscard]] bool parse_program(Ast& out, Interrupt& in, ParseError& err);
-  // Pour `new Function(p, corps)` (phase B) : la liste de paramètres et le
+  // Pour `new Function(p, corps)` : la liste de paramètres et le
   // corps sont analysés comme ceux d'une fonction. `out.root` est alors un
   // nœud Function anonyme (kFunExpression) dont le corps est la source
   // donnée au constructeur ; un `}` dans le corps est une erreur, jamais la
-  // fin de la fonction.
-  //
-  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est le constructeur
-  // `Function` (phase B) ; retirer cette mention à son arrivée.
+  // fin de la fonction. Appelant de production : Compiler::compile_function()
+  // (le constructeur `Function`, tâche 11d).
   [[nodiscard]] bool parse_function_parts(std::u16string_view params, Ast& out,
                                           Interrupt& in, ParseError& err);
 

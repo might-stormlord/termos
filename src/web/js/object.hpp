@@ -189,9 +189,14 @@ enum class FunForm : uint8_t {
                  // ni chunk, ni gabarit, ni portée
   Native,        // une ligne de kNatives (native.hpp) : appelée par Vm::appeler_natif,
                  // qui convertit ses opérandes AVANT (§9.5) ; ni chunk, ni gabarit, ni portée
-  // Bound (11d) et ForeignMethod (phase C) -- chacune AVEC son producteur.
+  Bound,         // `bind` (11d, §6.2) : une cible, un `this` et des arguments liés ;
+                 // DÉPLIÉE par Vm::appeler, jamais appelée elle-même
+  // ForeignMethod (phase C) -- AVEC son producteur.
 };
-enum class IntrinsicId : uint8_t { Eval };   // Function, call, apply : phase B (§12.1)
+// L'ORDRE EST CELUI DU RÉPARTITEUR (Vm::appeler) ; kCount pour O6
+// (Vm::intrinsic_counts_for_tests).
+enum class IntrinsicId : uint8_t { Eval, Function, Call, Apply, kCount };
+inline constexpr size_t kIntrinsicIdCount = static_cast<size_t>(IntrinsicId::kCount);
 
 class Chunk;
 
@@ -209,6 +214,13 @@ class Fun final : public Obj {
   [[nodiscard]] const Value& lexical_this() const { return this_lexical_; }
   // PRÉCONDITION form() == FunForm::Native : le rang de sa ligne dans kNatives.
   [[nodiscard]] uint16_t native_index() const { return natif_; }
+  // PRÉCONDITION form() == FunForm::Bound. ⚠️ JAMAIS une Bound : `bind` APLATIT
+  // (ES5.1 §15.3.4.5 composé avec lui-même : cible d'origine, this d'origine,
+  // arguments concaténés -- et `length` identique). Sans l'aplatissement, cent
+  // mille `bind` successifs feraient un appel de cent mille dépliages.
+  [[nodiscard]] Fun* bound_target() const { return cible_; }
+  [[nodiscard]] const Value& bound_this() const { return this_lexical_; }   // le même champ que la fléchée
+  [[nodiscard]] const std::vector<Value>& bound_args() const { return args_lies_; }
 
  private:
   friend class Heap;
@@ -221,6 +233,9 @@ class Fun final : public Obj {
   Fun(Obj* proto, uint16_t natif)
       : Obj(CellKind::Fun, proto), form_(FunForm::Native), natif_(natif), chunk_(nullptr),
         gabarit_(0), scope_(nullptr) {}
+  Fun(Obj* proto, Fun* cible, Value this_lie)
+      : Obj(CellKind::Fun, proto), form_(FunForm::Bound), chunk_(nullptr), gabarit_(0),
+        scope_(nullptr), this_lexical_(this_lie), cible_(cible) {}
   ~Fun() = default;   // privé : seul Heap détruit
   FunForm form_;
   IntrinsicId intrinsic_ = IntrinsicId::Eval;
@@ -229,6 +244,8 @@ class Fun final : public Obj {
   uint32_t gabarit_;
   Env* scope_;
   Value this_lexical_;
+  Fun* cible_ = nullptr;
+  std::vector<Value> args_lies_;   // CHARGÉ au tas à sa capacité (new_bound), déchargé par detruire()
 };
 
 // L'OBJET `arguments` LIÉ (ES5.1 §10.6, non strict ; précision du 6 septembre

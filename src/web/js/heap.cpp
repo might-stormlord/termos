@@ -163,7 +163,8 @@ void Heap::detruire(Cell* c) {
     }
     case CellKind::Fun: {
       Fun* f = static_cast<Fun*>(c);
-      octets += f->props_.capacity() * sizeof(Property) + f->index_.capacity() * sizeof(uint32_t);
+      octets += f->props_.capacity() * sizeof(Property) + f->index_.capacity() * sizeof(uint32_t) +
+                f->args_lies_.capacity() * sizeof(Value);
       delete f;
       break;
     }
@@ -257,7 +258,9 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
       }
       t.trace(f->chunk_);
       t.trace(f->scope_);
-      t.trace(f->this_lexical_);
+      t.trace(f->this_lexical_);   // ou le `this` LIÉ d'une Bound
+      t.trace(f->cible_);          // une Bound : sa cible et ses arguments liés
+      for (const Value& v : f->args_lies_) t.trace(v);
       break;
     }
     case CellKind::Args: {
@@ -450,6 +453,23 @@ Fun* Heap::new_native(Obj* prototype, NativeId id) {
   void* mem = allouer(sizeof(Fun));
   if (mem == nullptr) return nullptr;
   Fun* f = new (mem) Fun(prototype, static_cast<uint16_t>(id));
+  enfiler(f, sizeof(Fun));
+  return f;
+}
+
+Fun* Heap::new_bound(Obj* prototype, Fun* cible, Value this_lie, const Value* argv, size_t argc) {
+  assert(cible != nullptr && cible->form() != FunForm::Bound && "bind aplatit : jamais une liée de liée");
+  // Le vecteur est chargé AVANT la cellule : un échec ne laisse rien à défaire.
+  if (!charge(argc * sizeof(Value))) return nullptr;
+  void* mem = allouer(sizeof(Fun));
+  if (mem == nullptr) {
+    decharge(argc * sizeof(Value));
+    return nullptr;
+  }
+  Fun* f = new (mem) Fun(prototype, cible, this_lie);
+  f->args_lies_.reserve(argc);
+  if (f->args_lies_.capacity() > argc) charge_forced((f->args_lies_.capacity() - argc) * sizeof(Value));
+  f->args_lies_.assign(argv, argv + argc);
   enfiler(f, sizeof(Fun));
   return f;
 }
