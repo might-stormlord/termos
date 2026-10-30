@@ -1953,6 +1953,10 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
         Heap::note_write(static_cast<Args*>(o)->env()->object());
         l->value = v;
       }
+      // Une clé d'indice éparse RÉÉCRITE crédite la reprise (12c, ronde 4) : le
+      // `shift` générique d'un tableau remué la paie ainsi. `p` n'est plus lu après.
+      uint32_t i = 0;
+      if (o->cell_kind() == CellKind::Arr && indice_de_tableau(cle, i)) static_cast<Arr*>(o)->crediter_la_reprise(heap_);
     }
     return Step::Next;
   }

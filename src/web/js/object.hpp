@@ -186,6 +186,11 @@ class Arr final : public Obj {
   // PRÉCONDITION de splice_dense ; compte l'époque. O(size) en une instruction,
   // sans poll, borné par le plafond du tas : exception à inscrire au §15.2 (tâche 17b).
   void reverse_dense();
+  // UNE ÉCRITURE ÉPARSE vient d'avoir lieu (une clé d'indice propre allouée ou
+  // réécrite) : elle crédite la reprise, et la tente si le crédit couvre props_
+  // (ronde 4 de 12c, object.cpp). Appelée par put_index et par Vm::ecrire. Un refus
+  // du tas laisse simplement le tableau épars.
+  void crediter_la_reprise(Heap& h);
 
  private:
   friend class Heap;
@@ -199,8 +204,8 @@ class Arr final : public Obj {
   explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}
   ~Arr() = default;   // privé : seul Heap détruit
   // LE CRÉDIT DE REPRISE (ronde 4 de 12c ; object.cpp, au-dessus de
-  // reprendre_la_queue) : kCreditParEcriture par écriture éparse qui alloue sa clé
-  // d'indice ; chaque clé trouvée par la mesure en consomme une. JAMAIS remis à
+  // reprendre_la_queue) : kCreditParEcriture par écriture éparse (crediter_la_reprise) ;
+  // chaque clé trouvée par la mesure en consomme une. JAMAIS remis à
   // zéro : c'est ce qui borne les oscillations. Saturé à 2^32 - 1.
   static constexpr uint32_t kCreditParEcriture = 4;
   std::vector<Value> dense_;

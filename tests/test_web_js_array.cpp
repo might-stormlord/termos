@@ -345,6 +345,48 @@ TEST(web_js_array_an_array_stirred_once_regains_its_fast_paths) {
   CHECK_EQ(a->dense().size(), static_cast<size_t>(a->length()));
 }
 
+namespace {
+#ifdef NDEBUG
+constexpr int kNDecale = 4000, kToursDecale = 200;
+constexpr double kPlafondDecale = 1.0;   // s CPU par méthode : 79821f0 2,3-2,8 s, cff86cd 0,01 s (rapport, ronde 4)
+#else
+constexpr int kNDecale = 1000, kToursDecale = 100;
+constexpr double kPlafondDecale = 3.0;   // s CPU par méthode, Debug ASan (mesures au rapport, ronde 4)
+#endif
+}  // namespace
+
+// RONDE 4 : UN TABLEAU REMUÉ UNE FOIS PUIS SEULEMENT DÉCALÉ (`shift`, `unshift`,
+// `splice`, sans aucun `push`) retrouve aussi sa partie dense : le premier appel
+// générique RÉÉCRIT les clés éparses, et ces réécritures créditent la reprise.
+// Sans elles, chaque appel restait générique, en O(n) (re-revue 2 : ×300 à ×400).
+TEST(web_js_array_a_stirred_array_regains_its_fast_paths_by_shifting) {
+  Heap h;
+  Vm vm(h);
+  const std::string n8 = std::to_string(kNDecale), t8 = std::to_string(kToursDecale);
+  const std::u16string n(n8.begin(), n8.end()), tours(t8.begin(), t8.end());
+  struct Methode {
+    const char16_t* appel;
+    std::string attendu;   // length + ',' + a[0]
+  };
+  const Methode methodes[] = {
+      {u"a.shift()", std::to_string(kNDecale - kToursDecale) + "," + t8},
+      {u"a.unshift(r)", std::to_string(kNDecale + kToursDecale) + "," + std::to_string(kToursDecale - 1)},
+      {u"a.splice(10, 1, r, r)", std::to_string(kNDecale + kToursDecale) + ",0"},
+  };
+  for (const Methode& m : methodes) {
+    const double t0 = cpu_s();
+    CHECK_EQ(ev(vm, u"var N = " + n + u", a = []; for (var i = 0; i < N; i++) a[i] = i; delete a[N / 2]; a[N / 2] = N / 2;"
+                    u" for (var r = 0; r < " + tours + u"; r++) " + std::u16string(m.appel) + u"; a.length + ',' + a[0]"),
+             m.attendu);
+    const double t = cpu_s() - t0;
+    std::printf("    remué une fois puis %d appels : %.3f s (plafond %.1f s)\n", kToursDecale, t, kPlafondDecale);
+    CHECK(t < kPlafondDecale);
+    Arr* a = tableau_global(h, vm, u"a");
+    REQUIRE(a != nullptr);
+    CHECK_EQ(a->dense().size(), static_cast<size_t>(a->length()));
+  }
+}
+
 // RONDE 4 : UNE QUEUE RÉÉCRITE PAR DES ÉCRITURES ÉPARSES PAIE SA PROPRE REPRISE. Un
 // trou rebouché sans crédit laisse la queue éparse (aucune écriture éparse ne l'a
 // payée) ; ses clés supprimées puis réécrites à rebours créditent assez pour que

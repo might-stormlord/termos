@@ -297,18 +297,23 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
     p->value = v;
   } else if (!add_own(h, key, v, kDefaultData)) {   // push_property compte l'époque
     return false;
-  } else if (i != 0xFFFFFFFFu) {
-    // ronde 4 : une écriture éparse qui ALLOUE sa clé d'indice crédite la reprise
-    // (le CRÉDIT, au-dessus de reprendre_la_queue). Assez de crédit pour toute la
-    // queue : la suite qui part de la fin dense est tentée ici -- sans elle, un
-    // tableau remué une fois puis rempli par `push` (des écritures au-delà de la
-    // fin dense) ne retrouverait jamais sa partie dense. Un refus du tas laisse
-    // le tableau épars : l'écriture, elle, est faite.
-    credit_ = credit_ > 0xFFFFFFFFu - kCreditParEcriture ? 0xFFFFFFFFu : credit_ + kCreditParEcriture;
-    if (credit_ >= props_.size()) (void)reprendre_la_queue(h, static_cast<uint32_t>(dense_.size()), nullptr);
   }
   if (i != 0xFFFFFFFFu && length_ < i + 1) length_ = i + 1;
+  if (i != 0xFFFFFFFFu) crediter_la_reprise(h);   // ronde 4 : une écriture éparse
   return true;
+}
+
+// LE CRÉDIT DE REPRISE (ronde 4 ; la borne est au-dessus de reprendre_la_queue).
+// Une écriture ÉPARSE -- une clé d'indice propre allouée ou réécrite, par put_index
+// ou par l'écriture ordinaire de la machine (Vm::ecrire) -- crédite
+// kCreditParEcriture. Assez de crédit pour couvrir props_ : la suite qui part de
+// la fin dense est tentée ici. Sans elle, un tableau remué une fois puis rempli par
+// `push` (des écritures AU-DELÀ de la fin dense), ou décalé par le `shift`
+// générique (des RÉÉCRITURES de clés éparses), ne retrouverait jamais sa partie
+// dense. Un refus du tas laisse le tableau épars : l'écriture, elle, est faite.
+void Arr::crediter_la_reprise(Heap& h) {
+  credit_ = credit_ > 0xFFFFFFFFu - kCreditParEcriture ? 0xFFFFFFFFu : credit_ + kCreditParEcriture;
+  if (credit_ >= props_.size() && has_index_keys()) (void)reprendre_la_queue(h, static_cast<uint32_t>(dense_.size()), nullptr);
 }
 
 // ⚠️ EXCEPTION NOMMÉE (§9.2 et §15.2 de la spec, revue finale de la phase A) :
@@ -437,7 +442,7 @@ void Arr::reverse_dense() {
 // - un AJOUT en queue (i == dense_.size(), la clé i ABSENTE -- put_index l'a
 //   cherchée) sur un tableau qui porte des clés d'indice propres : `*v` va dans la
 //   partie dense, puis la suite i+1, i+2… peut la rejoindre ;
-// - une écriture ÉPARSE qui vient d'allouer sa clé, quand le crédit couvre props_ :
+// - une écriture ÉPARSE (crediter_la_reprise), quand le crédit couvre props_ :
 //   `v` est nul, et la suite part de la fin dense elle-même (debut == dense_.size()).
 // La suite : des propriétés de DONNÉES ORDINAIRES (kDefaultData) consécutives --
 // seulement sur un tableau extensible.
@@ -451,13 +456,13 @@ void Arr::reverse_dense() {
 // pour toujours un tableau remué une fois ; le compteur à remise à zéro (ronde 3)
 // se remettait à zéro à bas prix (`push` puis `pop`, une clé éparse jetable,
 // `a.length = N`). D'où un CRÉDIT, sans aucune remise :
-// - chaque écriture éparse qui ALLOUE sa clé d'indice (put_index) ajoute
-//   kCreditParEcriture = 4 ; rien d'autre ne crédite ;
+// - chaque écriture éparse (une clé d'indice propre allouée ou réécrite, chacune
+//   une opération O(1) du script) ajoute kCreditParEcriture = 4 ; rien d'autre ne
+//   crédite -- ni remove_index, ni despecialiser, ni set_length, ni remove_own ;
 // - chaque clé TROUVÉE par la mesure consomme une unité, reprise ou non ; la mesure
 //   s'arrête quand le crédit est épuisé (au plus une recherche de plus, O(1)).
 // LA BORNE : les recherches et les reprises (O(p) <= 4m) coûtent au plus
-// O(4 x écritures éparses), qui ont chacune déjà payé à BASE l'allocation de leur
-// clé ; et une case n'est remise en propriété (remove_index, despecialiser) qu'après
+// O(4 x écritures éparses), qui ont chacune déjà payé leur O(1) à BASE ; et une case n'est remise en propriété (remove_index, despecialiser) qu'après
 // être devenue dense par une écriture ou par une reprise payée -- au plus
 // écritures + crédit consommé. Total : BASE + O(écritures), quel que soit le motif.
 // ⚠️ ALLOUER D'ABORD : la capacité de dense_ AVANT le premier retrait ; Tas
