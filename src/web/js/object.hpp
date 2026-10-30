@@ -199,6 +199,9 @@ class Arr final : public Obj {
   std::vector<Value> dense_;
   uint32_t length_ = 0;
   bool length_ecrivable_ = true;
+  // ronde 2, N1 : remove_index ou despecialiser a remis des cases denses en
+  // propriétés -- aucune reprise tant que props_ porte une clé d'indice.
+  bool remuee_ = false;
 };
 
 // UN MAILLON DE PORTÉE (§5.4 de la spec, précision du 6 septembre) : PAS un

@@ -253,6 +253,49 @@ TEST(web_js_array_an_ascending_fill_around_sparse_keys_stays_linear) {
   CHECK(alterne < kPlafondRemplissage);
 }
 
+namespace {
+#ifdef NDEBUG
+constexpr int kNTrou = 8000;
+constexpr double kPlafondTrou = 2.0;   // s CPU : BASE 0,26 + 0,60 s, la reprise répétée de 803813b 10 + 17 s
+#else
+constexpr int kNTrou = 1500;
+constexpr double kPlafondTrou = 4.0;   // s CPU, Debug ASan (mesures au rapport, ronde 2)
+#endif
+}  // namespace
+
+// RONDE 2 (N1) : UN TROU QU'ON REBOUCHE EN BOUCLE ne fait pas osciller la queue
+// entre la partie dense et les propriétés. Chaque `delete` au milieu dé-spécialise
+// la queue (une clé allouée par case) ; la reprise à la réécriture la ramenait,
+// et le tour suivant recommençait -- 30 à 40 fois BASE. Au milieu, puis en tête.
+TEST(web_js_array_refilling_a_hole_in_a_loop_does_not_churn_the_tail) {
+  Heap h;
+  Vm vm(h);
+  const std::string n8 = std::to_string(kNTrou);
+  const std::u16string n(n8.begin(), n8.end());
+  double t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var N = " + n + u", a = []; for (var i = 0; i < N; i++) a[i] = i;"
+                  u" for (var r = 0; r < N; r++) { delete a[N / 2]; a[N / 2] = r }"
+                  u" a.length + ',' + a[N / 2] + ',' + a[N - 1] + ',' + Object.keys(a).length"),
+           n8 + "," + std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1) + "," + n8);
+  const double milieu = cpu_s() - t0;
+  t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var b = []; for (var i = 0; i < N; i++) b[i] = i;"
+                  u" for (var r = 0; r < N; r++) { delete b[0]; b[0] = r } b[0] + ',' + b[N - 1] + ',' + b.lastIndexOf(N - 1)"),
+           std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1));
+  const double tete = cpu_s() - t0;
+  // Le drapeau retombe avec la DERNIÈRE clé d'indice : vidé par `length = 0`, puis
+  // rempli à rebours, le tableau se reprend en entier.
+  REQUIRE(ev(vm, u"b.length = 0; for (var i = 300; i >= 0; i--) b[i] = i; b.length") == "301");
+  {
+    const Property* p = vm.global()->find_own(h.intern(u"b"));
+    REQUIRE(p != nullptr && p->value.as_obj()->cell_kind() == CellKind::Arr);
+    CHECK_EQ(static_cast<Arr*>(p->value.as_obj())->dense().size(), size_t{301});
+  }
+  std::printf("    trou rebouché N=%d : au milieu %.3f s, en tête %.3f s (plafond %.1f s)\n", kNTrou, milieu, tete, kPlafondTrou);
+  CHECK(milieu < kPlafondTrou);
+  CHECK(tete < kPlafondTrou);
+}
+
 // m2 (revue de 12b) : `has_index_keys` REDESCEND quand plus aucune clé d'indice ne
 // reste (`length = 0` après un `delete` au milieu, ou la reprise de toute la queue)
 // -- le chemin rapide d'ajout revient. Une clé d'indice qui RESTE (non configurable,

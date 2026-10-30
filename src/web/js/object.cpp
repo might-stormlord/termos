@@ -276,6 +276,7 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
       if (!has_index_keys()) {
         if (!room_for_one(h, dense_)) return false;
         Heap::note_write(this);
+        remuee_ = false;   // plus aucune clé d'indice : la queue remuée a disparu (N1)
         dense_.push_back(v);
         if (length_ < i + 1) length_ = i + 1;
         return true;
@@ -325,6 +326,7 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);   // même pour une queue vide : dense_ rétrécit
+  if (queue > 0) remuee_ = true;   // ronde 2, N1 : ces clés ne seront plus reprises
   // reinserer et non add_own : un tableau NON EXTENSIBLE se re-clé quand même
   // (la propriété existait déjà, dans la partie dense).
   for (size_t k = 0; k < queue; ++k) {
@@ -358,6 +360,7 @@ bool Arr::despecialiser(Heap& h, uint32_t depuis) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);
+  remuee_ = true;   // ronde 2, N1 : ces clés ne seront plus reprises
   for (size_t k = 0; k < queue; ++k) {
     const bool ok = reinserer(h, cles[k], dense_[depuis + k], kDefaultData);   // dans la place réservée
     assert(ok);
@@ -394,6 +397,7 @@ bool Arr::set_length(Heap& h, uint32_t n) {
   }
   reindex();
   if (has_index_keys()) recompter_indices();   // m2 : la troncature a pu ôter la dernière clé d'indice
+  if (!has_index_keys()) remuee_ = false;      // N1 : la queue remuée a disparu avec elle
   length_ = plancher;
   return plancher == n;
 }
@@ -432,8 +436,17 @@ void Arr::reverse_dense() {
 // ⚠️ LE COÛT (I1 de la revue) : chaque clé se cherche par l'index (find_own_view,
 // sans allouer), jamais par une passe sur props_ -- un ajout sans clé i+1 est O(1).
 // La reprise efface et réindexe props_ en O(p) : elle ne se fait que si la suite
-// compte m >= p/4 clés (kFractionReprise), et chaque clé reprise ne l'est qu'une
-// fois -- le coût est AMORTI linéaire. Une suite trop courte (les pairs puis les
+// compte m >= p/4 clés (kFractionReprise) : son O(p) est payé par m clés reprises.
+// ⚠️ UNE CLÉ NE SE REPREND QU'UNE FOIS -- ronde 2, N1 : remove_index et
+// despecialiser REMETTENT des cases denses en propriétés (`delete a[k]; a[k] = v`
+// en boucle faisait osciller toute la queue, 30-40 fois BASE). Ils posent
+// `remuee_` : tant qu'il tient, AUCUNE reprise (la queue reste éparse, le
+// comportement de BASE) ; il ne retombe que quand props_ n'a plus aucune clé
+// d'indice (put_index, branche sans clé d'indice). Une clé reprise vient donc
+// TOUJOURS d'une écriture éparse (la clé décimale allouée par put_index, comme à
+// BASE), jamais d'une dé-spécialisation : le coût total des reprises est au plus
+// 4 × le nombre de ces écritures -- AMORTI linéaire, et au plus BASE à un facteur
+// constant près sur tout motif. Une suite trop courte (les pairs puis les
 // impairs : une clé adjacente sur N/2) reste éparse, comme avant la réabsorption ;
 // la mesurer coûte O(m) < O(p/4), une fois par position de queue (après le refus,
 // la queue s'arrête sur une clé existante, qu'un ajout n'atteint plus).
@@ -445,7 +458,7 @@ Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
   constexpr size_t kFractionReprise = 4;
   const size_t p = props_.size();
   std::vector<size_t> suite;   // TEMPORAIRE de l'opération, non chargé : les positions des clés reprises
-  if (extensible()) {
+  if (extensible() && !remuee_) {
     char16_t buf[10];
     for (uint64_t k = static_cast<uint64_t>(i) + 1; k < 0xFFFFFFFFull; ++k) {
       const Property* q = find_own_view(decimale(static_cast<uint32_t>(k), buf));

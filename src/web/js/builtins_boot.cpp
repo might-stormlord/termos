@@ -625,8 +625,11 @@ BootstrapImage produire_image(std::u16string_view source) {
     img.gabarits.push_back(std::move(x));
   }
   // ⚠️ UN CHAMP NEUF de FunctionTemplate ou de Chunk doit être recopié ici ET
-  // scellé dans seal_bootstrap : ces tailles le rappellent à la compilation
-  // (Linux x86-64, la seule cible -- revue de 12c, M2).
+  // scellé dans seal_bootstrap. Ces tailles ne le rappellent QUE pour un champ qui
+  // fait grossir la structure (Linux x86-64 et aarch64 LP64) : un petit champ
+  // (uint8_t, bool) logé dans le remplissage passe sans bruit (ronde 2, N2). Le
+  // garde des champs CONNUS est le cas web_js_two_heaps_seal_the_same_bootstrap_image
+  // (ecart_de_chunks, contre la compilation directe) -- à étendre avec le champ.
   static_assert(sizeof(FunctionTemplate) == 96, "un champ neuf de FunctionTemplate : produire_image et seal_bootstrap");
   static_assert(sizeof(Chunk) - sizeof(Cell) == 152, "un champ neuf de Chunk : produire_image et seal_bootstrap");
   img.lignes = c->lignes;
