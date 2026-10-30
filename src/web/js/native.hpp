@@ -40,7 +40,8 @@ enum class Coerce : uint8_t { None, ToString, ToNumber, ToObject };
 // d'argument (ES5.1 §15.7.4.6-.7 : « Let x be this Number value » est l'étape 1).
 // Pur ; une primitive OU une Box de la bonne classe passe ; TypeError nommée
 // sinon (« Number.prototype.toPrecision exige un nombre »).
-enum class Verif : uint8_t { Aucune, Nombre, Chaine, Booleen, Date, Fonction };
+// RegExp (satellite R4b) : une cellule Regex -- il n'y a pas de primitive RegExp.
+enum class Verif : uint8_t { Aucune, Nombre, Chaine, Booleen, Date, Fonction, RegExp };
 
 // OÙ L'INSTALLATEUR (Vm::installer_natifs) POSE UN NATIF. `Intrinseque` : un
 // `%nom` de l'amorce (12a), posé NULLE PART -- le compilateur d'amorce le
@@ -53,6 +54,7 @@ enum class Porteur : uint8_t {
   StringCtor, StringProto, NumberCtor, NumberProto, BooleanCtor, BooleanProto,
   Math, Json, DateCtor, DateProto, Console,
   ErrorProto,   // 12a : Error.prototype (error_proto[0]), où l'amorce pose toString
+  RegExpProto,  // satellite R4b : RegExp.prototype (regexp_proto), où l'amorce pose exec et test
   kCount
 };
 inline constexpr size_t kPorteurCount = static_cast<size_t>(Porteur::kCount);
@@ -71,6 +73,7 @@ inline constexpr NomDePorteur kNomsDePorteurs[] = {
   {u"Math", u"Math"}, {u"Json", u"JSON"}, {u"DateCtor", u"Date"},
   {u"DateProto", u"Date.prototype"}, {u"Console", u"console"},
   {u"ErrorProto", u"Error.prototype"},
+  {u"RegExpProto", u"RegExp.prototype"},
 };
 static_assert(std::size(kNomsDePorteurs) == kPorteurCount, "un porteur sans son nom NE COMPILE PAS");
 
@@ -185,6 +188,13 @@ enum class NativeId : uint16_t {
   IntrStringSlice,               // %StringSlice(s, a, b)
   IntrSplitString,               // %SplitString(s, sep, lim)
   IntrExpandReplacement,         // %ExpandReplacement(rep, trouve, pos, s)
+  // --- satellite R4b : RegExp (natives_regexp.cpp) ---
+  RegExpProtoToString,           // ES5.1 §15.10.6.4
+  IntrIsRegExp,                  // %IsRegExp(x) : [[Class]] "RegExp" -- ne lit AUCUNE propriété
+  IntrIsConstructCall,           // %IsConstructCall() : la trame courante a été poussée par `new`
+  IntrInstallRegExp,             // %InstallRegExp(f) : le constructeur (amorce seulement)
+  IntrRegexCreate,               // %RegexCreate(P, F) : P et F DÉJÀ des chaînes
+  IntrRegexExecRaw,              // %RegexExecRaw(R, S, i, mode) : §15.10.6.2 étapes 6 à 15
   kCount
 };
 
@@ -314,6 +324,14 @@ Completion intr_string_index_of(Vm&, const Value&, const Value*, size_t, Interru
 Completion intr_string_slice(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_split_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_expand_replacement(Vm&, const Value&, const Value*, size_t, Interrupt&);
+// --- satellite R4b (natives_regexp.cpp ; intr_install_regexp dans natives_intrinsics.cpp, à
+// côté d'intr_install_ctor dont elle partage les aides de pose) ---
+Completion nat_regexp_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_is_regexp(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_is_construct_call(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_install_regexp(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_regex_create(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_regex_exec_raw(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -530,6 +548,19 @@ inline constexpr NativeEntry kNatives[] = {
   {NativeId::IntrSplitString, Porteur::Intrinseque, u"SplitString", intr_split_string, nullptr, 3,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrExpandReplacement, Porteur::Intrinseque, u"ExpandReplacement", intr_expand_replacement, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- satellite R4b ---
+  {NativeId::RegExpProtoToString, Porteur::RegExpProto, u"toString", nat_regexp_proto_to_string, nullptr, 0,
+   Verif::RegExp, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrIsRegExp, Porteur::Intrinseque, u"IsRegExp", intr_is_regexp, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrIsConstructCall, Porteur::Intrinseque, u"IsConstructCall", intr_is_construct_call, nullptr, 0,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrInstallRegExp, Porteur::Intrinseque, u"InstallRegExp", intr_install_regexp, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrRegexCreate, Porteur::Intrinseque, u"RegexCreate", intr_regex_create, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrRegexExecRaw, Porteur::Intrinseque, u"RegexExecRaw", intr_regex_exec_raw, nullptr, 4,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);

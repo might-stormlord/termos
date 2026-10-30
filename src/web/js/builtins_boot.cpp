@@ -36,6 +36,42 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     return nom + ': ' + msg;
   }, 0);
 
+  // --- RegExp (satellite R4b ; ES5.1 §15.10.3-.4, §15.10.6.2-.3) ---------------
+  // §15.10.4.1 : un motif RegExp ET des drapeaux -> TypeError ; sinon P PUIS F,
+  // undefined -> '' (PAS 'undefined'). source, global… d'une RegExp sont des
+  // données NON CONFIGURABLES et NON INSCRIPTIBLES (§15.10.7) : les lire ici ne
+  // peut exécuter aucun JavaScript.
+  function regexpDepuis(pattern, flags) {
+    var P, F;
+    if (%IsRegExp(pattern)) {
+      if (flags !== void 0) %ThrowTypeError('new RegExp : un motif RegExp n’accepte pas de drapeaux');
+      P = pattern.source;
+      F = (pattern.global ? 'g' : '') + (pattern.ignoreCase ? 'i' : '') + (pattern.multiline ? 'm' : '');
+    } else {
+      P = pattern === void 0 ? '' : %ToString(pattern);
+      F = flags === void 0 ? '' : %ToString(flags);
+    }
+    return %RegexCreate(P, F);
+  }
+  // §15.10.3.1 : APPELÉ (pas par new) sur une RegExp sans drapeaux, il la rend ELLE-MÊME.
+  %InstallRegExp(function (pattern, flags) {
+    if (!%IsConstructCall() && %IsRegExp(pattern) && flags === void 0) return pattern;
+    return regexpDepuis(pattern, flags);
+  });
+  // §15.10.6.2, DANS CET ORDRE : R (étape 1, TypeError), ToString(string) (étape
+  // 2), ToInteger(lastIndex) (étapes 4-5) -- qui exécute du JavaScript si
+  // lastIndex VAUT un objet (il est inscriptible : décision n° 1). Le C++ fait le
+  // reste. ⚠️ C'EST CETTE FONCTION, jamais la propriété `exec`, que match et
+  // replace appellent (R5 : « the standard built-in function »).
+  function exec(R, string, mode) {
+    if (!%IsRegExp(R)) %ThrowTypeError(mode ? 'RegExp.prototype.test exige une expression régulière'
+                                            : 'RegExp.prototype.exec exige une expression régulière');
+    var S = %ToString(string);
+    return %RegexExecRaw(R, S, %ToInteger(R.lastIndex), mode);
+  }
+  %Install('RegExpProto', 'exec', function (string) { return exec(this, string, 0); }, 1);
+  %Install('RegExpProto', 'test', function (string) { return exec(this, string, 1); }, 1);
+
   // --- les descripteurs (12b, §12.1 : defineProperty, defineProperties et create
   // LISENT un objet descripteur dont les champs peuvent être des accesseurs ;
   // %DefineOwn ne reçoit qu'un descripteur DÉJÀ LU en entier) ---
@@ -116,6 +152,9 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
   // §15.5.4.14 : limit converti (étape 5) AVANT separator (étape 8) -- d'où
   // l'habillage (décision contestée n° 2 c). Un motif : satellite.
   %Install('StringProto', 'split', function (separator, limit) {
+    // ⚠️ RETIRÉ PAR LA TÂCHE R5 DU SATELLITE : sans lui, %ToString changerait une
+    // RegExp en "/…/" et rendrait un résultat plausible et faux (§11.1).
+    if (%IsRegExp(separator)) %ThrowTypeError('String.prototype.split : la forme à motif arrive avec la tâche R5 du satellite RegExp');
     var S = %ToString(%CheckCoercible(this));
     var lim = limit === void 0 ? 4294967295 : %ToUint32(limit);
     var R = separator === void 0 ? void 0 : %ToString(separator);
@@ -127,6 +166,9 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
   // §15.5.4.11, forme à CHAÎNE (le satellite ajoutera la forme à motif) : la
   // PREMIÈRE occurrence ; une fonction de remplacement reçoit (trouvé, position, S).
   %Install('StringProto', 'replace', function (searchValue, replaceValue) {
+    // ⚠️ RETIRÉ PAR LA TÂCHE R5 DU SATELLITE : sans lui, %ToString changerait une
+    // RegExp en "/…/" et rendrait un résultat plausible et faux (§11.1).
+    if (%IsRegExp(searchValue)) %ThrowTypeError('String.prototype.replace : la forme à motif arrive avec la tâche R5 du satellite RegExp');
     var S = %ToString(%CheckCoercible(this));
     var cherche = %ToString(searchValue);
     var fonction = %IsCallable(replaceValue);

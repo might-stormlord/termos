@@ -97,7 +97,7 @@ bool porteur_est_un_prototype(Porteur p) {
   switch (p) {
     case Porteur::ObjectProto: case Porteur::FunctionProto: case Porteur::ArrayProto:
     case Porteur::StringProto: case Porteur::NumberProto: case Porteur::BooleanProto:
-    case Porteur::DateProto: case Porteur::ErrorProto:
+    case Porteur::DateProto: case Porteur::ErrorProto: case Porteur::RegExpProto:
       return true;
     case Porteur::Aucun: case Porteur::Special: case Porteur::Intrinseque: case Porteur::Global:
     case Porteur::ObjectCtor: case Porteur::ArrayCtor: case Porteur::StringCtor: case Porteur::NumberCtor:
@@ -171,6 +171,7 @@ bool verifie(const Value& v, Verif w) {
     case Verif::Booleen: return v.is_bool() || boite(BoxClass::Boolean);
     case Verif::Date: return boite(BoxClass::Date);
     case Verif::Fonction: return est_fonction(v);
+    case Verif::RegExp: return v.is_object() && v.as_obj()->cell_kind() == CellKind::Regex;
   }
   return false;
 }
@@ -183,6 +184,7 @@ std::u16string nom_de_verif(Verif w) {
     case Verif::Booleen: return u"un booléen";
     case Verif::Date: return u"une date";
     case Verif::Fonction: return u"une fonction";
+    case Verif::RegExp: return u"une expression régulière";
   }
   return u"une valeur";
 }
@@ -350,6 +352,7 @@ void Vm::construire() {
   porteurs_[static_cast<size_t>(Porteur::NumberProto)] = intr_.number_proto;
   porteurs_[static_cast<size_t>(Porteur::BooleanProto)] = intr_.boolean_proto;
   porteurs_[static_cast<size_t>(Porteur::ErrorProto)] = intr_.error_proto[0];
+  porteurs_[static_cast<size_t>(Porteur::RegExpProto)] = intr_.regexp_proto;
   // `Math` (ES5.1 §15.8) : un objet ordinaire de classe Math, posé sur le global -- inscriptible,
   // configurable, non énumérable (§15, introduction). Ses fonctions et constantes viennent de l'installateur.
   {

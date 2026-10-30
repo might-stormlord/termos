@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 #include "web/engine/interrupt.hpp"
+#include "web/js/bornes.hpp"   // kMaxBacktrackSteps : regex_step_budget()
 #include "web/js/chunk.hpp"
 #include "web/js/frame.hpp"
 #include "web/js/heap.hpp"
@@ -178,6 +179,15 @@ class Vm final : public RootSource {
   // (natives_intrinsics.cpp). nullptr tant que l'amorce ne l'a pas posée (une
   // amorce d'essai) : `apply` lève alors une TypeError nommée.
   void set_array_like_helper_for_natives(Fun* f) { aide_tableau_ = f; }
+  // %IsConstructCall (satellite R4b) : la trame COURANTE -- celle de la fonction
+  // d'amorce qui exécute le CallIntrinsic -- a-t-elle été poussée par `new` ?
+  // ES5.1 §15.10.3.1 (appel) et §15.10.4.1 (new) ne diffèrent que par là. Pure lecture.
+  [[nodiscard]] bool current_call_constructs() const {
+    return !trames_.empty() && trames_.back().retour == RetourVers::Construit;
+  }
+  // LE BUDGET DE PAS D'UN APPARIEMENT (§11.4) : kMaxBacktrackSteps en production.
+  [[nodiscard]] uint64_t regex_step_budget() const { return budget_motifs_; }
+  void set_regex_step_budget_for_tests(uint64_t n) { budget_motifs_ = n; }
 
  private:
   // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
@@ -419,6 +429,7 @@ class Vm final : public RootSource {
   Chunk* amorce_ = nullptr;         // TRACÉ : tenu jusqu'à ce que les fermetures le tiennent, et après
   Fun* aide_tableau_ = nullptr;     // TRACÉ : %ArrayLikeToDense (set_array_like_helper_for_natives)
   bool amorce_propre_ = false;
+  uint64_t budget_motifs_ = kMaxBacktrackSteps;   // regex_step_budget()
 };
 
 }  // namespace sshos::web::js

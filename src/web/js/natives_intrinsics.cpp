@@ -136,6 +136,32 @@ Completion intr_install_ctor(Vm& vm, const Value&, const Value* argv, size_t arg
   return native_value(Value::undefined());
 }
 
+// %InstallRegExp(f) (satellite R4b) : le constructeur RegExp (ES5.1 §15.10.3-.5)
+// -- `global.RegExp = f` (inscriptible, configurable : §15, introduction),
+// `f.prototype = RegExp.prototype` (drapeaux 0, §15.10.5.1),
+// `RegExp.prototype.constructor = f` (inscriptible, configurable, §15.10.6.1), et
+// [[Construct]]. Sa `length` vaut déjà 2 (deux paramètres, creer_fonction).
+// ⚠️ ALLOUER D'ABORD : les trois places réservées avant la première pose.
+Completion intr_install_regexp(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value f = arg(argv, argc, 0);
+  if (!est_fonction(f)) return defaut(vm, u"%InstallRegExp(fonction)");
+  Fun* fn = static_cast<Fun*>(f.as_obj());
+  Heap& h = vm.heap();
+  Obj* global = vm.global();
+  Obj* proto = vm.intrinsics().regexp_proto;
+  Str* nom = h.intern(u"RegExp");
+  if (nom == nullptr || !reserver(h, global, nom) || !reserver(h, fn, vm.atome(Vm::kPrototype)) ||
+      !reserver(h, proto, vm.atome(Vm::kConstructor)))
+    return native_heap_refusal();
+  // ÉCRIRE ENSUITE.
+  if (!poser(h, global, nom, f, kWritable | kConfigurable) ||
+      !poser(h, fn, vm.atome(Vm::kPrototype), Value::object(proto), 0) ||
+      !poser(h, proto, vm.atome(Vm::kConstructor), f, kWritable | kConfigurable))
+    return defaut(vm, u"%InstallRegExp : pose refusée");
+  fn->mark_bootstrap_constructor();
+  return native_value(Value::undefined());
+}
+
 // %ToString(x) : converti par le répartiteur ; `undefined` arrive tel quel (la
 // règle de Coerce, native.hpp) et devient "undefined" (ES5.1 §9.8).
 Completion intr_to_string(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
