@@ -2385,7 +2385,9 @@ const NomConnu* Vm::nom_connu(const Value& receveur, const Str* nom) const {
 
 std::u16string Vm::message_non_fonction(const Value& fn, const Value& receveur, const Str* nom) const {
   if (nom == nullptr) return decrire(fn) + u" n'est pas une fonction";   // le message de la phase A
-  if (const NomConnu* k = nom_connu(receveur, nom)) {
+  // « N'existe pas » seulement si l'appelé est ABSENT (undefined) : une valeur posée par la
+  // page sous un nom connu (`String.prototype.repeat = 7`) existe -- c'est une TypeError ordinaire.
+  if (const NomConnu* k = fn.is_undefined() ? nom_connu(receveur, nom) : nullptr) {
     const std::u16string_view porteur = kNomsDePorteurs[static_cast<size_t>(k->porteur)].affiche;
     const std::u16string qui = porteur.empty() ? std::u16string(k->nom)
                                                : std::u16string(porteur) + u"." + std::u16string(k->nom);

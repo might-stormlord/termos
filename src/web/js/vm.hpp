@@ -82,6 +82,13 @@ class Vm final : public RootSource {
   // bytecode est partageable, les fermetures ne le sont pas (§12.3).
   // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est bind::WindowHeap
   // (phase C) ; retirer cette mention à son arrivée. D'ici là, seuls les tests.
+  // ⚠️ LE CONTRAT D'ENRACINEMENT DU CHUNK PARTAGÉ : une Vm vivante le tient
+  // (amorce_, TRACÉ) -- et PERSONNE d'autre. Entre compile_bootstrap() et la
+  // première Vm, et chaque fois qu'aucune Vm vivante de ce tas ne le tient, il
+  // n'est enraciné par rien : une collecte au repos le libère, et la Vm suivante
+  // exécuterait un Chunk détruit. L'APPELANT qui garde l'amorce pour plusieurs
+  // Vm (WindowHeap en phase C) l'ENRACINE lui-même, par sa propre RootSource,
+  // pour toute la durée où il compte la réutiliser. Le Chunk doit venir de CE tas.
   Vm(Heap& h, Chunk* amorce);
   [[nodiscard]] bool compiled_its_own_bootstrap_for_tests() const { return amorce_propre_; }
   ~Vm() override;             // ⚠️ se DÉSINSCRIT du tas -- qui peut être celui d'une FENÊTRE

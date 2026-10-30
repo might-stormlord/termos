@@ -7,7 +7,9 @@
 // ⚠️ ALLOUER D'ABORD, ÉCRIRE ENSUITE (R6) : chaque intrinsèque qui écrit sur un
 // objet préexistant interne ses noms et RÉSERVE ses places avant la première
 // écriture -- un refus du tas se rejoue (rejouable = vrai).
+#include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <string>
 
@@ -26,6 +28,17 @@ Completion defaut(Vm& vm, std::u16string_view quoi) {
 }
 
 bool est_fonction(const Value& v) { return v.js_type() == Type::Function; }
+
+// Une clé d'indice de tableau (ES5.1 §15.4) : décimale canonique, < 2^32 - 1.
+[[maybe_unused]] bool est_un_indice(std::u16string_view k) {
+  if (k.empty() || k.size() > 10 || (k.size() > 1 && k[0] == u'0')) return false;
+  uint64_t v = 0;
+  for (char16_t c : k) {
+    if (c < u'0' || c > u'9') return false;
+    v = v * 10 + static_cast<uint64_t>(c - u'0');
+  }
+  return v < 4294967295ull;
+}
 
 // Un genre d'erreur (l'ordre d'ErrorKind, vm.hpp) : un entier dans [0, kCount).
 bool genre_valide(const Value& v, size_t& out) {
@@ -200,6 +213,11 @@ Completion intr_define_data(Vm& vm, const Value&, const Value* argv, size_t argc
     return defaut(vm, u"%DefineData(objet, nom, valeur, drapeaux)");
   Heap& h = vm.heap();
   Obj* cible = o.as_obj();
+  // SON SEUL USAGE (12a) : `message` sur une Box d'erreur neuve. Ni l'extensibilité
+  // ni la partie dense d'un Arr ne sont gérées : un appelant futur qui en aurait
+  // besoin passe par le mutateur qui les connaît (12b, %DefineOwn).
+  assert(cible->extensible() && "%DefineData sur un objet non extensible");
+  assert(!est_un_indice(n.as_str()->view()) && "%DefineData sur une clé d'indice");
   Str* nom = h.intern(n.as_str()->view());
   if (nom == nullptr || !reserver(h, cible, nom)) return native_heap_refusal();
   if (!poser(h, cible, nom, v, static_cast<uint8_t>(d.as_number()))) return defaut(vm, u"%DefineData : pose refusée");

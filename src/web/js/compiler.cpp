@@ -199,6 +199,29 @@ class Compilation {
   std::unordered_set<uint32_t> lies_au_bloc_;
   // nœud de fonction -> son gabarit (nouveau_gabarit).
   std::unordered_map<uint32_t, uint32_t> gabarit_du_noeud_;
+
+  // --- LA RÉSOLUTION STATIQUE DE L'AMORCE (mode Bootstrap seul, ronde 1 de 12a) ---
+  // L'amorce ne lit AUCUN nom global (Global Constraints) : un script peut écraser
+  // tout global. Chaque nom lu ou écrit (GetName, GetNameCall, TypeofName, SetName,
+  // DeleteName) y doit se résoudre dans une portée englobante DE L'AMORCE --
+  // jamais dans le programme de tête, dont les noms sont des globaux. La
+  // résolution est statique : ni `with` ni eval direct n'y sont admis. Les
+  // références sont relevées pendant l'émission, et jugées à la fin (les `var`
+  // remontent : une fonction n'en connaît toutes qu'une fois son corps fini).
+  struct RefAmorce {
+    uint32_t gabarit;
+    std::vector<std::u16string_view> visibles;   // let/const et catch OUVERTS au point de référence
+    std::u16string_view nom;
+    uint32_t ligne, col;
+  };
+  std::vector<RefAmorce> refs_amorce_;
+  std::vector<uint32_t> parent_amorce_;                         // gabarit -> gabarit englobant
+  std::vector<std::vector<std::u16string_view>> visibles_amorce_;   // gabarit -> let/catch ouverts à sa définition
+  std::vector<std::u16string_view> catch_ouverts_;             // les paramètres de catch ouverts (fonction en cours)
+  std::vector<std::u16string_view> visibles_ici() const;
+  bool declare_dans(uint32_t g, std::u16string_view nom) const;
+  void noter_ref_amorce(Op op, uint32_t cst);
+  void juger_refs_amorce();
 };
 
 // Fait de la place pour `n` éléments de plus en CHARGEANT le tas AVANT
@@ -267,6 +290,64 @@ void Compilation::emettre_u8(Op op, uint32_t x) {
 void Compilation::emettre_u32(Op op, uint32_t x) {
   const uint32_t pc = emettre(op);
   ecrire_u32(pc + 1, x);
+  if (mode_ == CompileMode::Bootstrap && !echec_) noter_ref_amorce(op, x);
+}
+
+std::vector<std::u16string_view> Compilation::visibles_ici() const {
+  std::vector<std::u16string_view> v(catch_ouverts_);
+  for (const auto& niveau : lexicales_) v.insert(v.end(), niveau.begin(), niveau.end());
+  return v;
+}
+
+// Un nom lu ou écrit par l'amorce : relevé avec ce qui est ouvert ICI. Le
+// programme de tête (gabarit 0) ne déclare rien : ses noms sont des globaux.
+void Compilation::noter_ref_amorce(Op op, uint32_t cst) {
+  switch (op) {
+    case Op::GetName: case Op::GetNameCall: case Op::TypeofName: case Op::SetName: case Op::DeleteName:
+      break;
+    default:
+      return;
+  }
+  if (cst >= constantes_.size() || !constantes_[cst].is_string()) return;
+  refs_amorce_.push_back({g_, g_ == 0 ? std::vector<std::u16string_view>{} : visibles_ici(),
+                          constantes_[cst].as_str()->view(), ligne_, col_});
+}
+
+// Ce que le gabarit `g` déclare pour son corps : paramètres, `var`, fonctions
+// remontées, son propre nom (expression de fonction non fléchée, comme
+// Vm::creer_fonction le lie), `arguments` (non fléchée).
+bool Compilation::declare_dans(uint32_t g, std::u16string_view nom) const {
+  const FunctionTemplate& t = gabarits_[g];
+  for (const Str* p : t.parametres)
+    if (p != nullptr && p->view() == nom) return true;
+  for (const Str* v : t.vars)
+    if (v->view() == nom) return true;
+  for (uint32_t f : t.fonctions)
+    if (gabarits_[f].nom != nullptr && gabarits_[f].nom->view() == nom) return true;
+  const bool fleche = (t.flags & kFunArrow) != 0;
+  if (!fleche && (t.flags & kFunExpression) && t.nom != nullptr && t.nom->view() == nom) return true;
+  return !fleche && nom == u"arguments";
+}
+
+// LE JUGEMENT, une fois tous les corps compilés. Un nom libre est une erreur de
+// compilation NOMMÉE : un défaut de construction de l'amorce (bootstrap.hpp).
+void Compilation::juger_refs_amorce() {
+  auto contient = [](const std::vector<std::u16string_view>& v, std::u16string_view n) {
+    return std::find(v.begin(), v.end(), n) != v.end();
+  };
+  for (const RefAmorce& r : refs_amorce_) {
+    bool resolu = r.gabarit != 0 && contient(r.visibles, r.nom);
+    for (uint32_t g = r.gabarit; !resolu && g != 0 && g < parent_amorce_.size(); g = parent_amorce_[g]) {
+      if (declare_dans(g, r.nom)) resolu = true;
+      else if (parent_amorce_[g] != 0 && contient(visibles_amorce_[g], r.nom)) resolu = true;
+    }
+    if (!resolu) {
+      echouer(u"l'amorce lit le nom libre `" + std::u16string(r.nom) +
+                  u"` : un global, qu'un script peut écraser (défaut de construction)",
+              r.ligne, r.col);
+      return;
+    }
+  }
 }
 
 uint32_t Compilation::saut(Op op) { return emettre(op) + 1; }
@@ -335,6 +416,13 @@ uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud, bool* neuf) {
   g.ligne = f.line;
   const uint32_t i = static_cast<uint32_t>(gabarits_.size());
   gabarits_.push_back(std::move(g));
+  if (mode_ == CompileMode::Bootstrap) {
+    // Sa portée englobante : le gabarit en cours, et ce qui y est ouvert ICI.
+    parent_amorce_.resize(i + 1, 0);
+    visibles_amorce_.resize(i + 1);
+    parent_amorce_[i] = g_;
+    visibles_amorce_[i] = g_ == 0 ? std::vector<std::u16string_view>{} : visibles_ici();
+  }
   file_.push_back({i, fnoeud});
   gabarit_du_noeud_.emplace(fnoeud, i);
   return i;
@@ -386,6 +474,7 @@ void Compilation::corps_de_fonction(const EnAttente& f) {
   const AstNode& fn = N(f.noeud);
   g_ = f.gabarit;
   programme_ = false;
+  catch_ouverts_.clear();
   controles_.clear();
   vars_vues_.clear();
   lexicales_.clear();
@@ -629,6 +718,10 @@ void Compilation::chaine_gauche(uint32_t id) {
     situer(N(f));
     emettre_u32(Op::GetNameCall, cst_nom(S(N(f).str)));
     eval_direct = S(N(f).str) == u"eval";
+    if (eval_direct && mode_ == CompileMode::Bootstrap) {   // la résolution de l'amorce est statique
+      echouer(u"`eval` direct interdit dans l'amorce : sa résolution des noms est statique", N(f).line, N(f).col);
+      return;
+    }
   } else {
     expr(f);
     if (feuille_appelee) emettre(Op::Undef);
@@ -965,6 +1058,10 @@ void Compilation::instr(uint32_t id) {
     case AstKind::Break: rupture(id); return;
     case AstKind::Return: retour(id); return;
     case AstKind::With:
+      if (mode_ == CompileMode::Bootstrap) {   // la résolution de l'amorce est statique
+        echouer(u"`with` interdit dans l'amorce : sa résolution des noms est statique", n.line, n.col);
+        return;
+      }
       expr(n.a);
       situer(n);
       emettre(Op::PushWith);
@@ -1332,7 +1429,9 @@ void Compilation::corps_d_essai(uint32_t a, uint32_t param, uint32_t b) {
   situer(N(b));
   emettre_u32(Op::PushCatchScope, cst_nom(S(param)));
   ouvrir(Controle::Genre::Portee);
+  catch_ouverts_.push_back(S(param));
   instr(b);
+  catch_ouverts_.pop_back();
   controles_.pop_back();
   emettre(Op::PopScope);
   recoudre(fin, ici());
@@ -1470,6 +1569,7 @@ Chunk* Compilation::compiler() {
   // LES CORPS DE FONCTIONS : une FILE, jamais une récursion. Elle grossit
   // pendant qu'on la parcourt (fonctions imbriquées).
   for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
+  if (mode_ == CompileMode::Bootstrap && !echec_) juger_refs_amorce();
   if (echec_) return nullptr;
   rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
   Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_),

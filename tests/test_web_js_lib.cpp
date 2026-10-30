@@ -80,9 +80,11 @@ TEST(web_js_lib_boxes_survive_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"var s = 0; for (var i = 0; i < 40; i++) { with ('a' + i) { s += length } }"
                   u" var r; with ('xyz') { r = length } s + r"), std::string("113"));
-  CHECK(h.collections_for_tests() > 100);
+  CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
 // --- tâche 11b : le répartiteur des natifs ------------------------------------
@@ -152,13 +154,15 @@ TEST(web_js_lib_natives_survive_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"var t = ({}).toString; var a = [1]; a.t = t; a.t() + ({}).toString()"),
            std::string("[object Array][object Object]"));
   CHECK_EQ(ev(vm, u"var r; try { null.x } catch (e) { e.t = t; r = e.t() } r"), std::string("[object Error]"));
   CHECK_EQ(ev(vm, u"var o = {}; o[{}] = 3; o['[object Object]'] + ('' + {}) + (({}) == '[object Object]')"),
            std::string("3[object Object]true"));
   CHECK_EQ(ev(vm, u"new t()"), std::string("THROW"));
-  CHECK(h.collections_for_tests() > 10);
+  CHECK(h.collections_for_tests() - apres_amorce > 10);
 }
 
 #ifndef NDEBUG
@@ -235,8 +239,10 @@ TEST(web_js_object_an_object_argument_is_converted_once_by_the_dispatcher) {
     Heap h;
     h.set_gc_stress_for_tests(true);
     Vm vm(h);
+    // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+    const size_t apres_amorce = h.collections_for_tests();
     CHECK_EQ(ev(vm, src), std::string("200,200"));
-    CHECK(h.collections_for_tests() > 100);
+    CHECK(h.collections_for_tests() - apres_amorce > 100);
   }
   {
     Heap h;
@@ -477,10 +483,12 @@ TEST(web_js_function_calls_survive_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"function f(a, b){ return [this.x, a, b].length + a } var s = 0;"
                   u" for (var i = 0; i < 20; i++) s += f.call({x: [i]}, i, 0) + f.apply(null, [1, [2]]) + f.bind({}, 2)(3);"
                   u" s"), std::string("430"));
-  CHECK(h.collections_for_tests() > 100);
+  CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
 // LE MUR BALAYÉ SUR UN APPEL DÉPLIÉ : les arguments liés sont posés AU-DESSUS de
@@ -566,6 +574,8 @@ TEST(web_js_a_user_script_cannot_call_an_intrinsic) {
   Vm vm(h);
   CHECK_EQ(ev_err(vm, u"%ToString(1)").rfind("SyntaxError", 0), 0u);
   CHECK_EQ(ev_err(vm, u"eval('%NewError(0)')").rfind("SyntaxError", 0), 0u);
+  // Ronde 1 : le constructeur Function analyse aussi en mode ordinaire.
+  CHECK_EQ(ev_err(vm, u"new Function('return %ToString(1)')").rfind("SyntaxError", 0), 0u);
 }
 
 TEST(web_js_errors_are_constructed_by_the_bootstrap) {
@@ -593,6 +603,8 @@ TEST(web_js_an_intrinsic_converts_its_argument_in_place_under_torture_and_interr
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   int appels = 0;
   Interrupt in([&] { return (++appels % 2) == 0; });
   Completion c = vm.eval(u"var log = '', s = ''; for (var i = 0; i < 10; i++)"
@@ -606,7 +618,7 @@ TEST(web_js_an_intrinsic_converts_its_argument_in_place_under_torture_and_interr
   REQUIRE(c.kind == Completion::Kind::Normal);
   CHECK_EQ(jstest::texte(c.value), std::string("m0m1m2m3m4m5m6m7m8m9tttttttttt"));   // un `t` par appel : jamais rejoué
   CHECK(reprises > 0);
-  CHECK(h.collections_for_tests() > 100);
+  CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
 // R8 (§5.2, §12.2) : un message qui NOMME ce qui manque -- sans aucune souche.
@@ -625,6 +637,9 @@ TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   CHECK_EQ(ev_err(vm, u"({}).foo()"), std::string("TypeError: `foo` n'est pas une fonction"));
   // Une ligne de porteur Global ne vaut que pour un nom NU (receveur undefined) : `o.Map()` n'est pas `Map`.
   CHECK_EQ(ev_err(vm, u"({}).Map()"), std::string("TypeError: `Map` n'est pas une fonction"));
+  // Ronde 1 (M3) : « n'existe pas » seulement si l'appelé vaut undefined -- une valeur posée
+  // par la page sous un nom connu est une TypeError ordinaire.
+  CHECK_EQ(ev_err(vm, u"String.prototype.repeat = 7; 'a'.repeat(2)"), std::string("TypeError: `repeat` n'est pas une fonction"));
   CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
 }
 
@@ -707,4 +722,45 @@ TEST(web_js_an_unnamed_call_keeps_the_phase_a_message) {
   Vm vm(h);
   CHECK_EQ(jstest::ev_err(vm, u"var f; f(); ({}).g()"), std::string("TypeError: undefined n'est pas une fonction"));
   CHECK_EQ(jstest::ev_err(vm, u"var o = {}; o['k'](); o.k()"), std::string("TypeError: undefined n'est pas une fonction"));
+}
+
+// RONDE 1 (I2) : EN MODE AMORCE, UN NOM LIBRE EST UNE ERREUR DE COMPILATION. La
+// résolution y est statique : chaque nom lu ou écrit doit être déclaré dans une
+// portée englobante DE L'AMORCE (paramètre, var, fonction, let/const ou catch
+// ouverts, nom d'une expression de fonction, `arguments`) -- jamais dans le
+// programme de tête, dont les noms SONT des globaux. Le défaut de la revue : un
+// paramètre d'une fonction SŒUR (`genre` de `fabriquer`, lu dans `toString`)
+// passait l'ancien garde par ensemble plat, et lisait le global `genre`.
+TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  auto refuse = [&](std::u16string_view src, const char* nom) {
+    err = CompileError{};
+    const bool nul = Compiler::compile(h, src, CompileMode::Bootstrap, in, err) == nullptr;
+    if (!nul) std::printf("    compilée à tort : %s\n", jstest::en_utf8(src).c_str());
+    return nul && jstest::en_utf8(err.message).find(nom) != std::string::npos;
+  };
+  CHECK(refuse(u"(function () { function fabriquer(genre) { return genre }"
+               u" function toString() { return genre } fabriquer(1); toString() })()", "genre"));
+  CHECK(refuse(u"(function () { return undefined })()", "undefined"));
+  CHECK(refuse(u"(function () { x = 1 })()", "x"));
+  CHECK(refuse(u"(function () { return typeof Object })()", "Object"));
+  CHECK(refuse(u"var t = 1; (function () { return t })()", "t"));          // le programme de tête est global
+  CHECK(refuse(u"(function () { { let b = 1 } return b })()", "b"));       // un let d'un bloc FERMÉ
+  CHECK(refuse(u"(function () { try {} catch (e) {} return e })()", "e"));
+  CHECK(refuse(u"(function () { var o = {}; with (o) {} })()", "with"));
+  CHECK(refuse(u"(function () { var eval = 1; eval('1') })()", "eval"));
+  // Ce qui est déclaré dans une portée englobante de l'amorce se résout.
+  err = CompileError{};
+  Chunk* c = Compiler::compile(h,
+      u"(function () {"
+      u"  var a = 1; function f(p) { var q = p; return function g() { return a + p + q + g.length + arguments.length } }"
+      u"  try { throw 1 } catch (e) { (function () { return e })() }"
+      u"  { let b = 2; (function () { return b })() }"
+      u"  var h = function nomme() { return nomme }; var k = () => arguments;"
+      u"  return v; var v;"
+      u"})()", CompileMode::Bootstrap, in, err);
+  if (c == nullptr) std::printf("    refusée à tort, ligne %u : %s\n", err.line, jstest::en_utf8(err.message).c_str());
+  CHECK(c != nullptr);
 }

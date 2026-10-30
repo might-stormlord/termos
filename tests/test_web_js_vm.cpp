@@ -150,6 +150,8 @@ TEST(web_js_vm_runs_its_campaign_under_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"function fib(n){ return n < 2 ? n : fib(n-1) + fib(n-2) } fib(12)"),
            std::string("144"));
   CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ return {}.x || 3 } }; a + 'z'"),
@@ -172,7 +174,7 @@ TEST(web_js_vm_runs_its_campaign_under_gc_torture) {
                   u" catch (e) { t += e.v[0] } finally { t += [','][0] } } t"), std::string("n,1,n,3,n,"));
   CHECK_EQ(ev(vm, u"var a = { valueOf: function(){ throw { m: ['v'] } } }; var r;"
                   u" try { r = a + 1 } catch (e) { r = e.m[0] + 'x' } r"), std::string("vx"));
-  CHECK(h.collections_for_tests() > 100);
+  CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
 // --- au-delà du plan : ce que la machine fait et que les cas ci-dessus ne
@@ -771,41 +773,52 @@ TEST(web_js_vm_a_refused_allocation_replays_no_side_effect_on_the_wide_bench) {
 }
 
 namespace {
-// UN ARRÊT À CHAQUE COLLECTE : une source de racines dont le passage arme
-// l'arrêt de l'Interrupt en cours. Le point de sûreté collecte AVANT son test
-// d'arrêt (§9.2) : l'arrêt tombe donc sur le point de sûreté MÊME de la
-// collecte. N'enracine rien.
+// UN ARRÊT À CHAQUE COLLECTE DE REJEU : une source de racines dont le passage
+// arme l'arrêt de l'Interrupt en cours -- SEULEMENT si le compteur de rejeux de
+// la Vm a bougé depuis son dernier passage (refus_du_tas() l'incrémente AVANT le
+// point de sûreté qui collecte). Une collecte SANS refus (une allocation qui
+// remplit le tas pile jusqu'au mur : pressure() est `live >= seuil`) est comptée
+// à part et ne coupe rien -- le banc ne dépend plus des octets (ronde 1 de 12a,
+// M1). Le point de sûreté collecte AVANT son test d'arrêt (§9.2) : l'arrêt
+// tombe sur le point de sûreté MÊME de la collecte. N'enracine rien.
 struct Couperet final : RootSource {
+  const Vm* vm = nullptr;
   Interrupt* in = nullptr;
-  size_t coups = 0;
+  size_t vu = 0, coups_rejeu = 0, coups_hors_rejeu = 0;
+  void armer(const Vm& v, Interrupt& i) {
+    vm = &v;
+    in = &i;
+    vu = v.retries_for_tests();
+  }
   void trace_roots(Tracer&) override {
-    if (in == nullptr) return;
+    if (in == nullptr || vm == nullptr) return;
+    if (vm->retries_for_tests() == vu) {
+      ++coups_hors_rejeu;
+      return;
+    }
+    vu = vm->retries_for_tests();
     in->request_stop();
-    ++coups;
+    ++coups_rejeu;
   }
 };
 }  // namespace
 
-// LE REJEU ET L'INTERRUPTION : sur le banc du refus, chaque collecte est celle
-// d'un rejeu ; le Couperet arrête la machine sur CHACUN de ces points de
-// sûreté -- entre le Retry et la réexécution. resume() réexécute alors
+// LE REJEU ET L'INTERRUPTION : sur le banc du refus, le Couperet arrête la
+// machine sur le point de sûreté de CHAQUE rejeu -- entre le Retry et la
+// réexécution. resume() réexécute alors
 // l'instruction (rejeu_ survit à l'arrêt : la collecte est faite), et le
 // résultat reste exact. Déterministe : pas de coïncidence à espérer.
 TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
   Heap h;
   Vm vm(h);
   CHECK_EQ(ev(vm, kBancDuRefusPrep), std::string("undefined"));
-  // ⚠️ UN OCTET AU-DELÀ DES 16 Kio (12a) : avec l'amorce, une allocation du banc
-  // REMPLISSAIT le tas exactement jusqu'au mur (live == mur, mesuré : 96 456) --
-  // pressure() est `live >= seuil`, une collecte SANS refus, que ce cas compte
-  // à tort comme un rejeu manquant. Le mur décalé d'un octet n'est plus atteint pile.
-  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u + 1u;   // un mur toutes les ~4 tours
+  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u;   // un mur toutes les ~4 tours
   h.set_limits_for_tests(mur, mur);
   Couperet couperet;
   h.add_root_source(&couperet);
-  const size_t rejeux_avant = vm.retries_for_tests(), collectes_avant = h.collections_for_tests();
+  const size_t rejeux_avant = vm.retries_for_tests();
   Interrupt in;
-  couperet.in = &in;
+  couperet.armer(vm, in);
   Completion c = vm.eval(u"for (var i = 0; i < 300; i++) tour(i); " + std::u16string(kBancDuRefusTotaux), in);
   size_t reprises = 0;
   while (c.kind == Completion::Kind::Interrupted) {
@@ -823,11 +836,12 @@ TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
   CHECK_EQ(s, totaux_attendus(300));
   const size_t rejeux = vm.retries_for_tests() - rejeux_avant;
   CHECK(rejeux > 50);
-  // UN ARRÊT PAR REJEU, et rien d'autre : chaque collecte de la boucle est
-  // celle d'un rejeu, et chacune a coupé la machine.
-  CHECK_EQ(h.collections_for_tests() - collectes_avant, rejeux);
+  // UN ARRÊT PAR REJEU, et rien d'autre : chaque rejeu a eu son point de sûreté
+  // coupé, et chaque reprise vient d'un rejeu. (Une collecte sans refus est tolérée.)
+  CHECK_EQ(couperet.coups_rejeu, rejeux);
   CHECK_EQ(reprises, rejeux);
-  std::printf("    [rejeu x interruption] %zu rejeux, %zu reprises\n", rejeux, reprises);
+  std::printf("    [rejeu x interruption] %zu rejeux, %zu reprises, %zu collectes sans refus\n", rejeux, reprises,
+              couperet.coups_hors_rejeu);
   h.set_limits_for_tests(Heap::kSoftBytes, Heap::kHardBytes);
 }
 
@@ -843,7 +857,7 @@ TEST(web_js_vm_a_true_ceiling_aborts_even_when_every_retry_is_interrupted) {
   Couperet couperet;
   h.add_root_source(&couperet);
   Interrupt in;
-  couperet.in = &in;
+  couperet.armer(vm, in);
   Completion c = vm.eval(u"var s = 'x'; while (s.length < 4096) s = s + s;"
                          u" var garde = []; for (var i = 0; ; i++) garde[i] = s + i", in);
   size_t reprises = 0;
@@ -903,6 +917,8 @@ TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"var o = { set x(v){ this.y = [v, v] } }; o['x'] = 4; o.y[1]"), std::string("4"));
   CHECK_EQ(ev(vm, u"function P(x){ this.x = { v: x } } P.prototype.g = function(){ return this.x.v };"
                   u" new P('a').g() + new P('b').g()"), std::string("ab"));
@@ -920,7 +936,7 @@ TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
   // que dans `recu` entre l'accesseur et son appel -- une collecte tombe là.
   CHECK_EQ(ev(vm, u"var a = { get valueOf(){ return function(){ return [3][0] } } }; a * 2"),
            std::string("6"));
-  CHECK(h.collections_for_tests() > 200);   // 249 mesurées
+  CHECK(h.collections_for_tests() - apres_amorce > 200);   // 249 mesurées
 }
 
 // UN point de sûreté PAR INSTRUCTION (§9.2) : `1+2` en exécute cinq --
@@ -1400,6 +1416,8 @@ TEST(web_js_vm_runs_the_scope_campaign_under_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"var r = ''; with ({ a: [1, 2], get b(){ return { c: 'x' } } }) { r = a[1] + b.c } r"),
            std::string("2x"));
   CHECK_EQ(ev(vm, u"function f(){ var s = 'p'; return eval('var t = s + [9][0]; t') + t } f()"),
@@ -1418,7 +1436,7 @@ TEST(web_js_vm_runs_the_scope_campaign_under_gc_torture) {
            std::string("0"));
   CHECK_EQ(ev(vm, u"var t = ''; for (var i = 0; i < 3; i++) { ar[0] = ar[0] + [i][0]; t = ar[0] } t"),
            std::string("q012"));
-  CHECK(h.collections_for_tests() > 200);   // 249 mesurées
+  CHECK(h.collections_for_tests() - apres_amorce > 200);   // 249 mesurées
 }
 
 // --- tour de corrections 1 de la tâche 8 ------------------------------------

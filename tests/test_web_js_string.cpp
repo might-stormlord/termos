@@ -134,10 +134,12 @@ TEST(web_js_string_a_string_box_survives_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+  const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var s = 0;"
                   u" for (var i = 0; i < 40; i++) { var b = ('a' + i).self(); s += b.length + (b[0] === 'a' ? 1 : 0) }"
                   u" var r; with ('xyz') { r = length } s + r"), std::string("153"));
-  CHECK(h.collections_for_tests() > 100);
+  CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
 // REPORT DE 11a : mille lectures d'une MÉTHODE du prototype n'allouent pas mille Box
