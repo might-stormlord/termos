@@ -339,7 +339,7 @@ void Compilation::juger_refs_amorce() {
     bool resolu = contient(r.visibles, r.nom);   // vide au programme de tête (noter_ref_amorce)
     for (uint32_t g = r.gabarit; !resolu && g != 0 && g < parent_amorce_.size(); g = parent_amorce_[g]) {
       if (declare_dans(g, r.nom)) resolu = true;
-      else if (parent_amorce_[g] != 0 && contient(visibles_amorce_[g], r.nom)) resolu = true;
+      else if (contient(visibles_amorce_[g], r.nom)) resolu = true;   // vide sous le programme de tête
     }
     if (!resolu) {
       echouer(u"l'amorce lit le nom libre `" + std::u16string(r.nom) +

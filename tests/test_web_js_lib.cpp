@@ -748,6 +748,7 @@ TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
   CHECK(refuse(u"(function () { return typeof Object })()", "Object"));
   CHECK(refuse(u"var t = 1; (function () { return t })()", "t"));          // le programme de tête est global
   CHECK(refuse(u"let l = 1; (function () { return l })()", "l"));          // ses let/const aussi (le maillon lexical partagé)
+  CHECK(refuse(u"let m = 1; m", "m"));
   CHECK(refuse(u"(function () { { let b = 1 } return b })()", "b"));       // un let d'un bloc FERMÉ
   CHECK(refuse(u"(function () { try {} catch (e) {} return e })()", "e"));
   CHECK(refuse(u"(function () { var o = {}; with (o) {} })()", "with"));
