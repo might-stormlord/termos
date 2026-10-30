@@ -54,14 +54,6 @@ Completion rendre(Vm& vm, std::u16string_view s) {
   return native_value(Value::string(r));
 }
 
-// Une chaîne d'UNE unité : internée (au plus 65 536 noms, purgés par la
-// collecte) -- `s.charAt(i)` en boucle n'alloue pas une cellule par appel.
-Completion rendre_unite(Vm& vm, char16_t u) {
-  Str* r = vm.heap().intern(std::u16string_view(&u, 1));
-  if (r == nullptr) return native_heap_refusal();
-  return native_value(Value::string(r));
-}
-
 Completion tronc(Vm& vm, std::u16string_view s, double de, double a) {
   if (!(a > de)) return rendre(vm, u"");
   return rendre(vm, s.substr(static_cast<size_t>(de), static_cast<size_t>(a - de)));
@@ -140,7 +132,7 @@ Completion nat_string_proto_char_at(Vm& vm, const Value& self, const Value* argv
   const std::u16string_view s = texte(self);
   const double p = en_entier(arg(argv, argc, 0));
   if (p < 0 || p >= static_cast<double>(s.size())) return rendre(vm, u"");
-  return rendre_unite(vm, s[static_cast<size_t>(p)]);
+  return rendre(vm, s.substr(static_cast<size_t>(p), 1));
 }
 
 Completion nat_string_proto_char_code_at(Vm&, const Value& self, const Value* argv, size_t argc, Interrupt&) {
@@ -271,7 +263,7 @@ Completion changer_la_casse(Vm& vm, const Value& self, bool haut, Interrupt& in)
   const Casse c = haut ? vers_majuscules(s, in, out, Str::kMaxLength) : vers_minuscules(s, in, out, Str::kMaxLength);
   if (c == Casse::Interrompu) return interrompu();
   if (c == Casse::TropLongue)
-    return native_throw(vm, ErrorKind::RangeError, u"String.prototype.toUpperCase : chaîne trop longue");
+    return native_throw(vm, ErrorKind::RangeError, haut ? u"String.prototype.toUpperCase : chaîne trop longue" : u"String.prototype.toLowerCase : chaîne trop longue");
   return rendre(vm, out);
 }
 

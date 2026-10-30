@@ -145,11 +145,13 @@ TEST(web_js_string_a_string_box_survives_the_gc_torture) {
 TEST(web_js_string_a_prototype_method_read_does_not_box_the_primitive) {
   Heap h;
   Vm vm(h);
-  REQUIRE(ev(vm, u"var n = 0; for (var i = 0; i < 10; i++) n += 'xy'.charAt(0).length; n") == "10");
+  // LIRE la méthode (sans l'appeler) puis appeler charCodeAt (un nombre) : aucune Box, aucune chaîne.
+  REQUIRE(ev(vm, u"var f = 'xy'.charAt; var m = 0; for (var i = 0; i < 10; i++) { f = 'xy'.charAt; m += 'xy'.charCodeAt(1) } m") == "1210");
   const size_t avant = h.cells_for_tests();
-  CHECK_EQ(ev(vm, u"var m = 0; for (var i = 0; i < 1000; i++) m += 'xy'.charAt(0).length + 'xy'.charCodeAt(1); m"),
-           std::string("122000"));
-  CHECK(h.cells_for_tests() < avant + 100);
+  CHECK_EQ(ev(vm, u"var m = 0; for (var i = 0; i < 1000; i++) { f = 'xy'.charAt; m += 'xy'.charCodeAt(1) } m"),
+           std::string("121000"));
+  // +2 : le chunk et la chaîne du résultat de ev ; mille Box seraient +1000.
+  CHECK(h.cells_for_tests() <= avant + 4);
 }
 
 // REPORT DE 11d : la propagation de `Construit` par le tremplin.

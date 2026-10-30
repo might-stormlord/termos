@@ -247,7 +247,7 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::ToString, {Coerce::ToString, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoLocaleCompare, Porteur::StringProto, u"localeCompare", nat_string_proto_locale_compare, nullptr, 1,
    Verif::Aucune, Coerce::ToString, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
-  // ⚠️ RETIRÉ PAR R5 (satellite RegExp) : refus nommé, sans cas.
+  // ⚠️ RETIRÉ PAR R5 (satellite RegExp) : refus nommé, sans cas -- `match` ET `search` (la ligne suivante).
   {NativeId::StringProtoMatch, Porteur::StringProto, u"match", nat_string_proto_match, nullptr, 1,
    Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoSearch, Porteur::StringProto, u"search", nat_string_proto_search, nullptr, 1,
