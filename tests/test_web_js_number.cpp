@@ -410,6 +410,109 @@ TEST(web_js_number_unescape_on_8_mi_units_yields_to_a_stop) {
   CHECK_EQ(d.value.as_number(), 8388608.0);
 }
 
+// parseInt EXACT pour les bases 2, 4, 8, 16 et 32 (ES5.1 §15.1.2.2) : un seul arrondi, au plus proche,
+// pair sur l'égalité exacte. L'accumulation v = v*16 + d en double arrondit à CHAQUE pas.
+// Attendus mesurés dans node (V8).
+TEST(web_js_number_parse_int_is_exact_for_power_of_two_radixes) {
+  Heap h;
+  Vm vm(h);
+  // 0x1000000000000081 = 2^60 + 129, qui s'arrondit à 2^60 + 256 (l'accumulation rend 2^60).
+  CHECK_EQ(jstest::ev(vm, u"'' + parseInt('1000000000000081', 16)"), std::string("1152921504606847200"));
+  CHECK_EQ(jstest::ev(vm, u"'' + parseInt('0x1000000000000081')"), std::string("1152921504606847200"));
+  CHECK_EQ(jstest::ev(vm, u"'' + parseInt('1000000000000000000000000000000000000000000000000000010000001', 2)"),
+           std::string("1152921504606847200"));
+  CHECK_EQ(jstest::ev(vm, u"'' + parseInt('100000000000000000201', 8)"), std::string("1152921504606847200"));
+  // L'égalité exacte (-> pair) et le bit COLLANT, au-delà comme en deçà des 64 premiers bits.
+  const std::u16string z = u"function z(n) { var r = ''; while (n--) r += '0'; return r } ";
+  CHECK_EQ(jstest::ev(vm, z + u"'' + parseInt('1' + z(52) + '1', 2) + ',' + parseInt('1' + z(52) + '11', 2)"),
+           std::string("9007199254740992,18014398509481988"));
+  CHECK_EQ(jstest::ev(vm, z + u"'' + parseInt('1' + z(52) + '1' + z(30) + '1', 2) + ',' + parseInt('1' + z(52) + '1' + z(80) + '1', 2)"),
+           std::string("1.934281311383407e+25,2.1778071482940066e+40"));
+  CHECK_EQ(jstest::ev(vm, z + u"'' + parseInt('2' + z(15) + '1', 16) + ',' + parseInt('0000000000000000000000000000000000000000ff', 16)"),
+           std::string("36893488147419103000,255"));
+  // Base 10 : exacte aussi (strtod des chiffres).
+  CHECK_EQ(jstest::ev(vm, u"'' + parseInt('9007199254740993') + ',' + parseInt('123456789012345678901234567890')"),
+           std::string("9007199254740992,1.2345678901234568e+29"));
+  // Un exposant énorme sature à Infinity (ldexp), sans boucle.
+  CHECK_EQ(jstest::ev(vm, z + u"'' + parseInt('1' + z(2000), 2) + parseInt('-1' + z(2000), 2)"), std::string("Infinity-Infinity"));
+  // La batterie : égalités exactes et bits collants tirés au hasard.
+  struct Ligne { const char16_t* expr; const char* attendu; };
+  const Ligne batterie[] = {
+      {u"'' + parseInt('1700025762072270176000040', 8)", "8.854832983577043e+21"},
+      {u"'' + parseInt('f1uue3qt5dl000000000', 32)", "5.9664652889736824e+29"},
+      {u"'' + parseInt('7clj2qhrabogg00000', 32)", "2.8612238664515728e+26"},
+      {u"'' + parseInt('8826b2b0be3a7c00000000000', 16)", "6.741879097346656e+29"},
+      {u"'' + parseInt('4hsovvmlkmsg0000000', 32)", "5.644210188508375e+27"},
+      {u"'' + parseInt('1001132213333201312000332012000', 4)", "1179556041898320400"},
+      {u"'' + parseInt('bj86qcbi8f100', 32)", "13375931011566109000"},
+      {u"'' + parseInt('2t952vabnso80000200000', 32)", "1.1825433749234636e+32"},
+      {u"'' + parseInt('lv8rp7p27f2000000000000', 32)", "2.8528309937337904e+34"},
+      {u"'' + parseInt('3ur3eanmnd280', 32)", "4570149037209454600"},
+      {u"'' + parseInt('f1e9a18deb161c00000001', 16)", "2.9245441406972183e+26"},
+      {u"'' + parseInt('56010231154122313300000000000', 8)", "1.1126036746078462e+26"},
+      {u"'' + parseInt('13244d254ac8af8000020000000', 16)", "2.42651169843165e+31"},
+      {u"'' + parseInt('efv1o6afrvp0000000000', 32)", "1.8379763702181122e+31"},
+      {u"'' + parseInt('10101000011101001111011001011000000101010010010000100100000000000001000000', 2)", "1.2429924099934797e+22"},
+      {u"'' + parseInt('1e531b3dcd9b448000020000', 16)", "9.385019781630304e+27"},
+      {u"'' + parseInt('5t7voeo1u3eg008', 32)", "6.982084143735987e+21"},
+      {u"'' + parseInt('131001231030113021003300221200000000100000000000', 4)", "3.593326274380281e+28"},
+      {u"'' + parseInt('22102202332221131332120021300000000000000000000000', 4)", "8.15241135674619e+29"},
+      {u"'' + parseInt('1111010001101111001001111100100010001110111100000001110000000000000000000000010', 2)", "5.7715393855535e+23"},
+      {u"'' + parseInt('thn5brbmh5200000000000', 32)", "1.1988475894098471e+33"},
+      {u"'' + parseInt('1111101001101000011000110111101011000101100001101100010000000000000000000000000000000000000', 2)", "2.421795328737314e+27"},
+      {u"'' + parseInt('ggj4r196bcm020', 32)", "609432556569023500000"},
+      {u"'' + parseInt('ch6iaim8lt7000000000', 32)", "4.96668230037194e+29"},
+  };
+  for (const Ligne& l : batterie) CHECK_EQ(jstest::ev(vm, l.expr), std::string(l.attendu));
+}
+
+TEST(web_js_number_parse_int_yields_to_a_stop_in_both_loops) {
+  Heap h;
+  Vm vm(h);
+  // Les blancs de tête.
+  REQUIRE(jstest::ev(vm, u"var b = ' '; while (b.length < 8388607) b += b; b = b.slice(0, 8388607) + '7'; b.length") == "8388608");
+  int appels = 0;
+  sshos::web::Interrupt in([&] { return ++appels == 2; });
+  CHECK(vm.eval(u"parseInt(b)", in).kind == Completion::Kind::Interrupted);
+  sshos::web::Interrupt suite;
+  const Completion d = vm.resume(suite);
+  REQUIRE(d.kind == Completion::Kind::Normal);
+  CHECK_EQ(d.value.as_number(), 7.0);
+  // Les chiffres.
+  REQUIRE(jstest::ev(vm, u"var c = '1'; while (c.length < 8388608) c += c; c.length") == "8388608");
+  int appels2 = 0;
+  sshos::web::Interrupt in2([&] { return ++appels2 == 2; });
+  CHECK(vm.eval(u"parseInt(c, 16)", in2).kind == Completion::Kind::Interrupted);
+  sshos::web::Interrupt suite2;
+  const Completion e = vm.resume(suite2);
+  REQUIRE(e.kind == Completion::Kind::Normal);
+  CHECK(std::isinf(e.value.as_number()));
+}
+
+// Un « %XX » consomme 3 unités, une séquence de 4 octets en consomme 12 : le compteur de travail
+// compte les unités LUES. 12 * 2^19 = 6 291 456 unités -> 6 144 poll(), soit 24 consultations de la
+// Source (une sur Interrupt::kPollInterval = 256) ; compté 3 par séquence, on n'en ferait que 6 et un
+// Stop à la 12e ne tomberait jamais.
+TEST(web_js_number_decode_uri_counts_every_unit_of_a_four_octet_sequence) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(jstest::ev(vm, u"var s = '%F0%9F%98%80'; while (s.length < 6000000) s += s; s.length") == "6291456");
+  int appels = 0;
+  sshos::web::Interrupt in([&] { return ++appels == 12; });
+  CHECK(vm.eval(u"decodeURIComponent(s).length", in).kind == Completion::Kind::Interrupted);
+  sshos::web::Interrupt suite;
+  const Completion d = vm.resume(suite);
+  REQUIRE(d.kind == Completion::Kind::Normal);
+  CHECK_EQ(d.value.as_number(), 1048576.0);   // 2^19 paires de substituts
+}
+
+TEST(web_js_number_math_atan2_keeps_the_signed_zeros) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(jstest::ev(vm, u"'' + Math.atan2(-0, -0) + ',' + Math.atan2(0, -0) + ',' + (1 / Math.atan2(-0, 0)) + ',' + (1 / Math.atan2(0, 0))"),
+           std::string("-3.141592653589793,3.141592653589793,-Infinity,Infinity"));
+}
+
 TEST(web_js_number_natives_survive_the_gc_torture) {
   Heap h;
   h.set_gc_stress_for_tests(true);

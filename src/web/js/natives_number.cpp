@@ -250,13 +250,23 @@ Completion nat_math_min(Vm&, const Value&, const Value* argv, size_t argc, Inter
 
 // ---------------------------------------------------------------- les globales numériques
 
-// parseInt (ES5.1 §15.1.2.2) : pas d'octal ; « 0x » seulement pour la base 0 ou 16. Base 10 : strtod des
-// chiffres (l'arrondi exact, ce que la norme laisse libre au-delà de 20 chiffres) ; les autres bases
-// accumulent dans un double (approximation permise par la norme pour les bases hors 2, 4, 8, 10, 16, 32).
-Completion nat_parse_int(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+// parseInt (ES5.1 §15.1.2.2) : pas d'octal ; « 0x » seulement pour la base 0 ou 16.
+//  - Base 10 : strtod des chiffres, donc l'arrondi EXACT (au plus proche, pair sur l'égalité).
+//  - Bases 2, 4, 8, 16, 32 : la norme exige l'exactitude. Les bits sont lus un à un : les 64 premiers
+//    significatifs dans un entier, un bit COLLANT pour tout ce qui suit (posé dans le bit de poids
+//    faible, 11 bits au-dessous du 53e : il départage correctement l'égalité), puis UN seul arrondi
+//    (la conversion uint64 -> double, au plus proche, pair) et ldexp pour l'exposant restant.
+//  - Autres bases : accumulation dans un double (approximation permise par la norme).
+// POLL : les deux boucles propres (blancs, chiffres) consultent toutes les 1 024 unités. Le strtod de la
+// base 10 est TOLÉRÉ sans poll : la chaîne est bornée par Str::kMaxLength (8 Mi), 20 ms mesurés.
+Completion nat_parse_int(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
   const std::u16string_view s = texte_de(vm, arg(argv, argc, 0));
+  Travail travail{in};
   size_t i = 0;
-  while (i < s.size() && est_blanc(s[i])) ++i;
+  while (i < s.size() && est_blanc(s[i])) {
+    if (travail.arret(1)) return interrompu();
+    ++i;
+  }
   bool negatif = false;
   if (i < s.size() && (s[i] == u'+' || s[i] == u'-')) { negatif = s[i] == u'-'; ++i; }
   int radix = en_int32(arg(argv, argc, 1));
@@ -277,15 +287,36 @@ Completion nat_parse_int(Vm& vm, const Value&, const Value* argv, size_t argc, I
     if (c >= u'A' && c <= u'Z') return c - u'A' + 10;
     return 99;
   };
+  int bits = 0;   // bits par chiffre pour une base puissance de deux
+  for (int b = 1; b <= 5; ++b)
+    if (radix == (1 << b)) bits = b;
   const size_t debut = i;
   double v = 0;
+  uint64_t mantisse = 0;   // les 64 premiers bits significatifs
+  int utiles = 0;          // combien de bits dans `mantisse`
+  long long reste = 0;     // bits significatifs au-delà des 64
+  bool collant = false;
   while (i < s.size() && valeur(s[i]) < radix) {
-    v = v * radix + valeur(s[i]);
+    if (travail.arret(1)) return interrompu();
+    const int d = valeur(s[i]);
+    if (bits != 0) {
+      for (int j = bits - 1; j >= 0; --j) {
+        const unsigned bit = static_cast<unsigned>(d >> j) & 1u;
+        if (utiles == 0 && bit == 0) continue;   // zéros de tête
+        if (utiles < 64) { mantisse = (mantisse << 1) | bit; ++utiles; }
+        else { ++reste; collant = collant || bit != 0; }
+      }
+    } else {
+      v = v * radix + d;
+    }
     ++i;
   }
   if (i == debut) return rendre_nombre(std::nan(""));
-  if (radix == 10) {
+  if (bits != 0) {
+    v = std::ldexp(static_cast<double>(mantisse | (collant ? 1u : 0u)), static_cast<int>(std::min<long long>(reste, 100000)));
+  } else if (radix == 10) {
     std::string t;
+    t.reserve(i - debut);
     for (size_t j = debut; j < i; ++j) t += static_cast<char>(s[j]);
     v = std::strtod(t.c_str(), nullptr);
   }
@@ -398,9 +429,9 @@ Completion decoder(Vm& vm, const Value* argv, size_t argc, Interrupt& in, bool c
     const size_t debut = k;
     const int b = octet_en(s, k);
     if (b < 0) return uri_mal_forme(vm);
-    if (t.arret(3)) return interrompu();
     k += 2;
     if (b < 0x80) {
+      if (t.arret(3)) return interrompu();
       const char16_t ch = static_cast<char16_t>(b);
       if (!composante && (reserve(ch) || ch == u'#')) r.append(s.substr(debut, 3));
       else r += ch;
@@ -409,6 +440,7 @@ Completion decoder(Vm& vm, const Value* argv, size_t argc, Interrupt& in, bool c
     int n = 0;
     while (n < 5 && (b & (0x80 >> n))) ++n;
     if (n == 1 || n > 4) return uri_mal_forme(vm);
+    if (t.arret(3 * static_cast<size_t>(n))) return interrompu();   // « %XX » par octet : 3n unités
     uint32_t v = static_cast<uint32_t>(b) & (0xFF >> (n + 1));
     for (int j = 1; j < n; ++j) {
       ++k;
