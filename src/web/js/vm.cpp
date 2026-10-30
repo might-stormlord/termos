@@ -364,6 +364,17 @@ void Vm::construire() {
     }
     porteurs_[static_cast<size_t>(Porteur::Math)] = math;
   }
+  // `JSON` (ES5.1 §15.12) : de même, un objet ordinaire de classe JSON. parse et stringify viennent
+  // de l'amorce (builtins_boot.cpp) : ils exécutent du JavaScript (le réviseur, toJSON, le remplaçant).
+  {
+    Box* json = heap_.new_box(intr_.object_proto, Value(), BoxClass::Json);
+    Str* nom = heap_.intern(u"JSON");
+    if (json == nullptr || nom == nullptr || !global_->add_own(heap_, nom, Value::object(json), kWritable | kConfigurable)) {
+      naufrage_ = true;
+      return;
+    }
+    porteurs_[static_cast<size_t>(Porteur::Json)] = json;
+  }
   if (!installer_natifs()) {
     naufrage_ = true;
     return;

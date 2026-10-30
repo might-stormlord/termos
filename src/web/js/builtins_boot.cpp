@@ -581,6 +581,167 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
   %Install('ArrayProto', 'reduceRight', function (callbackfn, initialValue) {
     return reduire(%ToObject(this), callbackfn, arguments.length, initialValue, -1, 'reduceRight');
   }, 1);
+
+  // --- JSON (13 ; ES5.1 §15.12) -- des HABILLAGES : le réviseur, toJSON et le
+  // remplaçant sont du JavaScript (§9.5). Le C++ : %JsonParse (la grammaire
+  // stricte, itérative) et %JsonQuote (Quote). ⚠️ AUCUN passage par un prototype
+  // qu'une page peut écraser : les listes internes par %DenseAppend (ou leur partie
+  // dense pré-remplie), l'assemblage par %JoinStrings (jamais `r += …` en boucle :
+  // 12c), les clés par %OwnEnumerableKeys. hasOwnProperty et Boolean.prototype.valueOf
+  // ORIGINAUX, capturés PENDANT l'amorce (avant tout script), comme `appliquer`.
+  var aPropre = estObjet.hasOwnProperty, valeurBooleenne = true.valueOf;
+  // [[DefineOwnProperty]](P, {[[Value]]: v, [[Writable]]: true, [[Enumerable]]: true,
+  // [[Configurable]]: true}) -- 51 : value | writable | enumerable | configurable.
+  function definirDonnee(O, P, v) { %DefineOwn(O, P, 51, v, true, void 0, void 0, true, true); }
+  function contient(liste, x) {
+    for (var k = 0; k < liste.length; k++) if (liste[k] === x) return true;
+    return false;
+  }
+
+  // §15.12.2 Walk. RÉCURSIVE EN JAVASCRIPT : des trames de la MACHINE (jamais la
+  // pile C++), et la profondeur d'un texte analysé est bornée par kMaxNestingDepth.
+  // Les clés d'un objet : celles d'Object.keys (étape 3.c.i), lues AVANT la marche.
+  function marcher(holder, name, reviver) {
+    var val = holder[name], i, len, cles;
+    if (estObjet(val)) {
+      if (%IsArray(val)) {
+        len = val.length;
+        for (i = 0; i < len; i++) revoir(val, %ToString(i), reviver);
+      } else {
+        cles = %OwnEnumerableKeys(val);
+        for (i = 0; i < cles.length; i++) revoir(val, cles[i], reviver);
+      }
+    }
+    return %Call(reviver, holder, name, val);
+  }
+  // Étapes 3.b.iii-iv et 3.c.iii : [[Delete]](P, false) et
+  // [[DefineOwnProperty]](P, …, false) -- un REFUS est SILENCIEUX (Throw = false) ;
+  // %DefineOwn lève (Throw = true), d'où le catch, qui n'entoure qu'elle (aucun
+  // JavaScript de la page ne tourne dedans).
+  function revoir(val, P, reviver) {
+    var nouveau = marcher(val, P, reviver);
+    if (nouveau === void 0) { delete val[P]; return; }
+    try { definirDonnee(val, P, nouveau); } catch (refus) {}
+  }
+  %Install('Json', 'parse', function (text, reviver) {
+    var j = %JsonParse(%ToString(text)), racine;
+    if (!%IsCallable(reviver)) return j;
+    racine = {};
+    definirDonnee(racine, '', j);
+    return marcher(racine, '', reviver);
+  }, 2);
+
+  // §15.12.3. L'état (stack, indent, gap, PropertyList, ReplacerFunction) est
+  // PROPRE À L'APPEL : un toJSON peut rappeler JSON.stringify.
+  %Install('Json', 'stringify', function (value, replacer, space) {
+    var pile = [], profondeur = 0, retrait = '', ecart = '', liste = void 0, remplacant = void 0;
+    var i, len, v, item, classe, enveloppe;
+
+    // DÉTECTION DE CYCLE (étape 1 de JO et JA) : `pile` est la liste `stack`,
+    // recherche LINÉAIRE ; ses `profondeur` premières cases sont la pile vivante,
+    // le reste une partie dense déjà remplie, réécrite sans [[Put]] hérité.
+    function entrer(valeur) {
+      for (var k = 0; k < profondeur; k++)
+        if (pile[k] === valeur) %ThrowTypeError('JSON.stringify : structure cyclique');
+      if (profondeur < pile.length) pile[profondeur] = valeur;
+      else %DenseAppend(pile, valeur);
+      profondeur++;
+    }
+    // Str(key, holder).
+    function chaineDe(cle, holder) {
+      var valeur = holder[cle], toJSON, c;
+      if (estObjet(valeur)) {
+        toJSON = valeur.toJSON;
+        if (%IsCallable(toJSON)) valeur = %Call(toJSON, valeur, cle);
+      }
+      if (remplacant !== void 0) valeur = %Call(remplacant, holder, cle, valeur);
+      if (typeof valeur === 'object' && valeur !== null) {
+        c = %ClassString(valeur);
+        if (c === '[object Number]') valeur = %ToNumber(valeur);
+        else if (c === '[object String]') valeur = %ToString(valeur);
+        else if (c === '[object Boolean]') valeur = %Call(valeurBooleenne, valeur);
+      }
+      if (valeur === null) return 'null';
+      if (valeur === true) return 'true';
+      if (valeur === false) return 'false';
+      if (typeof valeur === 'string') return %JsonQuote(valeur);
+      if (typeof valeur === 'number') return valeur - valeur === 0 ? %ToString(valeur) : 'null';   // fini
+      if (typeof valeur === 'object') return %IsArray(valeur) ? tableau(valeur) : objet(valeur);
+      return void 0;   // undefined, une fonction
+    }
+    // JO(value).
+    function objet(valeur) {
+      entrer(valeur);
+      var recul = retrait, K = liste !== void 0 ? liste : %OwnEnumerableKeys(valeur), partiel = [], k, s, r;
+      retrait += ecart;
+      for (k = 0; k < K.length; k++) {
+        s = chaineDe(K[k], valeur);
+        if (s !== void 0) %DenseAppend(partiel, %JsonQuote(K[k]) + (ecart === '' ? ':' : ': ') + s);
+      }
+      if (partiel.length === 0) r = '{}';
+      else if (ecart === '') r = '{' + %JoinStrings(partiel, ',') + '}';
+      else r = '{\n' + retrait + %JoinStrings(partiel, ',\n' + retrait) + '\n' + recul + '}';
+      profondeur--;
+      retrait = recul;
+      return r;
+    }
+    // JA(value).
+    function tableau(valeur) {
+      entrer(valeur);
+      var recul = retrait, n = valeur.length, partiel = [], k, s, r;
+      retrait += ecart;
+      for (k = 0; k < n; k++) {
+        s = chaineDe(%ToString(k), valeur);
+        %DenseAppend(partiel, s === void 0 ? 'null' : s);
+      }
+      if (partiel.length === 0) r = '[]';
+      else if (ecart === '') r = '[' + %JoinStrings(partiel, ',') + ']';
+      else r = '[\n' + retrait + %JoinStrings(partiel, ',\n' + retrait) + '\n' + recul + ']';
+      profondeur--;
+      retrait = recul;
+      return r;
+    }
+
+    // Étape 4 : le remplaçant, fonction ou liste. Une liste : les propriétés PROPRES
+    // d'indice, en ordre croissant (ES5.1 ; node lit 0..length-1 par [[Get]], ce
+    // qui ne diffère que pour un trou couvert par un indice hérité).
+    if (estObjet(replacer)) {
+      if (%IsCallable(replacer)) remplacant = replacer;
+      else if (%IsArray(replacer)) {
+        liste = [];
+        len = replacer.length;
+        for (i = 0; i < len; i++) {
+          if (!%Call(aPropre, replacer, i)) continue;
+          v = replacer[i];
+          item = void 0;
+          if (typeof v === 'string') item = v;
+          else if (typeof v === 'number') item = %ToString(v);
+          else if (typeof v === 'object' && v !== null) {
+            classe = %ClassString(v);
+            if (classe === '[object String]' || classe === '[object Number]') item = %ToString(v);
+          }
+          if (item !== void 0 && !contient(liste, item)) %DenseAppend(liste, item);
+        }
+      }
+    }
+    // Étapes 5-8 : `space`, nombre (borné à 10) ou chaîne (tronquée à 10 unités).
+    if (typeof space === 'object' && space !== null) {
+      classe = %ClassString(space);
+      if (classe === '[object Number]') space = %ToNumber(space);
+      else if (classe === '[object String]') space = %ToString(space);
+    }
+    if (typeof space === 'number') {
+      space = %ToInteger(space);
+      if (space > 10) space = 10;
+      if (space >= 1) ecart = %StringSlice('          ', 0, space);
+    } else if (typeof space === 'string') {
+      ecart = %StringSlice(space, 0, 10);
+    }
+    // Étapes 9-11 : l'enveloppe { "": value }.
+    enveloppe = {};
+    definirDonnee(enveloppe, '', value);
+    return chaineDe('', enveloppe);
+  }, 3);
 })();)js";
 
 // L'IMAGE D'AMORCE (12a, étape 8 ; déclenchée en 12c : la compilation de la

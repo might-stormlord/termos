@@ -215,6 +215,9 @@ enum class NativeId : uint16_t {
   IntrArrayReverseDense,         // %ArrayReverseDense(a) : vrai / faux
   IntrArrayIndexOfDense,         // %ArrayIndexOfDense(a, v, depuis, sens, len) : indice, -1 / -2 non éligible
   IntrArrayJoinPrimitives,       // %ArrayJoinPrimitives(a, sep, len) : chaîne / undefined
+  // --- 13 : JSON (natives_json.cpp ; JSON.parse et JSON.stringify sont en JavaScript, l'amorce) ---
+  IntrJsonParse,                 // %JsonParse(texte) : la grammaire stricte de §15.12.1, itérative
+  IntrJsonQuote,                 // %JsonQuote(s) : Quote de §15.12.3
   kCount
 };
 
@@ -372,6 +375,9 @@ Completion intr_array_splice_dense(Vm&, const Value&, const Value*, size_t, Inte
 Completion intr_array_reverse_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_array_index_of_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_array_join_primitives(Vm&, const Value&, const Value*, size_t, Interrupt&);
+// --- 13 (natives_json.cpp) ---
+Completion intr_json_parse(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_json_quote(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -641,6 +647,12 @@ inline constexpr NativeEntry kNatives[] = {
   {NativeId::IntrArrayIndexOfDense, Porteur::Intrinseque, u"ArrayIndexOfDense", intr_array_index_of_dense, nullptr, 5,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrArrayJoinPrimitives, Porteur::Intrinseque, u"ArrayJoinPrimitives", intr_array_join_primitives, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- 13. Aucune conversion : l'habillage passe une chaîne déjà convertie (%ToString). Les deux
+  // n'écrivent que dans des objets NEUFS : rejouables. ---
+  {NativeId::IntrJsonParse, Porteur::Intrinseque, u"JsonParse", intr_json_parse, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrJsonQuote, Porteur::Intrinseque, u"JsonQuote", intr_json_quote, nullptr, 1,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
