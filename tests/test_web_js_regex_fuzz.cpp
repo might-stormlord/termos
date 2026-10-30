@@ -6,6 +6,16 @@
 // un xorshift local, graine écrite en dur. N'inclut que harness.hpp et
 // js_eval.hpp (qui inclut web/js/js.hpp).
 //
+// ⚠️ LA Vm DE L'ORACLE 3 EST PARTAGÉE par tous les tirages du cas : un échec qui
+// dépend de son état accumulé (une collecte, une croissance du tas à un moment
+// précis) ne se rejoue PAS par TERMOS_FUZZ_SEED, qui part d'une Vm neuve. Chaque
+// échec imprime donc aussi l'INDICE d'itération : TERMOS_FUZZ_ITERS=indice+1
+// rejoue la suite entière jusqu'à lui.
+//
+// PilePleine reste hors d'atteinte, et c'est voulu : kMaxBacktrackDepth (1 Mi
+// entrées) est une constante, pas un paramètre de regex_search ; l'atteindre
+// demanderait un sujet de l'ordre du million d'unités. R2 a son cas.
+//
 // REJOUER UNE GRAINE SEULE : TERMOS_FUZZ_SEED=0x… build-debug/termos_tests
 //   web_js_regex_fuzz_holds_on_every_drawn_pattern
 // Un PLANTAGE (SIGSEGV, abort, rapport ASan) imprime aussi la graine en cours :
@@ -87,6 +97,9 @@ void sur_signal(int sig) {
   if (sig == SIGSEGV) ::sigaction(SIGSEGV, &g_avant_segv, nullptr);
   if (sig == SIGABRT) ::sigaction(SIGABRT, &g_avant_abrt, nullptr);
   if (sig == SIGBUS) ::sigaction(SIGBUS, &g_avant_bus, nullptr);
+  // Un signal ENVOYÉ (kill, raise) ne se reproduit pas de lui-même : le relancer.
+  // Bloqué pendant ce gestionnaire, il reste en attente et va à l'ancien au retour.
+  ::raise(sig);
 }
 
 // RESTAURE TOUT, MÊME SI UN REQUIRE REND TÔT : les cas suivants tournent dans le
@@ -132,13 +145,13 @@ const char16_t* const kFragments[] = {
     u"a", u"b", u".", u"^", u"$", u"\\b", u"\\B", u"\\d", u"\\W", u"\\s", u"\\1", u"\\2", u"\\10", u"\\0",
     u"\\x4", u"\\u00e9", u"\\c", u"\\$", u"[", u"[^", u"]", u"-", u"[a-c]", u"[\\b]", u"[b-a]", u"(", u"(?:",
     u"(?=", u"(?!", u")", u"|", u"*", u"+", u"?", u"*?", u"{", u"}", u"{2}", u"{0,3}", u"{2,1}",
-    u"{99999999999}", u"é", u"ß", u"İ",
+    u"{99999999999}", u"é", u"ß", u"\u0130",   // İ, I POINT EN CHEF
     nullptr,   // un caractère ASCII tiré
 };
 constexpr uint32_t kNbFragments = sizeof(kFragments) / sizeof(kFragments[0]);
 
 const char16_t* const kDrapeaux[] = {u"", u"g", u"i", u"m", u"gim", u"x", u"gg"};
-const char16_t kUnitesSujet[] = {u'a', u'b', u'A', u'é', u'É', u'ß', u'ſ', u'K', u'\n', u' '};
+const char16_t kUnitesSujet[] = {u'a', u'b', u'A', u'é', u'É', u'ß', u'ſ', u'\u212A' /* K, SIGNE KELVIN */, u'\n', u' '};
 
 std::u16string fragment(Alea& r) {
   const char16_t* f = kFragments[r.sous(kNbFragments)];
@@ -292,24 +305,30 @@ struct Comptes {
   size_t compiles = 0, refuses = 0, interrompus_compil = 0;
   std::array<size_t, 5> issues{};
   size_t oracle2_tenus = 0, oracle2_suspendus = 0;
+  size_t sondes = 0, recherches_coupees = 0, compil_coupees = 0;
   size_t vm = 0, vm_ecartes = 0, vm_valeur = 0, vm_null = 0, vm_croises = 0;
   size_t vm_syntax = 0, vm_type = 0, vm_error = 0;
 };
 
 // UN TIRAGE : les trois oracles. `vm` sert à l'oracle 3, `st` compte les instructions.
-void un_tirage(uint64_t graine, Alea& r, Vm& vm, Comptes& k, RegexStats& st) {
+void un_tirage(uint64_t graine, size_t it, Alea& r, Vm& vm, Comptes& k, RegexStats& st) {
   const Tirage t = tirer(r);
   ++k.tirages;
   if (t.repete) ++k.repetes;
   const auto contexte = [&] {
     char g[32];
     std::snprintf(g, sizeof g, "0x%016llx", static_cast<unsigned long long>(graine));
-    return std::string("graine ") + g + "\n       motif = /" + echappe(t.motif) + "/" + jstest::en_utf8(t.drapeaux) +
+    const std::string indice = it == SIZE_MAX ? std::string("rejeu seul") : "itération " + std::to_string(it);
+    return std::string("graine ") + g + " (" + indice + ")\n       motif = /" + echappe(t.motif) + "/" + jstest::en_utf8(t.drapeaux) +
            "\n       sujet = \"" + echappe(t.sujet) + "\"";
   };
 
-  // UN Interrupt PAR TIRAGE, partagé par la compilation et toutes les recherches :
-  // ses consultations s'accumulent, l'arrêt tombe sur les tirages les plus coûteux.
+  // UN Interrupt PAR TIRAGE, partagé par la compilation et toutes les recherches,
+  // arrêté à sa 4 096e consultation (le brief). ⚠️ IL NE S'ARRÊTE JAMAIS EN
+  // PRATIQUE : poll() ne consulte la source qu'un passage sur kPollInterval (256),
+  // le seuil vaut donc 4 096 x 256 = 1 048 576 poll, quand une recherche est
+  // plafonnée à 200 000 pas et qu'un tirage en fait au plus 66 -- mesuré : 0 arrêt
+  // sur 200 000 tirages. LES ARRÊTS SONT ATTEINTS PAR LES SONDES COUPÉES plus bas.
   size_t consultations = 0;
   Interrupt in([&] { return ++consultations >= kConsultations; });
 
@@ -317,6 +336,30 @@ void un_tirage(uint64_t graine, Alea& r, Vm& vm, Comptes& k, RegexStats& st) {
   RegexProgram p;
   std::u16string err;
   const RegexCompil c = regex_compile(t.motif, t.drapeaux, in, p, err);
+
+  // LA SONDE COUPÉE, un tirage sur quatre, choisie PAR LA GRAINE sans consommer
+  // `r` (les graines publiées restent valides). Un Interrupt dont la source rend
+  // toujours vrai, DÉPHASÉ par des poll() à vide jusqu'à `pas_avant` (1 à 16)
+  // poll de sa consultation : c'est le déphasage, pas un seuil bas, qui rend
+  // l'arrêt atteignable (le grain de 256 poll est plus gros que la plupart des
+  // recherches sur 64 unités).
+  const bool sonde = graine % 4 == 0;
+  const size_t pas_avant = 1 + (graine >> 3) % 16;
+  const auto coupe = [&](Interrupt& ic) {
+    for (size_t i = 0; i < Interrupt::kPollInterval - pas_avant; ++i) ic.poll();
+  };
+  if (sonde) {
+    // LA COMPILATION COUPÉE : `in.poll()` à chaque unité lue -- Interrompue sur
+    // tout motif analysé de plus de `pas_avant` unités ; sinon, la même issue.
+    Interrupt ic([] { return true; });
+    coupe(ic);
+    RegexProgram pc;
+    std::u16string ec;
+    const RegexCompil cc = regex_compile(t.motif, t.drapeaux, ic, pc, ec);
+    if (cc == RegexCompil::Interrompue) ++k.compil_coupees;
+    else if (cc != c || ec != err)
+      th::fail(__FILE__, __LINE__, "O1 : la compilation coupée diffère de la compilation entière, " + contexte());
+  }
   RegexIssue issue = RegexIssue::Interrompu;
   int32_t k_trouve = -1;
   switch (c) {
@@ -331,6 +374,21 @@ void un_tirage(uint64_t graine, Alea& r, Vm& vm, Comptes& k, RegexStats& st) {
       std::vector<int32_t> caps = sentinelle();
       issue = regex_search(p, t.sujet, 0, n, in, kBudget, caps, &st);
       ++k.issues[static_cast<size_t>(issue)];
+      // LA RECHERCHE COUPÉE (§11.5) : Interrompu n'a RIEN écrit ; sinon, le même résultat.
+      if (sonde) {
+        ++k.sondes;
+        Interrupt ic([] { return true; });
+        coupe(ic);
+        std::vector<int32_t> ci = sentinelle();
+        const RegexIssue ii = regex_search(p, t.sujet, 0, n, ic, kBudget, ci, nullptr);
+        if (ii == RegexIssue::Interrompu) {
+          ++k.recherches_coupees;
+          if (ci != sentinelle()) th::fail(__FILE__, __LINE__, "O1 : coupée ET captures écrites, " + contexte());
+        } else if (ii != issue || ci != caps) {
+          th::fail(__FILE__, __LINE__, std::string("O1 : la recherche coupée rend ") + nom_issue(ii) +
+                                           ", l'entière " + nom_issue(issue) + ", " + contexte());
+        }
+      }
       if (issue != RegexIssue::Trouve) {
         if (caps != sentinelle())
           th::fail(__FILE__, __LINE__, std::string("O1 : captures écrites sur ") + nom_issue(issue) + ", " + contexte());
@@ -401,8 +459,10 @@ void un_tirage(uint64_t graine, Alea& r, Vm& vm, Comptes& k, RegexStats& st) {
   } else {
     ++k.vm_valeur;
   }
-  // LE CROISEMENT, bon marché : la Vm et la feuille ont le même budget. Écarté
-  // quand l'Interrupt partagé a coupé la feuille (la Vm, elle, n'est pas coupée).
+  // LE CROISEMENT, bon marché : la Vm et la feuille ont le même budget. Le garde
+  // qui suit ne sert qu'à la lettre : l'Interrupt partagé ne coupe jamais la
+  // feuille en pratique (voir plus haut) ; les sondes coupées ont leurs propres
+  // Interrupt et ne changent ni `c` ni `issue`.
   if (c == RegexCompil::Interrompue || (c == RegexCompil::Ok && issue == RegexIssue::Interrompu)) return;
   std::string attendu;
   if (c == RegexCompil::Syntaxe) attendu = "E:SyntaxError";
@@ -429,7 +489,7 @@ TEST(web_js_regex_fuzz_holds_on_every_drawn_pattern) {
   if (const char* e = ::getenv("TERMOS_FUZZ_SEED")) {
     Alea r{std::strtoull(e, nullptr, 0)};
     g_graine = r.s;
-    un_tirage(r.s, r, vm, k, st);
+    un_tirage(r.s, SIZE_MAX, r, vm, k, st);
     std::fprintf(stderr, "  [fuzz/regex] graine rejouée seule : %s\n", e);
     return;
   }
@@ -439,7 +499,7 @@ TEST(web_js_regex_fuzz_holds_on_every_drawn_pattern) {
   for (size_t it = 0; it < n; ++it) {
     const uint64_t graine = r.s;   // UN ÉCHEC SE REJOUE DEPUIS SA SEULE GRAINE
     g_graine = graine;
-    un_tirage(graine, r, vm, k, st);
+    un_tirage(graine, it, r, vm, k, st);
   }
 
   // ⚠️ IMPRIMER : un fuzz dont presque tous les motifs sont refusés ne fuzze pas la machine.
@@ -448,13 +508,15 @@ TEST(web_js_regex_fuzz_holds_on_every_drawn_pattern) {
                "  [fuzz/regex] appariements : Trouve %zu, PasTrouve %zu, Interrompu %zu, BudgetEpuise %zu, "
                "PilePleine %zu\n"
                "  [fuzz/regex] oracle 2 : %zu tenus, %zu suspendus\n"
+               "  [fuzz/regex] sondes coupées : %zu recherches sondées, %zu Interrompu ; %zu compilations Interrompue\n"
                "  [fuzz/regex] Vm : %zu (+%zu écartés) : index %zu, null %zu, SyntaxError %zu, TypeError %zu, "
                "Error %zu ; %zu croisés avec la feuille\n",
                k.tirages, k.repetes, k.compiles, k.refuses, k.interrompus_compil,
                k.issues[static_cast<size_t>(RegexIssue::Trouve)], k.issues[static_cast<size_t>(RegexIssue::PasTrouve)],
                k.issues[static_cast<size_t>(RegexIssue::Interrompu)],
                k.issues[static_cast<size_t>(RegexIssue::BudgetEpuise)],
-               k.issues[static_cast<size_t>(RegexIssue::PilePleine)], k.oracle2_tenus, k.oracle2_suspendus, k.vm,
+               k.issues[static_cast<size_t>(RegexIssue::PilePleine)], k.oracle2_tenus, k.oracle2_suspendus,
+               k.sondes, k.recherches_coupees, k.compil_coupees, k.vm,
                k.vm_ecartes, k.vm_valeur, k.vm_null, k.vm_syntax, k.vm_type, k.vm_error, k.vm_croises);
   // Ce que le fuzz ATTEINT, pour l'O6 de la tâche 16 : les instructions de la
   // machine et les natifs de RegExp.
@@ -481,4 +543,7 @@ TEST(web_js_regex_fuzz_holds_on_every_drawn_pattern) {
   CHECK(k.issues[static_cast<size_t>(RegexIssue::PasTrouve)] > 0);
   CHECK(k.oracle2_tenus > 0);
   CHECK(k.vm_croises > 0);
+  // LES ARRÊTS SONT ATTEINTS : sans eux, la pureté sur Interrompu (§11.5) est morte.
+  CHECK(k.recherches_coupees > 0);
+  CHECK(k.compil_coupees > 0);
 }
