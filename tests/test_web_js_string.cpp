@@ -203,3 +203,41 @@ TEST(web_js_string_writing_a_virtual_property_of_a_string_box_creates_nothing) {
                   u" Object.keys(b).length + ',' + Object.getOwnPropertyNames(b).length"),
            std::string("3,4"));
 }
+
+// --- 12b : split et replace, des habillages JavaScript (§15.5.4.14, §15.5.4.11) ---
+
+TEST(web_js_string_split_and_replace_with_a_string) {
+  Heap h;
+  Vm vm(h);
+  // Un tableau n'est pas mis en chaîne ici (Array.prototype.toString arrive en 12c) : élément et longueur.
+  CHECK_EQ(ev(vm, u"'a,b,,c'.split(',').length + '|' + 'abc'.split('').length + '|' + 'abc'.split().length + '|'"
+                  u" + 'a,b'.split(',', 1)[0] + 'a,b'.split(',', 1).length"),
+           std::string("4|3|1|a1"));
+  CHECK_EQ(ev(vm, u"var log = ''; 'a,b'.split({ toString: function(){ log += 's'; return ',' } }, { valueOf: function(){ log += 'l'; return 2 } }); log"),
+           std::string("ls"));   // §15.5.4.14 : limit AVANT separator
+  CHECK_EQ(ev(vm, u"'aXbX'.replace('X', '-') + '|' + 'abc'.replace('b', '[$&$`$\\']') + '|' + 'a$b'.replace('$', '$$')"),
+           std::string("a-bX|a[bac]c|a$b"));
+  CHECK_EQ(ev(vm, u"'abc'.replace('b', function(m, p, s){ return m + p + s.length })"), std::string("ab13c"));
+  CHECK_EQ(ev(vm, u"String.prototype.split.call(null)"), std::string("THROW"));
+  // Les bords (attendus : node v20) : limit négatif (ToUint32), chaîne vide, séparateur
+  // égal à la chaîne ; `$1` sans capture reste tel quel, `$0` aussi ; motif absent.
+  CHECK_EQ(ev(vm, u"'a,b'.split(',', -1).length + '|' + ''.split('').length + '|' + ''.split(',').length + '|' + 'ab'.split('ab').length"
+                  u" + '|' + 'aXbXc'.split('X', 2)[1]"), std::string("2|0|1|2|b"));
+  CHECK_EQ(ev(vm, u"'abc'.replace('', '-') + '|' + 'abc'.replace('c', '$1$') + '|' + 'abc'.replace('x', 'y') + '|' + 'abc'.replace('b', '$0$\\'')"),
+           std::string("-abc|ab$1$|abc|a$0cc"));
+}
+
+// LE REPORT DE 11a : PutValue sur une PRIMITIVE (ES5.1 §8.7.2 étapes 5-6) appelle le
+// mutateur HÉRITÉ, avec la primitive pour `this` (enveloppée par le code non strict) ;
+// une propriété PROPRE de la primitive (indice, `length`) bloque l'écriture.
+TEST(web_js_string_an_inherited_setter_is_called_on_a_primitive_base) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = ''; Object.defineProperty(String.prototype, 'q', {set: function(v){ log += typeof this + v }, configurable: true});"
+                  u" 's'.q = 3; 's'['q'] = 4; log"), std::string("object3object4"));
+  CHECK_EQ(ev(vm, u"var log2 = ''; Object.defineProperty(String.prototype, '0', {set: function(v){ log2 += v }, configurable: true});"
+                  u" 'abc'[0] = 1; ''[0] = 2; log2"), std::string("2"));
+  CHECK_EQ(ev(vm, u"var log3 = ''; Object.defineProperty(Number.prototype, 'r', {set: function(v){ log3 += (this instanceof Number) + ',' + v },"
+                  u" configurable: true}); (5).r = 1; true.r = 2; log3"), std::string("true,1"));
+  CHECK_EQ(ev(vm, u"var r = ('x'.q = 7); r"), std::string("7"));   // la valeur de l'affectation, pas celle du mutateur
+}

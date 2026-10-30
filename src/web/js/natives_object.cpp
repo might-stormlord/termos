@@ -277,6 +277,13 @@ Completion nat_object_keys(Vm& vm, const Value&, const Value* argv, size_t argc,
   return lister(vm, argv, argc, false, in);
 }
 
+// %OwnEnumerableKeys(o) (12b, l'intrinsèque de defineProperties) : Object.keys, sur
+// un objet que l'amorce a déjà passé par %ToObject -- le contrôle de `lister` ne
+// tombe jamais. Ici et non dans natives_intrinsics.cpp : elle partage `lister`.
+Completion intr_own_enumerable_keys(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  return lister(vm, argv, argc, false, in);
+}
+
 // Object.preventExtensions(O) (ES5.1 §15.2.3.10) : une écriture, aucune allocation.
 Completion nat_object_prevent_extensions(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
   const Value o = argc > 0 ? argv[0] : Value();

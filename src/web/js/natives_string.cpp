@@ -308,4 +308,106 @@ Completion nat_string_proto_search(Vm& vm, const Value&, const Value*, size_t, I
   return native_throw(vm, ErrorKind::TypeError, u"String.prototype.search arrive avec le satellite RegExp");
 }
 
+
+// --- 12b : les intrinsèques de chaînes de l'amorce (split et replace sont des
+// habillages JS, builtins_boot.cpp). Pures, sur des chaînes DÉJÀ converties par
+// l'amorce : elle ne passe jamais par String.prototype, qu'un script écrase. ---
+
+namespace {
+bool chaines(const Value* argv, size_t argc, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    if (i >= argc || !argv[i].is_string()) return false;
+  return true;
+}
+Completion defaut_amorce(Vm& vm, std::u16string_view quoi) {
+  return native_throw(vm, ErrorKind::TypeError, u"défaut de l'amorce : " + std::u16string(quoi));
+}
+}  // namespace
+
+// %StringIndexOf(s, t, pos) : la recherche d'indexOf (§15.5.4.7), même poll.
+Completion intr_string_index_of(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  if (!chaines(argv, argc, 2) || argc < 3 || !argv[2].is_number()) return defaut_amorce(vm, u"%StringIndexOf(s, t, pos)");
+  return nat_string_proto_index_of(vm, argv[0], argv + 1, 2, in);
+}
+
+// %StringSlice(s, a, b) : slice (§15.5.4.13).
+Completion intr_string_slice(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  if (!chaines(argv, argc, 1) || argc < 3 || !argv[1].is_number() || !argv[2].is_number())
+    return defaut_amorce(vm, u"%StringSlice(s, a, b)");
+  return nat_string_proto_slice(vm, argv[0], argv + 1, 2, in);
+}
+
+// %SplitString(s, sep, lim) : ES5.1 §15.5.4.14 étapes 10-16 pour un séparateur
+// CHAÎNE (SplitMatch §15.5.4.14 : une comparaison d'unités) ; `""` donne une unité
+// par élément. `lim` > 0 (l'habillage rend [] pour 0). Un tableau NEUF : interrompre
+// ou refuser n'a aucun effet visible.
+Completion intr_split_string(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  if (!chaines(argv, argc, 2) || argc < 3 || !argv[2].is_number()) return defaut_amorce(vm, u"%SplitString(s, sep, lim)");
+  const std::u16string_view S = texte(argv[0]), R = texte(argv[1]);
+  const double lim = argv[2].as_number();
+  Heap& h = vm.heap();
+  Arr* a = h.new_array(vm.intrinsics().array_proto);
+  if (a == nullptr) return native_heap_refusal();
+  auto pousser = [&](size_t de, size_t jusque) {
+    Str* t = h.new_string(S.substr(de, jusque - de));
+    return t != nullptr && a->put_index(h, static_cast<uint32_t>(a->dense().size()), Value::string(t));
+  };
+  if (S.empty()) {   // étape 10 : SplitMatch(S, 0, R) réussit ssi R est vide
+    if (!R.empty() && !pousser(0, 0)) return native_heap_refusal();
+    return native_value(Value::object(a));
+  }
+  size_t p = 0, q = 0, travail = 0;
+  while (q != S.size()) {
+    if ((++travail & 1023) == 0) {
+      in.poll();
+      if (in.stopped()) return interrompu();
+    }
+    bool arret = false;
+    const bool trouve = q + R.size() <= S.size() && cherche_a(S, R, q, in, travail, arret);
+    if (arret) return interrompu();
+    const size_t e = q + R.size();
+    if (!trouve || e == p) {
+      ++q;
+      continue;
+    }
+    if (!pousser(p, q)) return native_heap_refusal();
+    if (static_cast<double>(a->dense().size()) == lim) return native_value(Value::object(a));
+    p = q = e;
+  }
+  if (!pousser(p, S.size())) return native_heap_refusal();
+  return native_value(Value::object(a));
+}
+
+// %ExpandReplacement(rep, trouve, pos, s) : ES5.1 §15.5.4.11, tableau 22, pour un
+// motif CHAÎNE (aucune capture) : `$$` -> `$`, `$&` -> trouvé, `` $` `` -> ce qui
+// précède, `$'` -> ce qui suit ; `$n` et `$nn` restent tels quels (« implementation-
+// defined » sans capture : node fait de même), comme tout autre `$`.
+Completion intr_expand_replacement(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  if (!chaines(argv, argc, 2) || argc < 4 || !argv[2].is_number() || !argv[3].is_string())
+    return defaut_amorce(vm, u"%ExpandReplacement(rep, trouve, pos, s)");
+  const std::u16string_view rep = texte(argv[0]), m = texte(argv[1]), S = texte(argv[3]);
+  const size_t pos = static_cast<size_t>(argv[2].as_number());
+  if (pos + m.size() > S.size()) return defaut_amorce(vm, u"%ExpandReplacement : position hors de la chaîne");
+  std::u16string r;
+  for (size_t i = 0; i < rep.size(); ++i) {
+    if ((i & 1023) == 0) {
+      in.poll();
+      if (in.stopped()) return interrompu();
+    }
+    std::u16string_view ajout = rep.substr(i, 1);
+    if (rep[i] == u'$' && i + 1 < rep.size()) {
+      const char16_t c = rep[i + 1];
+      if (c == u'$') ajout = u"$";
+      else if (c == u'&') ajout = m;
+      else if (c == u'`') ajout = S.substr(0, pos);
+      else if (c == u'\'') ajout = S.substr(pos + m.size());
+      if (c == u'$' || c == u'&' || c == u'`' || c == u'\'') ++i;
+    }
+    if (ajout.size() > Str::kMaxLength - std::min(r.size(), Str::kMaxLength))
+      return native_throw(vm, ErrorKind::RangeError, u"String.prototype.replace : chaîne trop longue");
+    r += ajout;
+  }
+  return rendre(vm, r);
+}
+
 }  // namespace sshos::web::js

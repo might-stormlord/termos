@@ -79,6 +79,15 @@ class Obj : public Cell {
   // ⚠️ Le vecteur rendu est un TEMPORAIRE de l'opération, non chargé (comme les
   // clés de remove_index) : borné par kMaxOwnProperties.
   [[nodiscard]] std::vector<uint32_t> own_keys_in_order(size_t& nb_indices) const;
+  // UNE CLÉ D'INDICE A ÉTÉ POSÉE UN JOUR sur cet objet (inserer() la relève --
+  // push_property ET reinserer, dont despecialiser ; jamais remise à faux :
+  // CONSERVATEUR). Le chemin rapide d'ajout d'op_elem et celui d'ecrire()
+  // l'exigent FAUX sur chaque objet de la chaîne de prototypes : ES5.1 §8.12.5
+  // consulte [[GetProperty]] sur TOUTE la chaîne -- un mutateur d'indice posé sur
+  // Array.prototype doit être appelé (décision contestée n° 4). Les indices
+  // VIRTUELS (partie dense d'un Arr, unités d'une Box String) n'y sont pas :
+  // l'appelant les regarde lui-même (vm.cpp, chaine_porte_un_indice).
+  [[nodiscard]] bool has_index_keys() const { return indices_; }
 
   static constexpr size_t kMaxOwnProperties = 1u << 20;
   // SEUIL DE L'INDEX (§21 de la spec) : au-delà, une table de hachage ouverte
@@ -108,6 +117,7 @@ class Obj : public Cell {
   [[nodiscard]] bool inserer(Heap& h, const Property& p);   // push_property sans extensible_
   Obj* proto_;
   bool extensible_ = true;
+  bool indices_ = false;   // has_index_keys()
 };
 
 // L'OBJET ORDINAIRE. Une classe à part (et pas `Obj` lui-même) pour que

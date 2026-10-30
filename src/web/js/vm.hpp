@@ -152,6 +152,8 @@ class Vm final : public RootSource {
   enum Atome : uint8_t { kLength, kPrototype, kConstructor, kMessage, kName, kValueOf,
                          kToString, kLineNumber, kUndefined, kNull, kTrue, kFalse, kObject,
                          kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
+                         // 12b : les champs d'un descripteur (ES5.1 §8.10.4), %GetOwnPropDesc.
+                         kDescValue, kDescWritable, kDescEnumerable, kDescConfigurable, kDescGet, kDescSet,
                          kAtomes };
   [[nodiscard]] Str* atome(Atome a) const { return atomes_[a]; }
   // ToObject pour un natif (Object(x), Object.prototype.valueOf) : la Box, ou
@@ -164,6 +166,12 @@ class Vm final : public RootSource {
   // L'objet d'un Porteur (nullptr s'il n'existe pas encore : un `…Ctor` d'une
   // tâche ultérieure). Appelant : %Install (natives_intrinsics.cpp).
   [[nodiscard]] Obj* porteur_for_natives(Porteur p) const { return porteurs_[static_cast<size_t>(p)]; }
+  // L'AIDE DE L'AMORCE pour `apply` (CreateListFromArrayLike, %ArrayLikeToDense) :
+  // une fonction de l'amorce, TRACÉE, appelée par appeler() quand le chemin en
+  // données d'`apply` rencontre un accesseur. Appelant : %RegisterHelper
+  // (natives_intrinsics.cpp). nullptr tant que l'amorce ne l'a pas posée (une
+  // amorce d'essai) : `apply` lève alors une TypeError nommée.
+  void set_array_like_helper_for_natives(Fun* f) { aide_tableau_ = f; }
 
  private:
   // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
@@ -246,7 +254,13 @@ class Vm final : public RootSource {
   // sans fin DANS une instruction.
   static constexpr uint32_t kMaxDepliage = 1024;
   // ⚠️ NON MESURÉE. Les arguments d'un `apply` au-delà : RangeError.
+  // ⚠️ RECOPIÉE dans l'aide %ArrayLikeToDense de l'amorce (builtins_boot.cpp) : 16 384.
   static constexpr uint32_t kMaxArgumentsApply = kMaxStack / 4;
+  static_assert(kMaxArgumentsApply == 16384, "recopier la borne dans l'aide d'apply de l'amorce");
+  // L'ÉTAPE D'UN `apply` DONT L'AIDE DE L'AMORCE EST EN VOL (12b) : au retour, la
+  // case du second argument reçoit le tableau dense rendu. Au-delà de toute étape
+  // de conversion (5 par opérande, 256 opérandes au plus).
+  static constexpr uint32_t kEtapeApply = 0xFFFFFF00u;
   // LE TREMPLIN : une trame à soi pour un appel dont les opérandes ne sont plus
   // des cases de l'instruction. Pousse [this, args] au-dessus de sp_, dans SA
   // trame (callee = f, chunk = tremplin_). Rend Pushed (Recu) ou Next.
@@ -323,6 +337,10 @@ class Vm final : public RootSource {
   [[nodiscard]] Step lire(const Value& base, Str* cle, uint32_t etape_appel, Value& out);
   [[nodiscard]] Step ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur,
                             uint32_t etape_appel);
+  // PutValue SUR UNE PRIMITIVE (ES5.1 §8.7.2, non strict) : une propriété PROPRE
+  // (indice, `length` d'une chaîne) bloque ; un mutateur HÉRITÉ est appelé avec la
+  // primitive pour `this` ; tout le reste est ignoré. Rend Next ou Pushed.
+  [[nodiscard]] Step ecrire_sur_primitive(const Value& base, Str* cle, uint32_t slot_v, uint32_t etape_appel);
   [[nodiscard]] int supprimer(Obj* o, Str* cle);
   [[nodiscard]] Step op_nom(Op op, Str* nom);
   [[nodiscard]] Step op_set_name(Str* nom);
@@ -393,6 +411,7 @@ class Vm final : public RootSource {
   // NativeId, posée sur AUCUN objet -- appelée par Op::CallIntrinsic. TRACÉES.
   std::array<Fun*, kNativeCount> intrinseques_amorce_{};
   Chunk* amorce_ = nullptr;         // TRACÉ : tenu jusqu'à ce que les fermetures le tiennent, et après
+  Fun* aide_tableau_ = nullptr;     // TRACÉ : %ArrayLikeToDense (set_array_like_helper_for_natives)
   bool amorce_propre_ = false;
 };
 

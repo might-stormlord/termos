@@ -141,6 +141,21 @@ const Str* chaine_de_box(const Obj* o) {
   return b->box_class() == BoxClass::String ? b->primitive_value().as_str() : nullptr;
 }
 
+// UN PROTOTYPE DE LA CHAÎNE PORTE-T-IL UNE CLÉ D'INDICE ? ES5.1 §8.12.4-.5 :
+// [[CanPut]] et [[Put]] consultent [[GetProperty]] sur TOUTE la chaîne -- un
+// mutateur d'indice hérité est appelé, une donnée héritée non inscriptible bloque
+// (décision contestée n° 4). Les clés posées (has_index_keys, conservateur) ET les
+// indices virtuels (partie dense d'un Arr, unités d'une Box String). Faux : un
+// indice absent de l'objet n'a rien à hériter, l'ajout direct est juste.
+bool chaine_porte_un_indice(const Obj* p) {
+  for (; p != nullptr; p = p->prototype()) {
+    if (p->has_index_keys()) return true;
+    if (p->cell_kind() == CellKind::Arr && !static_cast<const Arr*>(p)->dense().empty()) return true;
+    if (const Str* s = chaine_de_box(p); s != nullptr && s->length() > 0) return true;
+  }
+  return false;
+}
+
 // LE CONTRÔLE DE TYPE DU RECEVEUR D'UN NATIF (Verif, native.hpp) : une
 // primitive du bon type, ou une Box de la bonne classe. Pur.
 bool verifie(const Value& v, Verif w) {
@@ -222,7 +237,8 @@ void Vm::construire() {
   const char16_t* const noms[kAtomes] = {
       u"length", u"prototype", u"constructor", u"message", u"name", u"valueOf",
       u"toString", u"lineNumber", u"undefined", u"null", u"true", u"false", u"object",
-      u"boolean", u"number", u"string", u"function", u"arguments", u"callee", u"eval"};
+      u"boolean", u"number", u"string", u"function", u"arguments", u"callee", u"eval",
+      u"value", u"writable", u"enumerable", u"configurable", u"get", u"set"};
   for (size_t i = 0; i < kAtomes; ++i) {
     atomes_[i] = heap_.intern(noms[i]);
     if (atomes_[i] == nullptr) naufrage_ = true;
@@ -441,6 +457,7 @@ void Vm::trace_roots(Tracer& t) {
   t.trace(programme_);
   t.trace(tremplin_);
   t.trace(amorce_);
+  t.trace(aide_tableau_);
   for (Fun* f : intrinseques_amorce_) t.trace(f);
   for (Str* a : atomes_) t.trace(a);
 }
@@ -662,6 +679,14 @@ Step Vm::remonter(Chunk* c, Env* variables, Env* portee, bool configurable) {
         lie = true;
         continue;
       }
+      // HÉRITÉE (12b, le report de la phase A) : l'étape 5.e ne définit rien
+      // (existingProp n'est pas configurable, mais inscriptible et énumérable),
+      // puis SetMutableBinding fait un [[Put]] sur l'objet global (§10.2.1.2.3) --
+      // qui crée une propriété PROPRE {inscriptible, énumérable, CONFIGURABLE}
+      // (§8.12.5 étape 6), et non la liaison non configurable d'un script.
+      if (!cible->add_own(heap_, nom, Value::function(fn), kDefaultData)) return tas_epuise();
+      lie = true;
+      continue;
     }
     // Absente, configurable (propre ou héritée), ou héritée inscriptible : la
     // propriété PROPRE devient {inscriptible, énumérable, configurable selon
@@ -1173,7 +1198,19 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
             if (construit) return lever(ErrorKind::TypeError, u"Function.prototype.apply n'est pas un constructeur");
             const Value cible = this_slot == kHorsPile ? this_v : pile_[this_slot];
             if (!est_fonction(cible)) return lever(ErrorKind::TypeError, u"Function.prototype.apply : le receveur n'est pas une fonction");
+            // LE RETOUR DE L'AIDE DE L'AMORCE (ci-dessous) : l'instruction se réexécute et
+            // repasse ICI, par le même chemin ; la case du second argument reçoit le
+            // tableau dense -- EN PLACE, une conversion faite (l'état sûr (a) du §9.2) --,
+            // et l'étape revient à 0 : la lecture en données qui suit ne peut plus échouer
+            // sur un accesseur.
+            if (en_place && argc > 1 && trames_.back().etape == kEtapeApply) {
+              Frame& t = trames_.back();
+              pile_[argv + 1] = t.recu;
+              t.recu = Value();
+              t.etape = 0;
+            }
             const Value tab = argc > 1 ? pile_[argv + 1] : Value();
+            Fun* apply = f;
             f = static_cast<Fun*>(cible.as_obj());
             if (argc > 0) {
               this_slot = argv;
@@ -1193,10 +1230,15 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
             const Lecture l = lire_tableau_en_donnees(tab.as_obj(), haut, kMaxArgumentsApply, n);
             if (l == Lecture::TropLong) return lever(ErrorKind::RangeError, u"Function.prototype.apply : trop d'arguments");
             if (l == Lecture::ExigeJs) {
-              // ⚠️ RETIRÉ PAR LA TÂCHE 12b (l'aide de l'amorce %ArrayLikeToDense, enregistrée
-              // par %RegisterHelper, appelée par appel_interne quand `tab` est une case de
-              // l'instruction, par le tremplin sinon) : refus NOMMÉ et temporaire.
-              return lever(ErrorKind::TypeError, u"Function.prototype.apply sur un objet à accesseurs : arrive avec l'amorce (12b)");
+              // UN ACCESSEUR (ou un `length` objet) : CreateListFromArrayLike en JavaScript,
+              // l'aide de l'amorce %ArrayLikeToDense (§12.1, ligne `apply`). `tab` est une
+              // case de l'instruction : un appel interne, rendu à l'étape kEtapeApply. Sinon
+              // (un dépliage a recopié les opérandes) : le TREMPLIN rejoue cet `apply`
+              // lui-même, dans une trame à soi où ses opérandes SONT en place.
+              if (aide_tableau_ == nullptr)
+                return lever(ErrorKind::TypeError, u"Function.prototype.apply sur un objet à accesseurs : l'aide de l'amorce est absente");
+              if (en_place) return appel_interne(Value::function(aide_tableau_), Value(), argv + 1, 1, kEtapeApply);
+              return pousser_tremplin(apply, cible, argv, 2, retour, dest);
             }
             if (l == Lecture::Tas) return refus_du_tas();
             argv = haut;
@@ -1839,12 +1881,31 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
       return Step::Next;
     }
     uint32_t i = 0;
-    // ES5.1 §15.4.5.1 étape 4.b : un indice >= length quand `length` est non
-    // inscriptible est REFUSÉ (silencieux en non strict) -- même sur une propriété
-    // propre : il n'en existe aucune à un indice >= length.
-    if (indice_de_tableau(cle, i) && i >= a->length() && !a->length_writable()) return Step::Next;
-    if (indice_de_tableau(cle, i) && (i < a->dense().size() || a->find_own(cle) == nullptr)) {
-      if (i >= a->dense().size() && !a->extensible()) return Step::Next;
+    if (indice_de_tableau(cle, i) && i < a->dense().size()) {
+      if (!a->put_index(heap_, i, v)) return refus_du_tas();
+      return Step::Next;
+    }
+    // UN INDICE ABSENT (ni dense, ni propriété propre -- une propriété propre prend
+    // la règle générale ci-dessous : son mutateur, son `writable`). L'ORDRE EST CELUI
+    // D'ES5.1 §8.12.5 : [[CanPut]] (§8.12.4 étapes 3-8) regarde la chaîne -- un
+    // mutateur HÉRITÉ est appelé, une donnée héritée non inscriptible bloque --, et
+    // SEULEMENT ENSUITE la création (étape 6), qui passe par le [[DefineOwnProperty]]
+    // des tableaux (§15.4.5.1 étape 4.b : un indice >= length quand `length` est non
+    // inscriptible est refusé). Les refus sont silencieux (non strict).
+    if (indice_de_tableau(cle, i) && a->find_own(cle) == nullptr) {
+      if (chaine_porte_un_indice(a->prototype())) {
+        const Trouve t = trouver(a->prototype(), cle, true);
+        if (t.present && t.prop == nullptr && chaine_de_box(t.porteur) != nullptr) return Step::Next;
+        if (t.present && t.prop != nullptr) {
+          if (t.prop->flags & kAccessor) {
+            if (est_fonction(t.prop->setter)) return appel_interne(t.prop->setter, receveur, slot_v, 1, etape_appel);
+            return Step::Next;
+          }
+          if (!(t.prop->flags & kWritable)) return Step::Next;
+        }
+      }
+      if (i >= a->length() && !a->length_writable()) return Step::Next;
+      if (!a->extensible()) return Step::Next;
       if (!a->put_index(heap_, i, v)) return refus_du_tas();
       return Step::Next;
     }
@@ -1888,6 +1949,25 @@ Step Vm::ecrire(Obj* o, Str* cle, uint32_t slot_v, const Value& receveur, uint32
     if (o->own_count() >= Obj::kMaxOwnProperties) return lever(ErrorKind::RangeError, u"trop de propriétés sur un objet");
     return refus_du_tas();
   }
+  return Step::Next;
+}
+
+// PutValue SUR UNE PRIMITIVE (ES5.1 §8.7.2 étapes 1-7, non strict ; le report de
+// 11a). O = ToObject(base) n'est jamais fabriqué : ses seules propriétés propres
+// sont les virtuelles d'une chaîne (`length`, indices < length), non inscriptibles
+// -- [[CanPut]] faux, ignoré. Sinon [[GetProperty]] sur le prototype de la
+// primitive : un mutateur hérité est appelé avec `this` = la primitive BRUTE
+// (push_frame l'enveloppe pour du code non strict) ; une donnée ou rien : ignoré
+// (étape 7, la propriété du temporaire n'est pas observable).
+Step Vm::ecrire_sur_primitive(const Value& base, Str* cle, uint32_t slot_v, uint32_t etape_appel) {
+  if (base.is_string()) {
+    uint32_t i = 0;
+    if (same_text(cle, atomes_[kLength]) || (indice_de_tableau(cle, i) && i < base.as_str()->length()))
+      return Step::Next;
+  }
+  const Trouve t = trouver(prototype_primitif(intr_, base), cle, true);
+  if (t.present && t.prop != nullptr && (t.prop->flags & kAccessor) && est_fonction(t.prop->setter))
+    return appel_interne(t.prop->setter, base, slot_v, 1, etape_appel);
   return Step::Next;
 }
 
@@ -2175,13 +2255,19 @@ Step Vm::op_elem(Op op) {
     // ⚠️ UN TABLEAU NON EXTENSIBLE N'Y PASSE PAS : il peut porter une
     // propriété éparse PROPRE de clé i (posée avant le gel), qu'ecrire()
     // écrit et que ce chemin ignorerait -- il prend le chemin ordinaire.
-    // ⚠️ ÉQUIVALENT À ecrire() TANT QUE les propriétés indicées propres d'un
-    // Arr sont des données ordinaires (en phase A, seuls put_index et
-    // remove_index en créent, kDefaultData) : la phase B (defineProperty)
-    // devra garder ce chemin. put_index échoue sans rien écrire : Retry.
+    // ⚠️ ÉQUIVALENT À ecrire() TANT QUE le tableau ne porte AUCUNE clé d'indice
+    // propre (has_index_keys, 12b) : defineProperty peut en poser une AU-DELÀ de la
+    // partie dense -- `defineProperty(a, a.length, {get: …})` --, et put_index
+    // écrirait alors la VALEUR d'un accesseur au lieu d'appeler son mutateur. Avec
+    // une clé d'indice propre, le chemin ordinaire. put_index échoue sans rien
+    // écrire : Retry.
     // ⚠️ ET `length` INSCRIPTIBLE (11c) : sinon un indice >= length est refusé
     // (ES5.1 §15.4.5.1 étape 4.b), ce qu'ecrire() fait.
-    if (op == Op::SetElem && i == a->dense().size() && a->extensible() && a->length_writable()) {
+    // ⚠️ ET AUCUN INDICE SUR LA CHAÎNE DE PROTOTYPES (12b, décision contestée n° 4) :
+    // sinon un mutateur hérité doit être appelé, ou une donnée héritée non
+    // inscriptible bloquer l'écriture (ES5.1 §8.12.5) -- ce qu'ecrire() fait.
+    if (op == Op::SetElem && i == a->dense().size() && a->extensible() && a->length_writable() &&
+        !a->has_index_keys() && !chaine_porte_un_indice(a->prototype())) {
       if (!a->put_index(heap_, i, pile_[sp_ - 1])) return refus_du_tas();
       pile_[base] = pile_[sp_ - 1];
       sp_ = base + 1;
@@ -2197,11 +2283,10 @@ Step Vm::op_elem(Op op) {
     if (st != Step::Next) return st;
     pile_[base] = out;
   } else if (op == Op::SetElem) {
-    if (o.is_object()) {
-      const Step st = ecrire(o.as_obj(), cle, sp_ - 1, o, kEtapesConversion + 1);
-      if (st != Step::Next) return st;
-    }
-    pile_[base] = pile_[sp_ - 1];   // une primitive : écriture ignorée (non strict)
+    const Step st = o.is_object() ? ecrire(o.as_obj(), cle, sp_ - 1, o, kEtapesConversion + 1)
+                                  : ecrire_sur_primitive(o, cle, sp_ - 1, kEtapesConversion + 1);
+    if (st != Step::Next) return st;
+    pile_[base] = pile_[sp_ - 1];
   } else {
     assert(op == Op::DeleteElem);
     bool r = true;
@@ -2712,10 +2797,8 @@ Step Vm::executer(Op op) {
         if (o.is_nullish())
           return lever(ErrorKind::TypeError, u"impossible d'écrire " + std::u16string(x->view()) + u" sur " +
                                                  decrire(o));
-        if (o.is_object()) {
-          const Step st = ecrire(o.as_obj(), x, sp_ - 1, o, 1);
-          if (st != Step::Next) return st;
-        }   // une primitive : écriture ignorée (non strict)
+        const Step st = o.is_object() ? ecrire(o.as_obj(), x, sp_ - 1, o, 1) : ecrire_sur_primitive(o, x, sp_ - 1, 1);
+        if (st != Step::Next) return st;
       }
       pile_[sp_ - 2] = pile_[sp_ - 1];
       --sp_;

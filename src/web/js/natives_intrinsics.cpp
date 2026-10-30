@@ -14,6 +14,7 @@
 #include <string>
 
 #include "web/js/native.hpp"
+#include "web/js/number.hpp"
 #include "web/js/vm.hpp"
 
 namespace sshos::web::js {
@@ -29,15 +30,23 @@ Completion defaut(Vm& vm, std::u16string_view quoi) {
 
 bool est_fonction(const Value& v) { return v.js_type() == Type::Function; }
 
-// Une clé d'indice de tableau (ES5.1 §15.4) : décimale canonique, < 2^32 - 1.
-[[maybe_unused]] bool est_un_indice(std::u16string_view k) {
+// Une clé d'indice de tableau (ES5.1 §15.4) : décimale canonique, < 2^32 - 1 ;
+// `out` reçoit sa valeur.
+bool indice_de(std::u16string_view k, uint32_t& out) {
   if (k.empty() || k.size() > 10 || (k.size() > 1 && k[0] == u'0')) return false;
   uint64_t v = 0;
   for (char16_t c : k) {
     if (c < u'0' || c > u'9') return false;
     v = v * 10 + static_cast<uint64_t>(c - u'0');
   }
-  return v < 4294967295ull;
+  if (v >= 4294967295ull) return false;
+  out = static_cast<uint32_t>(v);
+  return true;
+}
+
+[[maybe_unused]] bool est_un_indice(std::u16string_view k) {
+  uint32_t i = 0;
+  return indice_de(k, i);
 }
 
 // Un genre d'erreur (l'ordre d'ErrorKind, vm.hpp) : un entier dans [0, kCount).
@@ -221,6 +230,425 @@ Completion intr_define_data(Vm& vm, const Value&, const Value* argv, size_t argc
   Str* nom = h.intern(n.as_str()->view());
   if (nom == nullptr || !reserver(h, cible, nom)) return native_heap_refusal();
   if (!poser(h, cible, nom, v, static_cast<uint8_t>(d.as_number()))) return defaut(vm, u"%DefineData : pose refusée");
+  return native_value(Value::undefined());
+}
+
+
+// --- 12b : LES DESCRIPTEURS (ES5.1 §8.10, §8.12.9, §15.4.5.1, §10.6) -------------
+//
+// ⚠️ LE DESCRIPTEUR ARRIVE DÉJÀ LU, EN ENTIER (Review Focus n° 4) : l'amorce
+// (lireDescripteur, builtins_boot.cpp) a fait ToPropertyDescriptor (§8.10.5) en
+// JavaScript -- ses champs peuvent être des accesseurs. %DefineOwn ne lit AUCUNE
+// propriété de l'utilisateur : il compare, alloue, puis écrit.
+
+namespace {
+
+// Les champs PRÉSENTS d'un descripteur (le masque `champs` de %DefineOwn).
+enum Champ : uint32_t { kChValeur = 1, kChEcrivable = 2, kChGet = 4, kChSet = 8, kChEnumerable = 16, kChConfigurable = 32 };
+
+struct Descripteur {
+  uint32_t champs = 0;
+  Value valeur, getter, setter;
+  bool ecrivable = false, enumerable = false, configurable = false;
+  [[nodiscard]] bool accesseur() const { return (champs & (kChGet | kChSet)) != 0; }   // IsAccessorDescriptor
+  [[nodiscard]] bool donnees() const { return (champs & (kChValeur | kChEcrivable)) != 0; }   // IsDataDescriptor
+};
+
+// LA PROPRIÉTÉ PROPRE ACTUELLE ([[GetOwnProperty]]), VIRTUELLES COMPRISES : la
+// partie dense et `length` d'un Arr, `length` et les indices d'une Box String
+// (l'unité n'est PAS fabriquée : `unite` la porte, comparée sans allouer), la
+// LIAISON d'un indice lié d'un `arguments` (sa valeur fait foi, §10.6).
+struct Actuelle {
+  bool presente = false;
+  bool accesseur = false;
+  Value valeur, getter, setter;
+  bool ecrivable = false, enumerable = false, configurable = false;
+  bool est_unite = false;   // une unité d'une Box String : `valeur` n'est pas fabriquée
+  char16_t unite = 0;
+  Property* prop = nullptr; // la propriété RÉELLE (nullptr : virtuelle ou absente)
+  Property* liaison = nullptr;   // un indice LIÉ d'un `arguments`
+};
+
+const Str* chaine_virtuelle(const Obj* o) {
+  if (o->cell_kind() != CellKind::Box) return nullptr;
+  const Box* b = static_cast<const Box*>(o);
+  return b->box_class() == BoxClass::String ? b->primitive_value().as_str() : nullptr;
+}
+
+Actuelle propre(Vm& vm, Obj* o, const Str* cle) {
+  Actuelle c;
+  uint32_t i = 0;
+  const bool indice = indice_de(cle->view(), i);
+  const bool longueur = same_text(cle, vm.atome(Vm::kLength));
+  if (o->cell_kind() == CellKind::Arr) {
+    Arr* a = static_cast<Arr*>(o);
+    if (longueur) {
+      c.presente = true;
+      c.valeur = Value::number(a->length());
+      c.ecrivable = a->length_writable();
+      return c;
+    }
+    if (indice && i < a->dense().size()) {
+      c.presente = c.ecrivable = c.enumerable = c.configurable = true;
+      c.valeur = a->dense()[i];
+      return c;
+    }
+  }
+  if (const Str* s = chaine_virtuelle(o)) {
+    if (longueur) {
+      c.presente = true;
+      c.valeur = Value::number(static_cast<double>(s->length()));
+      return c;
+    }
+    if (indice && i < s->length()) {
+      c.presente = c.enumerable = c.est_unite = true;
+      c.unite = s->unit_at(i);
+      return c;
+    }
+  }
+  Property* p = o->find_own(cle);
+  if (p == nullptr || (p->flags & kUninit)) return c;
+  c.presente = true;
+  c.prop = p;
+  c.accesseur = (p->flags & kAccessor) != 0;
+  c.enumerable = (p->flags & kEnumerable) != 0;
+  c.configurable = (p->flags & kConfigurable) != 0;
+  if (c.accesseur) {
+    c.getter = p->getter;
+    c.setter = p->setter;
+  } else {
+    c.ecrivable = (p->flags & kWritable) != 0;
+    c.liaison = vm.liaison_liee_for_natives(o, cle);
+    c.valeur = c.liaison != nullptr ? c.liaison->value : p->value;
+  }
+  return c;
+}
+
+// SameValue (§9.12) d'une valeur de descripteur et de la valeur ACTUELLE.
+bool meme_valeur(const Value& v, const Actuelle& c) {
+  if (c.est_unite) return v.is_string() && v.as_str()->length() == 1 && v.as_str()->unit_at(0) == c.unite;
+  return same_value(v, c.valeur);
+}
+
+// §8.12.9 étape 6 : chaque champ présent du descripteur est déjà là, identique.
+bool rien_ne_change(const Actuelle& c, const Descripteur& d) {
+  if ((d.champs & kChEnumerable) && d.enumerable != c.enumerable) return false;
+  if ((d.champs & kChConfigurable) && d.configurable != c.configurable) return false;
+  if (d.donnees() && c.accesseur) return false;
+  if (d.accesseur() && !c.accesseur) return false;
+  if ((d.champs & kChValeur) && !meme_valeur(d.valeur, c)) return false;
+  if ((d.champs & kChEcrivable) && d.ecrivable != c.ecrivable) return false;
+  if ((d.champs & kChGet) && !same_value(d.getter, c.getter)) return false;
+  if ((d.champs & kChSet) && !same_value(d.setter, c.setter)) return false;
+  return true;
+}
+
+// LES REJETS DE §8.12.9 (étapes 3, 7, 9.a, 10.a, 11.a), SANS RIEN ÉCRIRE. Rendre
+// Rien : étapes 5-6, aucune écriture (« return true »).
+enum class Verdict : uint8_t { Ecrire, Rien, Rejet };
+Verdict valider(const Actuelle& c, const Descripteur& d, bool extensible) {
+  if (!c.presente) return extensible ? Verdict::Ecrire : Verdict::Rejet;                           // 3-4
+  if (d.champs == 0 || rien_ne_change(c, d)) return Verdict::Rien;                                  // 5-6
+  if (!c.configurable) {                                                                            // 7
+    if ((d.champs & kChConfigurable) && d.configurable) return Verdict::Rejet;
+    if ((d.champs & kChEnumerable) && d.enumerable != c.enumerable) return Verdict::Rejet;
+  }
+  if (!d.accesseur() && !d.donnees()) return Verdict::Ecrire;                                       // 8
+  if (c.accesseur != d.accesseur()) return c.configurable ? Verdict::Ecrire : Verdict::Rejet;       // 9.a
+  if (!c.accesseur) {                                                                               // 10.a
+    if (!c.configurable && !c.ecrivable) {
+      if ((d.champs & kChEcrivable) && d.ecrivable) return Verdict::Rejet;
+      if ((d.champs & kChValeur) && !meme_valeur(d.valeur, c)) return Verdict::Rejet;
+    }
+    return Verdict::Ecrire;
+  }
+  if (!c.configurable) {                                                                            // 11.a
+    if ((d.champs & kChSet) && !same_value(d.setter, c.setter)) return Verdict::Rejet;
+    if ((d.champs & kChGet) && !same_value(d.getter, c.getter)) return Verdict::Rejet;
+  }
+  return Verdict::Ecrire;
+}
+
+// LA PROPRIÉTÉ APRÈS L'ÉCRITURE (étapes 4, 9.b-c et 12) : les attributs actuels,
+// convertis si la forme change (Configurable et Enumerable gardés, le reste à
+// ses défauts), puis chaque champ présent du descripteur.
+struct Resultat {
+  bool accesseur = false;
+  Value valeur, getter, setter;
+  uint8_t drapeaux = 0;
+};
+Resultat appliquer(const Actuelle& c, const Descripteur& d) {
+  bool accesseur = c.presente ? c.accesseur : d.accesseur();
+  Value valeur = c.presente ? c.valeur : Value(), getter = c.getter, setter = c.setter;
+  bool ecrivable = c.ecrivable, enumerable = c.enumerable, configurable = c.configurable;
+  if (c.presente && (d.accesseur() || d.donnees()) && d.accesseur() != c.accesseur) {
+    accesseur = d.accesseur();
+    valeur = getter = setter = Value();
+    ecrivable = false;
+  }
+  if (d.champs & kChValeur) valeur = d.valeur;
+  if (d.champs & kChEcrivable) ecrivable = d.ecrivable;
+  if (d.champs & kChGet) getter = d.getter;
+  if (d.champs & kChSet) setter = d.setter;
+  if (d.champs & kChEnumerable) enumerable = d.enumerable;
+  if (d.champs & kChConfigurable) configurable = d.configurable;
+  Resultat r;
+  r.accesseur = accesseur;
+  r.drapeaux = static_cast<uint8_t>((enumerable ? kEnumerable : 0) | (configurable ? kConfigurable : 0));
+  if (accesseur) {
+    r.getter = getter;
+    r.setter = setter;
+    r.drapeaux = static_cast<uint8_t>(r.drapeaux | kAccessor);
+  } else {
+    r.valeur = valeur;
+    if (ecrivable) r.drapeaux = static_cast<uint8_t>(r.drapeaux | kWritable);
+  }
+  return r;
+}
+
+Completion rejet(Vm& vm, const Str* cle, std::u16string_view pourquoi) {
+  return native_throw(vm, ErrorKind::TypeError,
+                      u"Object.defineProperty : `" + std::u16string(cle->view()) + u"` " + std::u16string(pourquoi));
+}
+
+Completion rejet_selon(Vm& vm, const Actuelle& c, const Str* cle) {
+  return rejet(vm, cle, c.presente ? u"ne peut pas être redéfinie ainsi (non configurable)"
+                                   : u"ne peut pas être ajoutée : l'objet n'est pas extensible");
+}
+
+// ÉCRIRE LE RÉSULTAT -- ALLOUER D'ABORD (R6) : la place d'une propriété neuve,
+// puis l'écriture, qui ne peut plus manquer de tas. `c.prop` nul et `c.presente`
+// faux : une propriété neuve, sous la clé `cle` (celle de l'appelant, jamais
+// internée : une clé calculée, §7.1). Normal (undefined), ou le refus.
+Completion poser_resultat(Vm& vm, Obj* o, Str* cle, const Actuelle& c, const Resultat& r) {
+  Heap& h = vm.heap();
+  if (c.prop != nullptr) {
+    o->set_own_attributes(c.prop, r.drapeaux, r.valeur, r.getter, r.setter);
+    return native_value(Value::undefined());
+  }
+  assert(!c.presente && "une propriété virtuelle passe par son propre chemin");
+  if (o->own_count() >= Obj::kMaxOwnProperties)
+    return native_throw(vm, ErrorKind::RangeError, u"trop de propriétés sur un objet");
+  if (!o->reserve_own(h, 1)) return native_heap_refusal();
+  // ÉCRIRE ENSUITE : la place est réservée, l'objet extensible (valider), sous le plafond.
+  const bool ok = r.accesseur ? o->add_accessor(h, cle, r.getter, r.setter, r.drapeaux)
+                              : o->add_own(h, cle, r.valeur, r.drapeaux);
+  assert(ok);
+  (void)ok;
+  return native_value(Value::undefined());
+}
+
+// LA RÈGLE GÉNÉRALE (§8.12.9) sur un objet ordinaire, une fonction, une Box, un
+// `arguments` -- et, pour ce dernier, §10.6 [[DefineOwnProperty]] étapes 4-5 :
+// un accesseur DÉLIE l'indice ; une `value` écrit la LIAISON ; `writable: false`
+// délie APRÈS (la propriété a reçu la valeur de la liaison : `appliquer` part de
+// la valeur actuelle, qui EST celle de la liaison -- le correctif d'ES2015 au
+// texte d'ES5.1, comme le gel de 11c).
+Completion definir_ordinaire(Vm& vm, Obj* o, Str* cle, const Descripteur& d) {
+  const Actuelle c = propre(vm, o, cle);
+  const Verdict v = valider(c, d, o->extensible());
+  if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+  if (v == Verdict::Ecrire) {
+    // Une virtuelle d'une Box String n'est ni configurable ni inscriptible : tout
+    // descripteur accepté y est sans effet (étape 6) -- jamais Ecrire.
+    assert((c.prop != nullptr || !c.presente) && "une virtuelle d'une Box String réécrite");
+    const Completion e = poser_resultat(vm, o, cle, c, appliquer(c, d));
+    if (e.kind != Completion::Kind::Normal) return e;
+  }
+  if (c.liaison != nullptr) {
+    Args* a = static_cast<Args*>(o);
+    if (d.accesseur()) {
+      a->unmap_key(cle);
+    } else {
+      if (d.champs & kChValeur) a->env()->object()->set_own_value(c.liaison, d.valeur);
+      if ((d.champs & kChEcrivable) && !d.ecrivable) a->unmap_key(cle);
+    }
+  }
+  return native_value(Value::undefined());
+}
+
+// ToNumber d'une PRIMITIVE (ES5.1 §9.3) : la `value` d'une `length`.
+double en_nombre(const Value& v) {
+  switch (v.js_type()) {
+    case Type::Undefined: return std::nan("");
+    case Type::Null: return 0;
+    case Type::Bool: return v.as_bool() ? 1 : 0;
+    case Type::Number: return v.as_number();
+    case Type::String: return texte_en_nombre(v.as_str()->view());
+    case Type::Object:
+    case Type::Function: break;
+  }
+  return std::nan("");
+}
+
+// LE [[DefineOwnProperty]] DES TABLEAUX (ES5.1 §15.4.5.1).
+Completion definir_dans_tableau(Vm& vm, Arr* a, Str* cle, const Descripteur& d) {
+  Heap& h = vm.heap();
+  const uint32_t ancienne = a->length();
+  const bool longueur_ecrivable = a->length_writable();
+  uint32_t i = 0;
+  if (same_text(cle, vm.atome(Vm::kLength))) {
+    const Actuelle c = propre(vm, a, cle);
+    Descripteur nd = d;
+    uint32_t n = ancienne;
+    if (d.champs & kChValeur) {
+      // Étapes 3.c-d. ⚠️ UNE `value` OBJET n'est pas convertie (ToNumber
+      // appellerait du JavaScript, §9.5) : refusée nommément, comme `a.length = o`
+      // dans Vm::ecrire.
+      const double x = d.valeur.is_object() ? std::nan("") : en_nombre(d.valeur);
+      n = to_uint32(x);
+      if (static_cast<double>(n) != x) return native_throw(vm, ErrorKind::RangeError, u"longueur de tableau invalide");
+      nd.valeur = Value::number(n);
+    }
+    // Étapes 3.h-i : `writable: false` en même temps qu'une troncature est
+    // DIFFÉRÉ après les suppressions -- validé ici comme s'il était vrai.
+    const bool tronque = (d.champs & kChValeur) && n < ancienne;
+    const bool fige = (d.champs & kChEcrivable) && !d.ecrivable;
+    if (tronque) {
+      if (!longueur_ecrivable) return rejet_selon(vm, c, cle);                                     // 3.g
+      if (fige) nd.ecrivable = true;
+    }
+    const Verdict v = valider(c, nd, a->extensible());
+    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+    if (v == Verdict::Rien) return native_value(Value::undefined());
+    // Étape 3.l : la troncature s'ARRÊTE au premier indice non configurable
+    // (Arr::set_length) -- un rejet APRÈS l'écriture. L'erreur se fabrique donc
+    // AVANT (R6 : native_throw alloue, et un refus après une écriture serait rejoué).
+    bool arretee = false;
+    if (tronque) {
+      for (size_t j = 0; j < a->own_count() && !arretee; ++j) {
+        const Property& p = a->own_at(j);
+        uint32_t k = 0;
+        arretee = indice_de(p.key->view(), k) && k >= n && !(p.flags & kConfigurable);
+      }
+    }
+    Value erreur;
+    if (arretee) {
+      erreur = vm.make_error(ErrorKind::TypeError, u"Object.defineProperty : la troncature de `length` bute sur un indice non configurable");
+      if (erreur.is_undefined()) return native_heap_refusal();
+    }
+    // ÉCRIRE ENSUITE.
+    if (n != ancienne) (void)a->set_length(h, n);   // faux : arrêtée -- `arretee` l'a prévu
+    if (fige && longueur_ecrivable) a->make_length_readonly();
+    if (arretee) return Completion{Completion::Kind::Throw, erreur, AbortCause::None};
+    return native_value(Value::undefined());
+  }
+  if (indice_de(cle->view(), i)) {
+    if (i >= ancienne && !longueur_ecrivable)                                                       // 4.b
+      return rejet(vm, cle, u"ne peut pas être ajoutée au-delà d'une `length` non inscriptible");
+    const Actuelle c = propre(vm, a, cle);
+    const Verdict v = valider(c, d, a->extensible());
+    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+    if (v == Verdict::Rien) return native_value(Value::undefined());
+    if (i < a->dense().size()) {
+      // UNE CASE DENSE : elle devient une propriété ordinaire -- et toute la queue
+      // avec elle (despecialiser : SANS trou ; ses clés et ses réserves AVANT la
+      // première copie, le tableau INTACT sur un refus). La propriété est alors
+      // réelle et configurable : la règle générale l'écrit sans allouer.
+      if (!a->despecialiser(h, i)) return native_heap_refusal();
+      const Actuelle reelle = propre(vm, a, cle);
+      assert(reelle.prop != nullptr);
+      const Resultat r = appliquer(reelle, d);
+      a->set_own_attributes(reelle.prop, r.drapeaux, r.valeur, r.getter, r.setter);
+      return native_value(Value::undefined());
+    }
+    const Completion e = poser_resultat(vm, a, cle, c, appliquer(c, d));
+    if (e.kind != Completion::Kind::Normal) return e;
+    if (i >= ancienne) (void)a->set_length(h, i + 1);                                               // 4.e
+    return native_value(Value::undefined());
+  }
+  return definir_ordinaire(vm, a, cle, d);
+}
+
+bool booleen(const Value& v) { return v.is_bool(); }
+bool fonction_ou_rien(const Value& v) { return v.is_undefined() || est_fonction(v); }
+
+}  // namespace
+
+// %DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable,
+// configurable) : [[DefineOwnProperty]](P, Desc, true) -- un rejet est une
+// TypeError NOMMÉE. Rend undefined (l'habillage rend O).
+Completion intr_define_own(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value o = arg(argv, argc, 0), p = arg(argv, argc, 1), ch = arg(argv, argc, 2);
+  if (!o.is_object() || !p.is_string() || !ch.is_number() || ch.as_number() < 0 || ch.as_number() > 63 ||
+      ch.as_number() != std::floor(ch.as_number()) || !booleen(arg(argv, argc, 4)) ||
+      !fonction_ou_rien(arg(argv, argc, 5)) || !fonction_ou_rien(arg(argv, argc, 6)) ||
+      !booleen(arg(argv, argc, 7)) || !booleen(arg(argv, argc, 8)))
+    return defaut(vm, u"%DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable)");
+  Descripteur d;
+  d.champs = static_cast<uint32_t>(ch.as_number());
+  d.valeur = arg(argv, argc, 3);
+  d.ecrivable = arg(argv, argc, 4).as_bool();
+  d.getter = arg(argv, argc, 5);
+  d.setter = arg(argv, argc, 6);
+  d.enumerable = arg(argv, argc, 7).as_bool();
+  d.configurable = arg(argv, argc, 8).as_bool();
+  if (d.accesseur() && d.donnees()) return defaut(vm, u"%DefineOwn : un descripteur à la fois de données et d'accesseur");
+  Obj* x = o.as_obj();
+  if (x->cell_kind() == CellKind::Arr) return definir_dans_tableau(vm, static_cast<Arr*>(x), p.as_str(), d);
+  return definir_ordinaire(vm, x, p.as_str(), d);
+}
+
+// %GetOwnPropDesc(O, P) (ES5.1 §15.2.3.3 étapes 3-4, §8.10.4) : undefined, ou un
+// objet NEUF {value, writable, enumerable, configurable} / {get, set, enumerable,
+// configurable}, chaque propriété {W, E, C}. Les virtuelles comprises. Seules
+// des allocations : aucun objet préexistant n'est écrit.
+Completion intr_get_own_prop_desc(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value o = arg(argv, argc, 0), p = arg(argv, argc, 1);
+  if (!o.is_object() || !p.is_string()) return defaut(vm, u"%GetOwnPropDesc(O, P)");
+  const Actuelle c = propre(vm, o.as_obj(), p.as_str());
+  if (!c.presente) return native_value(Value::undefined());
+  Heap& h = vm.heap();
+  Value valeur = c.valeur;
+  if (c.est_unite) {
+    Str* u = h.new_string(std::u16string_view(&c.unite, 1));
+    if (u == nullptr) return native_heap_refusal();
+    valeur = Value::string(u);
+  }
+  PlainObj* r = h.new_object(vm.intrinsics().object_proto);
+  if (r == nullptr) return native_heap_refusal();
+  const bool ok = c.accesseur
+                      ? r->add_own(h, vm.atome(Vm::kDescGet), c.getter, kDefaultData) &&
+                            r->add_own(h, vm.atome(Vm::kDescSet), c.setter, kDefaultData)
+                      : r->add_own(h, vm.atome(Vm::kDescValue), valeur, kDefaultData) &&
+                            r->add_own(h, vm.atome(Vm::kDescWritable), Value::boolean(c.ecrivable), kDefaultData);
+  if (!ok || !r->add_own(h, vm.atome(Vm::kDescEnumerable), Value::boolean(c.enumerable), kDefaultData) ||
+      !r->add_own(h, vm.atome(Vm::kDescConfigurable), Value::boolean(c.configurable), kDefaultData))
+    return native_heap_refusal();
+  return native_value(Value::object(r));
+}
+
+// %ObjectCreate(proto) (ES5.1 §15.2.3.5 étapes 2-3) : un objet neuf de prototype
+// `proto` (un objet, ou null -- l'habillage a levé sinon).
+Completion intr_object_create(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value p = arg(argv, argc, 0);
+  if (!p.is_object() && !p.is_null()) return defaut(vm, u"%ObjectCreate(proto)");
+  PlainObj* o = vm.heap().new_object(p.is_null() ? nullptr : p.as_obj());
+  if (o == nullptr) return native_heap_refusal();
+  return native_value(Value::object(o));
+}
+
+// %RegisterHelper(nom, f) : une aide de l'amorce que la MACHINE appelle (§12.1).
+// Une seule aujourd'hui : "ArrayLikeToDense" (CreateListFromArrayLike d'`apply`).
+Completion intr_register_helper(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value n = arg(argv, argc, 0), f = arg(argv, argc, 1);
+  if (!n.is_string() || !est_fonction(f) || n.as_str()->view() != u"ArrayLikeToDense")
+    return defaut(vm, u"%RegisterHelper(\"ArrayLikeToDense\", fonction)");
+  vm.set_array_like_helper_for_natives(static_cast<Fun*>(f.as_obj()));
+  return native_value(Value::undefined());
+}
+
+// %DenseAppend(a, v) : ajoute `v` en queue d'un Arr de l'amorce, SANS [[Put]] --
+// une liste interne de la norme (CreateListFromArrayLike, les descripteurs lus de
+// defineProperties) : aucun mutateur d'indice hérité ne doit tourner. PRÉCONDITION
+// (un défaut de l'amorce sinon) : un tableau sans trou ni clé d'indice, extensible.
+Completion intr_dense_append(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value a = arg(argv, argc, 0);
+  if (!a.is_object() || a.as_obj()->cell_kind() != CellKind::Arr) return defaut(vm, u"%DenseAppend(tableau, valeur)");
+  Arr* t = static_cast<Arr*>(a.as_obj());
+  if (t->dense().size() != t->length() || t->has_index_keys() || !t->extensible() || !t->length_writable())
+    return defaut(vm, u"%DenseAppend : un tableau qui n'est pas une liste dense");
+  if (!t->put_index(vm.heap(), static_cast<uint32_t>(t->dense().size()), arg(argv, argc, 1))) return native_heap_refusal();
   return native_value(Value::undefined());
 }
 

@@ -187,6 +187,8 @@ bool Obj::inserer(Heap& h, const Property& p) {
   if (refaire && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);
   props_.push_back(p);
+  uint32_t k = 0;
+  if (!indices_ && parse_array_index(p.key, k)) indices_ = true;
   if (refaire) {
     index_.assign(index_size_for(apres), 0u);   // dans la capacité réservée
     for (size_t i = 0; i < props_.size(); ++i) index_insert(index_, props_[i].key, i);

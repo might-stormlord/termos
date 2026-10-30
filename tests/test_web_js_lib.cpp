@@ -84,6 +84,11 @@ TEST(web_js_lib_boxes_survive_the_gc_torture) {
   const size_t apres_amorce = h.collections_for_tests();
   CHECK_EQ(ev(vm, u"var s = 0; for (var i = 0; i < 40; i++) { with ('a' + i) { s += length } }"
                   u" var r; with ('xyz') { r = length } s + r"), std::string("113"));
+  // 12b : un accesseur posé par defineProperty et Object.create, en boucle -- le
+  // descripteur lu en JS, l'objet neuf, ni perdus ni rejoués.
+  CHECK_EQ(ev(vm, u"var t = 0; for (var j = 0; j < 20; j++) { var o = Object.create({ b: j }, { v: { value: j, enumerable: true } });"
+                  u" Object.defineProperty(o, 'g', { get: function(){ return this.v + this.b }, configurable: true }); t += o.g }"
+                  u" t + ',' + Object.getOwnPropertyDescriptor(o, 'g').configurable"), std::string("380,true"));
   CHECK(h.collections_for_tests() - apres_amorce > 100);
 }
 
@@ -799,4 +804,201 @@ TEST(web_js_a_finally_copy_sees_the_scope_of_its_try) {
                   u" f(); r"), std::string("function"));
   CHECK_EQ(ev(vm, u"var r2; function f2(){ try { { let g = 1; } } finally { { function g(){} } r2 = typeof g } }"
                   u" f2(); r2"), std::string("function"));
+}
+
+// --- 12b : les descripteurs (defineProperty, create, getOwnPropertyDescriptor) en
+// JavaScript autour de %DefineOwn, et les mutateurs d'indice hérités ---
+
+TEST(web_js_define_property_follows_8_12_9) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = {}; Object.defineProperty(o, 'x', {value: 1}); var d = Object.getOwnPropertyDescriptor(o, 'x');"
+                  u" '' + d.value + d.writable + d.enumerable + d.configurable"), std::string("1falsefalsefalse"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o, 'x', {value: 1}); 'ok'"), std::string("ok"));     // SameValue : pas de changement
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o, 'x', {value: 2})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var v = 0; var p = {}; Object.defineProperty(p, 'q', {get: function(){ return 5 }, set: function(x){ v = x },"
+                  u" configurable: true}); p.q = 3; '' + p.q + v"), std::string("53"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty({}, 'y', {get: 1})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty({}, 'y', {get: function(){}, value: 1})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(1, 'y', {})"), std::string("THROW"));
+}
+
+// CHAQUE REJET ET CHAQUE CONVERSION DE §8.12.9, un par ligne (attendus : node v20).
+TEST(web_js_define_property_each_step_of_8_12_9) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = Object.preventExtensions({}); Object.defineProperty(o, 'x', {value: 1})"), std::string("THROW"));   // 3
+  CHECK_EQ(ev(vm, u"var o1 = {}; Object.defineProperty(o1, 'x', {get: function(){ return 1 }}); var d = Object.getOwnPropertyDescriptor(o1, 'x');"
+                  u" '' + typeof d.get + typeof d.set + d.enumerable + d.configurable + ('value' in d)"),
+           std::string("functionundefinedfalsefalsefalse"));                                                         // 4.b
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o1, 'x', {configurable: true})"), std::string("THROW"));                // 7.a
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o1, 'x', {enumerable: true})"), std::string("THROW"));                  // 7.b
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o1, 'x', {enumerable: false}); 'ok'"), std::string("ok"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o1, 'x', {value: 1})"), std::string("THROW"));                         // 9.a
+  CHECK_EQ(ev(vm, u"var o2 = {x: 1}; Object.defineProperty(o2, 'x', {get: function(){ return 2 }}); var d2 = Object.getOwnPropertyDescriptor(o2, 'x');"
+                  u" '' + d2.enumerable + d2.configurable + typeof d2.set + o2.x"), std::string("truetrueundefined2"));   // 9.b
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o2, 'x', {value: 3}); var d3 = Object.getOwnPropertyDescriptor(o2, 'x');"
+                  u" '' + d3.value + d3.writable + d3.enumerable + d3.configurable + ('get' in d3)"), std::string("3falsetruetruefalse"));   // 9.c
+  CHECK_EQ(ev(vm, u"var o3 = {}; Object.defineProperty(o3, 'k', {value: 1}); Object.defineProperty(o3, 'k', {writable: true})"),
+           std::string("THROW"));                                                                                       // 10.a.i
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o3, 'n', {value: NaN}); Object.defineProperty(o3, 'n', {value: NaN}); 'ok'"), std::string("ok"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o3, 'z', {value: 0}); Object.defineProperty(o3, 'z', {value: -0})"), std::string("THROW"));   // 10.a.ii
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o3, 'w', {value: 1, writable: true}); Object.defineProperty(o3, 'w', {value: 2});"
+                  u" Object.defineProperty(o3, 'w', {writable: false}); '' + o3.w + Object.getOwnPropertyDescriptor(o3, 'w').writable"),
+           std::string("2false"));
+  CHECK_EQ(ev(vm, u"var g = function(){}, s = function(){}; var o4 = {}; Object.defineProperty(o4, 'a', {get: g, set: s});"
+                  u" Object.defineProperty(o4, 'a', {get: g, set: s}); 'ok'"), std::string("ok"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o4, 'a', {set: function(){}})"), std::string("THROW"));               // 11.a.i
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o4, 'a', {get: function(){}})"), std::string("THROW"));               // 11.a.ii
+  CHECK_EQ(ev(vm, u"Object.defineProperty(o4, 'a', {}); 'ok'"), std::string("ok"));                                // 5
+  CHECK_EQ(ev_err(vm, u"Object.defineProperty(o3, 'k', {value: 2})").rfind("TypeError", 0), 0u);
+}
+
+// §12.9 : les attributs porteurs, maintenant ATTAQUABLES par defineProperty.
+TEST(web_js_define_property_cannot_turn_a_load_bearing_property_into_an_accessor) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"Object.defineProperty(function(){}, 'prototype', {get: function(){}})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(function(a){}, 'length', {value: 3})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty([], 'length', {get: function(){}})"), std::string("THROW"));
+}
+
+TEST(web_js_define_property_on_arrays_and_arguments) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var a = [1, 2, 3]; Object.defineProperty(a, 'length', {value: 1}); a.length + ',' + (1 in a)"), std::string("1,false"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(a, 'length', {writable: false}); a[5] = 1; '' + a.length + (5 in a)"), std::string("1false"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(a, 5, {value: 1})"), std::string("THROW"));
+  CHECK_EQ(ev_err(vm, u"Object.defineProperty([], 'length', {value: -1})").rfind("RangeError", 0), 0u);
+  CHECK_EQ(ev(vm, u"var b = [1, 2, 3]; Object.defineProperty(b, 1, {get: function(){ return 'g' }}); b[1] + b.length + b[2]"), std::string("g33"));
+  CHECK_EQ(ev(vm, u"function f(a){ Object.defineProperty(arguments, 0, {value: 7}); return a } f(1)"), std::string("7"));
+  CHECK_EQ(ev(vm, u"function g(a){ Object.defineProperty(arguments, 0, {get: function(){ return 9 }}); a = 3; return arguments[0] } g(1)"),
+           std::string("9"));
+  CHECK_EQ(ev(vm, u"var s = new String('ab'); Object.defineProperty(s, 0, {value: 'z'})"), std::string("THROW"));
+  // Un accesseur d'indice PROPRE juste après la partie dense : l'ajout en queue d'op_elem
+  // ne doit pas écrire sa valeur -- son mutateur est appelé (node : « 94g »).
+  CHECK_EQ(ev(vm, u"var c = [0, 1, 2], log = ''; Object.defineProperty(c, 3, {set: function(v){ log += v }, get: function(){ return 'g' },"
+                  u" configurable: true}); c[3] = 9; log + c.length + c[3]"), std::string("94g"));
+}
+
+// §15.4.5.1 et §10.6 en détail (attendus : node v20). La troncature s'arrête au premier
+// indice non configurable, et `writable: false` tient quand même ; un `arguments` délié
+// par `writable: false` garde la valeur de la LIAISON (le correctif d'ES2015 au texte
+// d'ES5.1, comme le gel de 11c).
+TEST(web_js_define_property_on_length_indices_arguments_and_string_boxes) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var aa = [1,2,3]; Object.defineProperty(aa, 'length', {value: 1, writable: false});"
+                  u" '' + aa.length + Object.getOwnPropertyDescriptor(aa, 'length').writable"), std::string("1false"));
+  CHECK_EQ(ev(vm, u"var bb = [1,2,3]; Object.defineProperty(bb, 1, {value: 9, configurable: false}); var rr;"
+                  u" try { Object.defineProperty(bb, 'length', {value: 0, writable: false}) } catch (e) { rr = e instanceof TypeError }"
+                  u" '' + rr + bb.length + Object.getOwnPropertyDescriptor(bb, 'length').writable"), std::string("true2false"));
+  CHECK_EQ(ev(vm, u"'' + Object.defineProperty([], 'length', {value: '2'}).length"), std::string("2"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty([], 'length', {value: 1.5})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty([], 'length', {value: 1, configurable: true})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var cc = [1]; Object.defineProperty(cc, 'length', {writable: false}); Object.defineProperty(cc, 'length', {value: 1}); 'ok'"),
+           std::string("ok"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(cc, 'length', {value: 2})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var dd = []; Object.defineProperty(dd, 3, {value: 1}); '' + dd.length"), std::string("4"));
+  CHECK_EQ(ev(vm, u"function h(a){ a = 2; Object.defineProperty(arguments, 0, {writable: false}); a = 5; return arguments[0] } h(1)"),
+           std::string("2"));
+  CHECK_EQ(ev(vm, u"function k(a){ Object.defineProperty(arguments, 0, {enumerable: false}); a = 4; return arguments[0] } k(1)"),
+           std::string("4"));
+  CHECK_EQ(ev(vm, u"function m(a){ a = 3; Object.defineProperty(arguments, 0, {value: 3}); a = 6; return arguments[0] } m(1)"),
+           std::string("6"));
+  CHECK_EQ(ev(vm, u"var s2 = new String('ab'); Object.defineProperty(s2, 0, {value: 'a'}); Object.defineProperty(s2, 'length', {value: 2});"
+                  u" var e = Object.getOwnPropertyDescriptor(s2, 1); '' + e.value + e.writable + e.enumerable + e.configurable"),
+           std::string("bfalsetruefalse"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(new String('ab'), 'length', {value: 3})"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var l = Object.getOwnPropertyDescriptor([1,2], 'length'); '' + l.value + l.writable + l.enumerable + l.configurable"),
+           std::string("2truefalsefalse"));
+  CHECK_EQ(ev(vm, u"function q(a){ a = 8; return Object.getOwnPropertyDescriptor(arguments, 0).value } q(1)"), std::string("8"));
+  CHECK_EQ(ev(vm, u"typeof Object.getOwnPropertyDescriptor({}, 'x')"), std::string("undefined"));
+}
+
+// REVIEW FOCUS N° 4 : le descripteur est lu EN ENTIER avant la seule écriture.
+TEST(web_js_define_property_reads_the_whole_descriptor_before_writing) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var o = {}; var r = 'aucune'; try { Object.defineProperty(o, 'x', { value: 1, get get(){ throw 'G' } }) }"
+                  u" catch (e) { r = e } r + ',' + ('x' in o)"), std::string("G,false"));
+  CHECK_EQ(ev(vm, u"var p = {}; try { Object.defineProperties(p, { a: {value: 1}, b: { get get(){ throw 1 } } }) } catch (e) {}"
+                  u" 'a' in p"), std::string("false"));
+  CHECK_EQ(ev(vm, u"var log = ''; Object.defineProperty({}, 'k', { get enumerable(){ log += 'e'; return 1 }, get configurable(){ log += 'c' },"
+                  u" get value(){ log += 'v' }, get writable(){ log += 'w' } }); log"), std::string("ecvw"));   // l'ordre de §8.10.5
+}
+
+TEST(web_js_create_and_get_own_property_descriptor) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var p = {x: 1}; var o = Object.create(p, {y: {value: 2, enumerable: true}});"
+                  u" '' + o.x + o.y + Object.keys(o)[0] + Object.keys(o).length + (Object.getPrototypeOf(o) === p)"),
+           std::string("12y1true"));   // pas `+ Object.keys(o)` : un tableau en chaîne attend Array.prototype.toString (12c)
+  CHECK_EQ(ev(vm, u"typeof Object.create(null).toString"), std::string("undefined"));
+  CHECK_EQ(ev(vm, u"Object.create(1)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"var d = Object.getOwnPropertyDescriptor([7], 0); '' + d.value + d.writable + d.configurable"), std::string("7truetrue"));
+  CHECK_EQ(ev(vm, u"var log = ''; try { Object.getOwnPropertyDescriptor(1, { toString: function(){ log += 't' } }) } catch (e) {} log"),
+           std::string(""));   // le type de O AVANT ToString(P)
+  CHECK_EQ(ev(vm, u"({}).toLocaleString()"), std::string("[object Object]"));
+  CHECK_EQ(ev(vm, u"var t = Object.create({}, {a: {value: 1, enumerable: true}, b: {get: function(){ return 2 }}}); '' + t.a + t.b + Object.keys(t).length"),
+           std::string("121"));
+  CHECK_EQ(ev(vm, u"Object.defineProperties({}, 'ab')"), std::string("THROW"));   // ToObject : '0' et '1' ne sont pas des objets
+}
+
+// R5 / décision contestée n° 4 : un mutateur d'indice HÉRITÉ est appelé.
+TEST(web_js_an_inherited_index_setter_is_called_by_an_array_write) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = ''; Object.defineProperty(Object.getPrototypeOf([]), '3', {set: function(v){ log += v }, configurable: true});"
+                  u" var a = [0, 1, 2]; a[3] = 9; delete Object.getPrototypeOf([])[3]; log + a.length"), std::string("93"));
+}
+
+// LES REPORTS DE 11a ET 11c : le chemin d'ecrire() (clé chaîne) voit aussi la chaîne ;
+// une donnée héritée non inscriptible bloque l'écriture ; et ES5.1 §8.12.4 étape 7 /
+// §8.12.5 étape 5 appellent le mutateur hérité AVANT la règle de `length` non
+// inscriptible, qui n'est que celle de [[DefineOwnProperty]] (§15.4.5.1 étape 4.b,
+// atteinte à l'étape 6 seulement) -- node v20 rend « 91false ».
+TEST(web_js_an_inherited_index_property_rules_an_absent_index_of_an_array) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var log = ''; Object.defineProperty(Object.getPrototypeOf([]), '3', {set: function(v){ log += v }, configurable: true});"
+                  u" var a = [0, 1, 2]; a['3'] = 8; delete Object.getPrototypeOf([])[3]; log + a.length"), std::string("83"));
+  CHECK_EQ(ev(vm, u"Object.defineProperty(Object.getPrototypeOf([]), '1', {value: 'p', writable: false, configurable: true});"
+                  u" var b = [0]; b[1] = 5; b['1'] = 6; var r = '' + b.length + b[1] + b.hasOwnProperty(1);"
+                  u" delete Object.getPrototypeOf([])[1]; r"), std::string("1pfalse"));
+  CHECK_EQ(ev(vm, u"var log4 = ''; Object.defineProperty(Object.getPrototypeOf([]), '5', {set: function(v){ log4 += v }, configurable: true});"
+                  u" var c = [1]; Object.defineProperty(c, 'length', {writable: false}); c[5] = 9; c[6] = 7;"
+                  u" var r = log4 + c.length + (6 in c); delete Object.getPrototypeOf([])[5]; r"), std::string("91false"));
+  // Une clé d'indice venue de la partie DENSE du prototype (le gel la déspécialise :
+  // reinserer, pas push_property) compte aussi pour has_index_keys (node : « 0pfalse »).
+  Heap h2;
+  Vm gele(h2);
+  CHECK_EQ(ev(gele, u"var P = Object.getPrototypeOf([]); P[0] = 'p'; Object.freeze(P); var d = []; d[0] = 5; d['0'] = 6;"
+                    u" d.length + d[0] + d.hasOwnProperty(0)"), std::string("0pfalse"));
+}
+
+// Le report de vm.cpp:519-527 : une fonction globale qui « redéclare » une
+// donnée HÉRITÉE non configurable devient une propriété propre CONFIGURABLE (§10.5 5.f).
+TEST(web_js_a_global_function_over_an_inherited_non_configurable_is_a_put) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, u"Object.defineProperty(Object.prototype, 'kk', {value: 1, writable: true, enumerable: true, configurable: false}); 0") == "0");
+  CHECK_EQ(ev(vm, u"function kk(){} Object.getOwnPropertyDescriptor(this, 'kk').configurable"), std::string("true"));
+}
+
+TEST(web_js_apply_reads_an_array_like_with_accessors_through_the_bootstrap) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"function f(a, b){ return a + b } f.apply(null, { get length(){ return 2 }, 0: 1, get 1(){ return 2 } })"), std::string("3"));
+  CHECK_EQ(ev(vm, u"var log = ''; f.apply(null, { get length(){ log += 'L'; return 1 }, get 0(){ log += '0'; return 1 } }); log"), std::string("L0"));
+  // L'aide écrit par %DenseAppend, jamais par [[Put]] : un mutateur d'indice posé sur
+  // Array.prototype n'est pas appelé (discrimination (d) du brief : `a[i] = …` l'appelle).
+  CHECK_EQ(ev(vm, u"var log5 = ''; Object.defineProperty(Object.getPrototypeOf([]), '0', {set: function(v){ log5 += 's' }, configurable: true});"
+                  u" var r = f.apply(null, { get length(){ return 2 }, 0: 1, 1: 2 }) + log5; delete Object.getPrototypeOf([])[0]; r"),
+           std::string("3"));
+  // Hors de l'instruction (le tremplin) : un `apply` déplié par un autre `apply`, et par `call`.
+  CHECK_EQ(ev(vm, u"f.apply.apply(f, [null, { get length(){ return 2 }, 0: 'a', 1: 'b' }])"), std::string("ab"));
+  CHECK_EQ(ev(vm, u"Function.prototype.apply.call(f, null, { length: { valueOf: function(){ return 2 } }, 0: 3, 1: 4 })"), std::string("7"));
+  // La borne du chemin en données (kMaxArgumentsApply) vaut aussi pour l'aide.
+  CHECK_EQ(ev_err(vm, u"f.apply(null, { get length(){ return 1e6 } })").rfind("RangeError", 0), 0u);
 }

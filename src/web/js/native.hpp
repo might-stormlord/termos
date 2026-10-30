@@ -174,6 +174,17 @@ enum class NativeId : uint16_t {
   IntrThrowRangeError,           // %ThrowRangeError(m)
   IntrNewError,                  // %NewError(genre)
   IntrDefineData,                // %DefineData(o, nom, v, drapeaux)
+  // --- 12b : les descripteurs et les habillages ---
+  IntrDefineOwn,                 // %DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable)
+  IntrGetOwnPropDesc,            // %GetOwnPropDesc(O, P)
+  IntrObjectCreate,              // %ObjectCreate(proto)
+  IntrOwnEnumerableKeys,         // %OwnEnumerableKeys(o)
+  IntrRegisterHelper,            // %RegisterHelper(nom, f)
+  IntrDenseAppend,               // %DenseAppend(a, v)
+  IntrStringIndexOf,             // %StringIndexOf(s, t, pos)
+  IntrStringSlice,               // %StringSlice(s, a, b)
+  IntrSplitString,               // %SplitString(s, sep, lim)
+  IntrExpandReplacement,         // %ExpandReplacement(rep, trouve, pos, s)
   kCount
 };
 
@@ -290,6 +301,19 @@ Completion intr_throw_type_error(Vm&, const Value&, const Value*, size_t, Interr
 Completion intr_throw_range_error(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_new_error(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_define_data(Vm&, const Value&, const Value*, size_t, Interrupt&);
+// --- 12b (intr_own_enumerable_keys vit dans natives_object.cpp, à côté de
+// `lister` qu'elle partage avec Object.keys ; les quatre de chaînes dans
+// natives_string.cpp, à côté de la recherche d'indexOf qu'elles partagent) ---
+Completion intr_define_own(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_get_own_prop_desc(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_object_create(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_own_enumerable_keys(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_register_helper(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_dense_append(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_string_index_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_string_slice(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_split_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_expand_replacement(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -484,6 +508,28 @@ inline constexpr NativeEntry kNatives[] = {
   {NativeId::IntrNewError, Porteur::Intrinseque, u"NewError", intr_new_error, nullptr, 1,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrDefineData, Porteur::Intrinseque, u"DefineData", intr_define_data, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- 12b. Aucune conversion : l'amorce passe des valeurs déjà au bon type
+  // (%ToString, `!!`, un littéral) ; un type faux est un défaut de l'amorce, nommé. ---
+  {NativeId::IntrDefineOwn, Porteur::Intrinseque, u"DefineOwn", intr_define_own, nullptr, 9,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrGetOwnPropDesc, Porteur::Intrinseque, u"GetOwnPropDesc", intr_get_own_prop_desc, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrObjectCreate, Porteur::Intrinseque, u"ObjectCreate", intr_object_create, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrOwnEnumerableKeys, Porteur::Intrinseque, u"OwnEnumerableKeys", intr_own_enumerable_keys, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrRegisterHelper, Porteur::Intrinseque, u"RegisterHelper", intr_register_helper, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrDenseAppend, Porteur::Intrinseque, u"DenseAppend", intr_dense_append, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrStringIndexOf, Porteur::Intrinseque, u"StringIndexOf", intr_string_index_of, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrStringSlice, Porteur::Intrinseque, u"StringSlice", intr_string_slice, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrSplitString, Porteur::Intrinseque, u"SplitString", intr_split_string, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrExpandReplacement, Porteur::Intrinseque, u"ExpandReplacement", intr_expand_replacement, nullptr, 4,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);

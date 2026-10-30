@@ -35,6 +35,107 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     if (msg === '') return nom;
     return nom + ': ' + msg;
   }, 0);
+
+  // --- les descripteurs (12b, §12.1 : defineProperty, defineProperties et create
+  // LISENT un objet descripteur dont les champs peuvent être des accesseurs ;
+  // %DefineOwn ne reçoit qu'un descripteur DÉJÀ LU en entier) ---
+
+  // ToPropertyDescriptor (ES5.1 §8.10.5) -- l'ORDRE est celui de la norme :
+  // enumerable, configurable, value, writable, get, set ; chacun HasProperty puis Get.
+  function lireDescripteur(d) {
+    if (!estObjet(d)) %ThrowTypeError('un descripteur de propriété doit être un objet');
+    var champs = 0, enumerable = false, configurable = false, valeur = void 0, ecrivable = false;
+    var getter = void 0, setter = void 0;
+    if ('enumerable' in d) { champs |= 16; enumerable = !!d.enumerable; }
+    if ('configurable' in d) { champs |= 32; configurable = !!d.configurable; }
+    if ('value' in d) { champs |= 1; valeur = d.value; }
+    if ('writable' in d) { champs |= 2; ecrivable = !!d.writable; }
+    if ('get' in d) {
+      champs |= 4; getter = d.get;
+      if (getter !== void 0 && !%IsCallable(getter)) %ThrowTypeError('`get` doit être une fonction');
+    }
+    if ('set' in d) {
+      champs |= 8; setter = d.set;
+      if (setter !== void 0 && !%IsCallable(setter)) %ThrowTypeError('`set` doit être une fonction');
+    }
+    if ((champs & 12) && (champs & 3)) %ThrowTypeError('un descripteur ne peut pas être à la fois de données et d’accesseur');
+    return [champs, valeur, ecrivable, getter, setter, enumerable, configurable];
+  }
+  function definir(O, nom, x) { %DefineOwn(O, nom, x[0], x[1], x[2], x[3], x[4], x[5], x[6]); }
+
+  %Install('ObjectCtor', 'defineProperty', function (O, P, Attributes) {
+    if (!estObjet(O)) %ThrowTypeError('Object.defineProperty exige un objet');
+    var nom = %ToString(P);                      // §15.2.3.6 étape 2, AVANT le descripteur
+    definir(O, nom, lireDescripteur(Attributes));
+    return O;
+  }, 3);
+
+  // §15.2.3.7 : TOUS les descripteurs lus (étape 5), PUIS tous définis (étape 6).
+  function definirPlusieurs(O, Properties) {
+    if (!estObjet(O)) %ThrowTypeError('Object.defineProperties exige un objet');
+    var props = %ToObject(Properties);
+    var noms = %OwnEnumerableKeys(props), lus = [], i;
+    for (i = 0; i < noms.length; i++) %DenseAppend(lus, lireDescripteur(props[noms[i]]));
+    for (i = 0; i < noms.length; i++) definir(O, noms[i], lus[i]);
+    return O;
+  }
+  %Install('ObjectCtor', 'defineProperties', definirPlusieurs, 2);
+
+  %Install('ObjectCtor', 'create', function (O, Properties) {
+    if (!estObjet(O) && O !== null) %ThrowTypeError('Object.create exige un objet ou null');
+    var obj = %ObjectCreate(O);
+    if (Properties !== void 0) definirPlusieurs(obj, Properties);
+    return obj;
+  }, 2);
+
+  // §15.2.3.3 : le TYPE de O (étape 1) AVANT ToString(P) (étape 2) -- d'où
+  // l'habillage (décision contestée n° 2 b).
+  %Install('ObjectCtor', 'getOwnPropertyDescriptor', function (O, P) {
+    if (!estObjet(O)) %ThrowTypeError('Object.getOwnPropertyDescriptor exige un objet');
+    return %GetOwnPropDesc(O, %ToString(P));
+  }, 2);
+
+  // §15.2.4.3
+  %Install('ObjectProto', 'toLocaleString', function () {
+    var O = %ToObject(this), f = O.toString;
+    if (!%IsCallable(f)) %ThrowTypeError('toString n’est pas une fonction');
+    return %Call(f, O);
+  }, 0);
+
+  // L'aide d'`apply` (11d) : CreateListFromArrayLike, en JS parce que `length` et
+  // les indices peuvent être des accesseurs (§12.1, ligne `apply`). ⚠️ 16384 est
+  // Vm::kMaxArgumentsApply (vm.hpp, static_assert) : la borne du chemin en données,
+  // vérifiée AVANT de lire le moindre indice, comme lui.
+  %RegisterHelper('ArrayLikeToDense', function (o) {
+    var n = %ToUint32(o.length), a = [];
+    if (n > 16384) %ThrowRangeError('Function.prototype.apply : trop d’arguments');
+    for (var i = 0; i < n; i++) %DenseAppend(a, o[i]);
+    return a;
+  });
+
+  // §15.5.4.14 : limit converti (étape 5) AVANT separator (étape 8) -- d'où
+  // l'habillage (décision contestée n° 2 c). Un motif : satellite.
+  %Install('StringProto', 'split', function (separator, limit) {
+    var S = %ToString(%CheckCoercible(this));
+    var lim = limit === void 0 ? 4294967295 : %ToUint32(limit);
+    var R = separator === void 0 ? void 0 : %ToString(separator);
+    if (lim === 0) return [];
+    if (separator === void 0) return [S];
+    return %SplitString(S, R, lim);
+  }, 2);
+
+  // §15.5.4.11, forme à CHAÎNE (le satellite ajoutera la forme à motif) : la
+  // PREMIÈRE occurrence ; une fonction de remplacement reçoit (trouvé, position, S).
+  %Install('StringProto', 'replace', function (searchValue, replaceValue) {
+    var S = %ToString(%CheckCoercible(this));
+    var cherche = %ToString(searchValue);
+    var fonction = %IsCallable(replaceValue);
+    var rep = fonction ? replaceValue : %ToString(replaceValue);
+    var pos = %StringIndexOf(S, cherche, 0);
+    if (pos < 0) return S;
+    var r = fonction ? %ToString(%Call(rep, void 0, cherche, pos, S)) : %ExpandReplacement(rep, cherche, pos, S);
+    return %StringSlice(S, 0, pos) + r + %StringSlice(S, pos + cherche.length, S.length);
+  }, 2);
 })();)js";
 }  // namespace
 
