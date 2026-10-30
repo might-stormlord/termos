@@ -264,6 +264,17 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   porteurs_[static_cast<size_t>(Porteur::StringProto)] = intr_.string_proto;
   porteurs_[static_cast<size_t>(Porteur::NumberProto)] = intr_.number_proto;
   porteurs_[static_cast<size_t>(Porteur::BooleanProto)] = intr_.boolean_proto;
+  // `Math` (ES5.1 §15.8) : un objet ordinaire de classe Math, posé sur le global -- inscriptible,
+  // configurable, non énumérable (§15, introduction). Ses fonctions et constantes viennent de l'installateur.
+  {
+    Box* math = heap_.new_box(intr_.object_proto, Value(), BoxClass::Math);
+    Str* nom = heap_.intern(u"Math");
+    if (math == nullptr || nom == nullptr || !global_->add_own(heap_, nom, Value::object(math), kWritable | kConfigurable)) {
+      naufrage_ = true;
+      return;
+    }
+    porteurs_[static_cast<size_t>(Porteur::Math)] = math;
+  }
   if (!installer_natifs()) {
     naufrage_ = true;
     return;
@@ -330,6 +341,13 @@ bool Vm::installer_natifs() {
           !proto->add_own(heap_, atomes_[kConstructor], Value::function(f), kWritable | kConfigurable))
         return false;
     }
+  }
+  // LES CONSTANTES (kConstantes) : après les natifs, quand tous les porteurs existent ; drapeaux 0.
+  for (const Constante& c : kConstantes) {
+    Obj* porteur = porteurs_[static_cast<size_t>(c.porteur)];
+    assert(porteur != nullptr && "une constante sur un porteur absent");
+    Str* nom = heap_.intern(c.nom);
+    if (nom == nullptr || !porteur->add_own(heap_, nom, Value::number(c.valeur), 0)) return false;
   }
   return true;
 }

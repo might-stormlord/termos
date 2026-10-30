@@ -119,6 +119,44 @@ enum class NativeId : uint16_t {
   StringProtoToLocaleUpperCase, // §15.5.4.19 -- alias
   StringProtoTrim,              // §15.5.4.20
   StringProtoSubstr,            // annexe B.2.3
+  // --- 11f : Number, Boolean, Math et les globales (ES5.1 §15.1, §15.6-§15.8) ---
+  Number,                        // §15.7.1.1, §15.7.2.1 -- DÉFINIT NumberCtor
+  NumberProtoToString,           // §15.7.4.2
+  NumberProtoToLocaleString,     // §15.7.4.3
+  NumberProtoValueOf,            // §15.7.4.4
+  NumberProtoToFixed,            // §15.7.4.5 -- receveur contrôlé APRÈS f
+  NumberProtoToExponential,      // §15.7.4.6
+  NumberProtoToPrecision,        // §15.7.4.7
+  Boolean,                       // §15.6.1.1, §15.6.2.1 -- DÉFINIT BooleanCtor
+  BooleanProtoToString,          // §15.6.4.2
+  BooleanProtoValueOf,           // §15.6.4.3
+  MathAbs,                       // §15.8.2.1
+  MathAcos,                      // §15.8.2.2
+  MathAsin,                      // §15.8.2.3
+  MathAtan,                      // §15.8.2.4
+  MathAtan2,                     // §15.8.2.5
+  MathCeil,                      // §15.8.2.6
+  MathCos,                       // §15.8.2.7
+  MathExp,                       // §15.8.2.8
+  MathFloor,                     // §15.8.2.9
+  MathLog,                       // §15.8.2.10
+  MathMax,                       // §15.8.2.11
+  MathMin,                       // §15.8.2.12
+  MathPow,                       // §15.8.2.13
+  MathRound,                     // §15.8.2.15
+  MathSin,                       // §15.8.2.16
+  MathSqrt,                      // §15.8.2.17
+  MathTan,                       // §15.8.2.18
+  ParseInt,                      // §15.1.2.2
+  ParseFloat,                    // §15.1.2.3
+  IsNaN,                         // §15.1.2.4
+  IsFinite,                      // §15.1.2.5
+  DecodeURI,                     // §15.1.3.1
+  DecodeURIComponent,            // §15.1.3.2
+  EncodeURI,                     // §15.1.3.3
+  EncodeURIComponent,            // §15.1.3.4
+  Escape,                        // annexe B.2.1
+  Unescape,                      // annexe B.2.2
   kCount
 };
 
@@ -179,6 +217,47 @@ Completion nat_string_proto_substr(Vm&, const Value&, const Value*, size_t, Inte
 Completion nat_string_proto_to_lower_case(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_to_upper_case(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_trim(Vm&, const Value&, const Value*, size_t, Interrupt&);
+
+// --- 11f ---
+Completion nat_number(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_construct(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_to_locale_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_to_fixed(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_to_exponential(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_number_proto_to_precision(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_boolean(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_boolean_construct(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_boolean_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_boolean_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_abs(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_acos(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_asin(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_atan(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_atan2(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_ceil(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_cos(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_exp(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_floor(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_log(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_max(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_min(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_pow(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_round(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_sin(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_sqrt(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_math_tan(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_parse_int(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_parse_float(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_is_nan(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_is_finite(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_decode_uri(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_decode_uri_component(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_encode_uri(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_encode_uri_component(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_escape(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_unescape(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -268,6 +347,83 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoSubstr, Porteur::StringProto, u"substr", nat_string_proto_substr, nullptr, 2,
    Verif::Aucune, Coerce::ToString, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  // --- 11f. Number : toFixed convertit f AVANT de contrôler le receveur (§15.7.4.5 étapes 1-3), le natif
+  // contrôle donc lui-même ; toExponential et toPrecision contrôlent d'abord (étape 1) : Verif::Nombre.
+  // Math et les globales : un argument undefined n'est pas converti, le natif le lit NaN / "undefined". ---
+  {NativeId::Number, Porteur::Global, u"Number", nat_number, nat_number_construct, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::NumberCtor},
+  {NativeId::NumberProtoToString, Porteur::NumberProto, u"toString", nat_number_proto_to_string, nullptr, 1,
+   Verif::Nombre, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::NumberProtoToLocaleString, Porteur::NumberProto, u"toLocaleString", nat_number_proto_to_locale_string, nullptr, 0,
+   Verif::Nombre, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::NumberProtoValueOf, Porteur::NumberProto, u"valueOf", nat_number_proto_value_of, nullptr, 0,
+   Verif::Nombre, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::NumberProtoToFixed, Porteur::NumberProto, u"toFixed", nat_number_proto_to_fixed, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::NumberProtoToExponential, Porteur::NumberProto, u"toExponential", nat_number_proto_to_exponential, nullptr, 1,
+   Verif::Nombre, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::NumberProtoToPrecision, Porteur::NumberProto, u"toPrecision", nat_number_proto_to_precision, nullptr, 1,
+   Verif::Nombre, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::Boolean, Porteur::Global, u"Boolean", nat_boolean, nat_boolean_construct, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::BooleanCtor},
+  {NativeId::BooleanProtoToString, Porteur::BooleanProto, u"toString", nat_boolean_proto_to_string, nullptr, 0,
+   Verif::Booleen, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::BooleanProtoValueOf, Porteur::BooleanProto, u"valueOf", nat_boolean_proto_value_of, nullptr, 0,
+   Verif::Booleen, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathAbs, Porteur::Math, u"abs", nat_math_abs, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathAcos, Porteur::Math, u"acos", nat_math_acos, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathAsin, Porteur::Math, u"asin", nat_math_asin, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathAtan, Porteur::Math, u"atan", nat_math_atan, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathAtan2, Porteur::Math, u"atan2", nat_math_atan2, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathCeil, Porteur::Math, u"ceil", nat_math_ceil, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathCos, Porteur::Math, u"cos", nat_math_cos, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathExp, Porteur::Math, u"exp", nat_math_exp, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathFloor, Porteur::Math, u"floor", nat_math_floor, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathLog, Porteur::Math, u"log", nat_math_log, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathMax, Porteur::Math, u"max", nat_math_max, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber}, Coerce::ToNumber, true, Porteur::Aucun},
+  {NativeId::MathMin, Porteur::Math, u"min", nat_math_min, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber}, Coerce::ToNumber, true, Porteur::Aucun},
+  {NativeId::MathPow, Porteur::Math, u"pow", nat_math_pow, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathRound, Porteur::Math, u"round", nat_math_round, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathSin, Porteur::Math, u"sin", nat_math_sin, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathSqrt, Porteur::Math, u"sqrt", nat_math_sqrt, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::MathTan, Porteur::Math, u"tan", nat_math_tan, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ParseInt, Porteur::Global, u"parseInt", nat_parse_int, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::ToString, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::ParseFloat, Porteur::Global, u"parseFloat", nat_parse_float, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IsNaN, Porteur::Global, u"isNaN", nat_is_nan, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IsFinite, Porteur::Global, u"isFinite", nat_is_finite, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::DecodeURI, Porteur::Global, u"decodeURI", nat_decode_uri, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::DecodeURIComponent, Porteur::Global, u"decodeURIComponent", nat_decode_uri_component, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::EncodeURI, Porteur::Global, u"encodeURI", nat_encode_uri, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::EncodeURIComponent, Porteur::Global, u"encodeURIComponent", nat_encode_uri_component, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::Escape, Porteur::Global, u"escape", nat_escape, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::Unescape, Porteur::Global, u"unescape", nat_unescape, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
 static_assert(kNativeCount == static_cast<size_t>(NativeId::kCount), "un NativeId sans sa ligne NE COMPILE PAS");
@@ -309,6 +465,26 @@ inline constexpr LienDeConstructeur kLiensDeConstructeurs[] = {
   {Porteur::ObjectCtor, Porteur::ObjectProto},   {Porteur::ArrayCtor, Porteur::ArrayProto},
   {Porteur::StringCtor, Porteur::StringProto},   {Porteur::NumberCtor, Porteur::NumberProto},
   {Porteur::BooleanCtor, Porteur::BooleanProto}, {Porteur::DateCtor, Porteur::DateProto},
+};
+
+// LES CONSTANTES (ES5.1 §15.7.3.2-.6, §15.8.1.1-.8) : des propriétés de DONNÉES aux drapeaux 0 (ni
+// inscriptibles, ni énumérables, ni configurables), posées par l'installateur APRÈS les natifs, quand
+// tous les porteurs existent. Taille déduite (§6.3).
+struct Constante { Porteur porteur; std::u16string_view nom; double valeur; };
+inline constexpr Constante kConstantes[] = {
+  {Porteur::NumberCtor, u"MAX_VALUE", 1.7976931348623157e308},
+  {Porteur::NumberCtor, u"MIN_VALUE", 5e-324},
+  {Porteur::NumberCtor, u"NaN", __builtin_nan("")},
+  {Porteur::NumberCtor, u"NEGATIVE_INFINITY", -__builtin_inf()},
+  {Porteur::NumberCtor, u"POSITIVE_INFINITY", __builtin_inf()},
+  {Porteur::Math, u"E", 2.7182818284590452354},
+  {Porteur::Math, u"LN10", 2.302585092994046},
+  {Porteur::Math, u"LN2", 0.6931471805599453},
+  {Porteur::Math, u"LOG2E", 1.4426950408889634},
+  {Porteur::Math, u"LOG10E", 0.4342944819032518},
+  {Porteur::Math, u"PI", 3.1415926535897932385},
+  {Porteur::Math, u"SQRT1_2", 0.7071067811865476},
+  {Porteur::Math, u"SQRT2", 1.4142135623730951},
 };
 
 // --- les aides des natifs (native.cpp) ------------------------------------------

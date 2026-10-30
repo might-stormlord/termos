@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace sshos::web::js {
@@ -178,6 +180,159 @@ std::u16string nombre_en_base(double d, int radix) {
   } while (entier > 0);
   if (negatif) buf[--ent] = '-';
   return std::u16string(buf + ent, buf + frac);
+}
+
+namespace {
+
+// LES CHIFFRES D'UN NOMBRE x > 0 fini, sans point (d) et l'exposant décimal du premier (e) :
+// x = d[0].d[1]d[2]… × 10^e. `exacts` : l'expansion EXACTE du double (glibc imprime tous les chiffres
+// demandés d'après la valeur binaire exacte, 767 chiffres significatifs au plus -- 800 les contiennent
+// et les complètent de zéros) ; sinon les plus courts qui se relisent (std::to_chars).
+struct Decimal { std::string d; int e = 0; };
+
+Decimal decimal_de(double x, bool exacts) {
+  char buf[1100];
+  const char* fin;
+  if (exacts) {
+    fin = buf + std::snprintf(buf, sizeof buf, "%.800e", x);
+  } else {
+    char* p = std::to_chars(buf, buf + sizeof buf - 1, x, std::chars_format::scientific).ptr;
+    *p = '\0';   // to_chars ne termine pas : atoi lit l'exposant
+    fin = p;
+  }
+  Decimal r;
+  const char* q = buf;
+  for (; q < fin && *q != 'e'; ++q)
+    if (*q != '.') r.d += *q;
+  r.e = std::atoi(q + 1);   // « e+02 », « e-7 » : atoi lit le signe
+  if (!exacts)
+    while (r.d.size() > 1 && r.d.back() == '0') r.d.pop_back();
+  return r;
+}
+
+// Les p premiers chiffres de x.d, arrondis au demi SUPÉRIEUR (la valeur de x.d est exacte : un chiffre
+// suivant >= '5' est au moins la moitié, et exactement la moitié -> le plus grand n). Une retenue qui
+// sort du premier chiffre rend "1000…" et incrémente l'exposant. PRÉCONDITION : p < x.d.size().
+std::string arrondi(const Decimal& x, size_t p, int& e) {
+  std::string r = x.d.substr(0, p);
+  e = x.e;
+  if (x.d[p] < '5') return r;
+  size_t i = p;
+  while (i > 0 && r[i - 1] == '9') r[--i] = '0';
+  if (i == 0) {
+    r.insert(r.begin(), '1');
+    r.pop_back();
+    ++e;
+  } else {
+    ++r[i - 1];
+  }
+  return r;
+}
+
+}  // namespace
+
+std::u16string nombre_fixe(double x, int f) {
+  if (std::fabs(x) >= 1e21) return nombre_en_texte(x);
+  const bool negatif = x < 0;
+  char buf[1250];
+  // 21 chiffres entiers au plus, 1 074 fractionnaires au plus ; 1 100 les contiennent, zéros de fin compris.
+  std::snprintf(buf, sizeof buf, "%.1100f", std::fabs(x));
+  const char* point = std::strchr(buf, '.');
+  std::string chiffres(buf, static_cast<size_t>(point - buf));
+  const char* frac = point + 1;
+  chiffres.append(frac, static_cast<size_t>(f));
+  if (frac[f] >= '5') {
+    size_t i = chiffres.size();
+    while (i > 0 && chiffres[i - 1] == '9') chiffres[--i] = '0';
+    if (i == 0) chiffres.insert(chiffres.begin(), '1');
+    else ++chiffres[i - 1];
+  }
+  const size_t k = chiffres.size();
+  if (f > 0) {
+    if (k <= static_cast<size_t>(f)) chiffres.insert(0, static_cast<size_t>(f) + 1 - k, '0');
+    chiffres.insert(chiffres.size() - static_cast<size_t>(f), 1, '.');
+  }
+  return large((negatif ? "-" : "") + chiffres);
+}
+
+std::u16string nombre_exponentiel(double x, int f) {
+  const bool negatif = x < 0;
+  std::string m;
+  int e = 0;
+  if (x == 0) {
+    m = std::string(static_cast<size_t>(f < 0 ? 1 : f + 1), '0');
+  } else if (f < 0) {
+    const Decimal c = decimal_de(std::fabs(x), false);
+    m = c.d;
+    e = c.e;
+  } else {
+    m = arrondi(decimal_de(std::fabs(x), true), static_cast<size_t>(f) + 1, e);
+  }
+  std::string s = negatif ? "-" : "";
+  s += m[0];
+  if (m.size() > 1) s += "." + m.substr(1);
+  s += e >= 0 ? "e+" : "e-";
+  s += std::to_string(e >= 0 ? e : -e);
+  return large(s);
+}
+
+std::u16string nombre_precision(double x, int p) {
+  const bool negatif = x < 0;
+  std::string m;
+  int e = 0;
+  if (x == 0) m = std::string(static_cast<size_t>(p), '0');
+  else m = arrondi(decimal_de(std::fabs(x), true), static_cast<size_t>(p), e);
+  std::string s = negatif ? "-" : "";
+  if (e < -6 || e >= p) {
+    s += m[0];
+    if (p != 1) s += "." + m.substr(1);
+    s += e >= 0 ? "e+" : "e-";
+    s += std::to_string(e >= 0 ? e : -e);
+  } else if (e == p - 1) {
+    s += m;
+  } else if (e >= 0) {
+    s += m.substr(0, static_cast<size_t>(e) + 1) + "." + m.substr(static_cast<size_t>(e) + 1);
+  } else {
+    s += "0." + std::string(static_cast<size_t>(-(e + 1)), '0') + m;
+  }
+  return large(s);
+}
+
+// parseFloat : StrWhiteSpaceChar*, puis le plus long préfixe de StrDecimalLiteral (§9.3.1) :
+// [+-] (Infinity | chiffres [. chiffres] [e[+-]chiffres] | . chiffres [e…]). Un « e » sans chiffres
+// n'est pas consommé. La relecture est celle de strtod, exacte, sur la tranche ASCII reconnue.
+double prefixe_decimal(std::u16string_view s, size_t& lu) {
+  lu = 0;
+  size_t i = 0;
+  while (i < s.size() && est_blanc(s[i])) ++i;
+  const size_t debut = i;
+  const bool negatif = i < s.size() && s[i] == u'-';
+  if (i < s.size() && (s[i] == u'+' || s[i] == u'-')) ++i;
+  if (s.substr(i, 8) == u"Infinity") {
+    lu = i + 8;
+    return negatif ? -HUGE_VAL : HUGE_VAL;
+  }
+  auto chiffre = [&](size_t j) { return j < s.size() && s[j] >= u'0' && s[j] <= u'9'; };
+  size_t entiers = 0, fraction = 0;
+  while (chiffre(i)) { ++i; ++entiers; }
+  if (i < s.size() && s[i] == u'.') {
+    ++i;
+    while (chiffre(i)) { ++i; ++fraction; }
+  }
+  if (entiers + fraction == 0) return std::nan("");
+  if (i < s.size() && (s[i] == u'e' || s[i] == u'E')) {
+    size_t j = i + 1;
+    if (j < s.size() && (s[j] == u'+' || s[j] == u'-')) ++j;
+    if (chiffre(j)) {
+      while (chiffre(j)) ++j;
+      i = j;
+    }
+  }
+  std::string t;
+  t.reserve(i - debut);
+  for (size_t j = debut; j < i; ++j) t += static_cast<char>(s[j]);
+  lu = i;
+  return std::strtod(t.c_str(), nullptr);
 }
 
 }  // namespace sshos::web::js
