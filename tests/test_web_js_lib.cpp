@@ -625,3 +625,84 @@ TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   CHECK_EQ(ev_err(vm, u"({}).foo()"), std::string("TypeError: `foo` n'est pas une fonction"));
   CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
 }
+
+namespace {
+// UNE AMORCE D'ESSAI, compilée en mode Bootstrap et instanciée par Vm(h, c) :
+// elle expose chaque intrinsèque de 12a qu'aucune intégrée n'appelle encore
+// (12b et la suite le feront) sous un global -- chacune reçoit ainsi son cas.
+constexpr std::u16string_view kAmorceDEssai = uR"js((function () {
+  %Install('Global', 'texte', function (x) { return %ToString(x) }, 1);
+  %Install('Global', 'aNombre', function (x) { return %ToNumber(x) }, 1);
+  %Install('Global', 'aObjet', function (x) { return %ToObject(x) }, 1);
+  %Install('Global', 'aUint32', function (x) { return %ToUint32(x) }, 1);
+  %Install('Global', 'aEntier', function (x) { return %ToInteger(x) }, 1);
+  %Install('Global', 'coercible', function (x) { return %CheckCoercible(x) }, 1);
+  %Install('Global', 'appelable', function (x) { return %IsCallable(x) }, 1);
+  %Install('Global', 'leveRange', function (m) { %ThrowRangeError(m) }, 1);
+  %Install('Global', 'appel', function (f, t, a) { return %Call(f, t, a) }, 3);
+  %Install('Global', 'longueur', function (a, b, c) {}, 0);
+  %InstallCtor('Erreur5', function (a, b) { return %NewError(5) }, 5, 1);
+})();)js";
+}  // namespace
+
+TEST(web_js_each_bootstrap_intrinsic_does_what_its_row_says) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = Compiler::compile(h, kAmorceDEssai, CompileMode::Bootstrap, in, err);
+  if (c == nullptr) std::printf("    amorce d'essai, ligne %u : %s\n", err.line, jstest::en_utf8(err.message).c_str());
+  REQUIRE(c != nullptr);
+  Vm vm(h, c);
+  CHECK_EQ(ev(vm, u"texte() + texte(12) + texte({ toString: function(){ return 'o' } })"), std::string("undefined12o"));
+  CHECK_EQ(ev(vm, u"'' + aNombre() + aNombre('12') + aNombre({ valueOf: function(){ return 3 } })"),
+           std::string("NaN123"));
+  CHECK_EQ(ev(vm, u"typeof aObjet(1) + (aObjet(1) instanceof Object)"), std::string("objecttrue"));
+  CHECK_EQ(ev(vm, u"aObjet(null)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"'' + aUint32(-1) + ',' + aUint32()"), std::string("4294967295,0"));
+  CHECK_EQ(ev(vm, u"'' + aEntier(-3.7) + ',' + aEntier('x') + ',' + aEntier(Infinity) + ',' + (1 / aEntier(-0.5))"),
+           std::string("-3,0,Infinity,-Infinity"));
+  CHECK_EQ(ev(vm, u"coercible(null)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"coercible(void 0)"), std::string("THROW"));
+  CHECK_EQ(ev(vm, u"coercible(5)"), std::string("5"));
+  CHECK_EQ(ev(vm, u"'' + appelable(function(){}) + appelable({}) + appelable(Object)"), std::string("truefalsetrue"));
+  CHECK_EQ(jstest::ev_err(vm, u"leveRange('m')"), std::string("RangeError: m"));
+  // %Call est un appel ORDINAIRE : il ne lit pas Function.prototype.call, qu'un script écrase.
+  CHECK_EQ(ev(vm, u"Function.prototype.call = null; appel(function(a){ return this.k + a }, { k: 1 }, 2)"),
+           std::string("3"));
+  // %Install fixe la `length` (set_own_value) : trois paramètres, longueur 0.
+  CHECK_EQ(ev(vm, u"'' + longueur.length + appel.length"), std::string("03"));
+  // %InstallCtor aussi (deux paramètres, longueur 1), et le lien prototype <-> constructeur.
+  CHECK_EQ(ev(vm, u"var e = new Erreur5(); '' + Erreur5.length + (e instanceof Erreur5) + (e.constructor === Erreur5)"),
+           std::string("1truetrue"));
+  // Non énumérable, configurable (ES5.1 §15, introduction). (`indexOf` des tableaux : 12c.)
+  CHECK_EQ(ev(vm, u"var k = 'aucune'; for (var p in this) if (p === 'texte') k = p; k + ',' + delete longueur"),
+           std::string("aucune,true"));
+}
+
+// UNE AMORCE FAUTIVE EST UN DÉFAUT DE CONSTRUCTION (§12.3) : une intrinsèque
+// inconnue ou d'arité fausse ne compile pas, NOMMÉE ; une amorce qui lève, ou
+// absente, laisse la Vm naufragée -- tout eval() avorte, jamais une rangée de page.
+TEST(web_js_a_faulty_bootstrap_is_a_construction_defect) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  CHECK(Compiler::compile(h, u"%Nope(1)", CompileMode::Bootstrap, in, err) == nullptr);
+  CHECK(jstest::en_utf8(err.message).find("intrinsèque inconnue %Nope") != std::string::npos);
+  CHECK(Compiler::compile(h, u"%ToString(1, 2)", CompileMode::Bootstrap, in, err) == nullptr);
+  CHECK(jstest::en_utf8(err.message).find("%ToString") != std::string::npos);
+  Chunk* c = Compiler::compile(h, u"(function () { %ThrowTypeError('x') })()", CompileMode::Bootstrap, in, err);
+  REQUIRE(c != nullptr);
+  Vm leve(h, c);
+  CHECK_EQ(ev(leve, u"1"), std::string("ABORT"));
+  Vm absente(h, nullptr);
+  CHECK_EQ(ev(absente, u"1"), std::string("ABORT"));
+}
+
+// SANS NOM DANS LA TABLE LATÉRALE, LE MESSAGE DE LA PHASE A : la recherche par pc
+// est EXACTE -- l'entrée d'un appel nommé plus loin ne nomme pas celui-ci.
+TEST(web_js_an_unnamed_call_keeps_the_phase_a_message) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(jstest::ev_err(vm, u"var f; f(); ({}).g()"), std::string("TypeError: undefined n'est pas une fonction"));
+  CHECK_EQ(jstest::ev_err(vm, u"var o = {}; o['k'](); o.k()"), std::string("TypeError: undefined n'est pas une fonction"));
+}
