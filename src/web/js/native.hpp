@@ -196,6 +196,25 @@ enum class NativeId : uint16_t {
   // --- satellite R5 : les formes à motif de String.prototype (habillages de l'amorce) ---
   IntrRegexSearch,               // %RegexSearch(R, S, q, fin) : null ou [début, fin, cap1…] -- lastIndex NI lu NI écrit
   IntrSetLastIndex,              // %SetLastIndex(R, v) : [[Put]](R, "lastIndex", v, true)
+  // --- 12c : Array (natives_intrinsics.cpp ; Array.prototype est en JavaScript, l'amorce) ---
+  Array,                         // §15.4.1-.2 -- DÉFINIT ArrayCtor
+  ArrayIsArray,                  // §15.4.3.2
+  IntrCanPut,                    // %CanPut(o, k) : [[CanPut]] §8.12.4 (+ §15.4.5.1 4.b), pur
+  IntrDeleteOrThrow,             // %DeleteOrThrow(o, k) : [[Delete]](k, true)
+  IntrCreateDataIndex,           // %CreateDataIndex(a, i, v) : un indice d'un RÉSULTAT, sans [[Put]]
+  IntrSetLengthInternal,         // %SetLengthInternal(a, n) : la `length` d'un RÉSULTAT
+  IntrJoinStrings,               // %JoinStrings(parts, sep) : assemblage linéaire
+  IntrClassString,               // %ClassString(o) : le natif d'Object.prototype.toString
+  IntrIsArray,                   // %IsArray(x) : [[Class]] "Array"
+  IntrArrayPushDense,            // %ArrayPushDense(a, v) : vrai ajouté / faux non éligible
+  IntrArrayPopDense,             // %ArrayPopDense(a) : [valeur] / undefined non éligible
+  IntrArrayShiftDense,           // %ArrayShiftDense(a) : [valeur] / undefined
+  IntrArrayUnshiftDense,         // %ArrayUnshiftDense(a, items) : vrai / faux
+  IntrArraySliceDense,           // %ArraySliceDense(a, debut, fin) : tableau / undefined
+  IntrArraySpliceDense,          // %ArraySpliceDense(a, debut, n, items, len) : tableau / undefined
+  IntrArrayReverseDense,         // %ArrayReverseDense(a) : vrai / faux
+  IntrArrayIndexOfDense,         // %ArrayIndexOfDense(a, v, depuis, sens, len) : indice, -1 / -2 non éligible
+  IntrArrayJoinPrimitives,       // %ArrayJoinPrimitives(a, sep, len) : chaîne / undefined
   kCount
 };
 
@@ -334,6 +353,25 @@ Completion intr_regex_exec_raw(Vm&, const Value&, const Value*, size_t, Interrup
 // --- satellite R5 (natives_regexp.cpp) ---
 Completion intr_regex_search(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_set_last_index(Vm&, const Value&, const Value*, size_t, Interrupt&);
+// --- 12c (natives_intrinsics.cpp) ---
+Completion nat_array(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_array_is_array(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_can_put(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_delete_or_throw(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_create_data_index(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_set_length_internal(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_join_strings(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_class_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_is_array(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_push_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_pop_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_shift_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_unshift_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_slice_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_splice_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_reverse_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_index_of_dense(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_array_join_primitives(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -563,6 +601,46 @@ inline constexpr NativeEntry kNatives[] = {
   {NativeId::IntrRegexSearch, Porteur::Intrinseque, u"RegexSearch", intr_regex_search, nullptr, 4,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrSetLastIndex, Porteur::Intrinseque, u"SetLastIndex", intr_set_last_index, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- 12c. `Array` : [[Call]] et [[Construct]] identiques (§15.4.1.1) ; aucun argument converti
+  // (un seul NOMBRE est une longueur, tout le reste des éléments). Les intrinsèques : la clé de
+  // %CanPut et %DeleteOrThrow convertie ToString (un indice nombre, pur) ; les autres reçoivent
+  // des valeurs déjà au bon type, un type faux est un défaut de l'amorce, nommé. ---
+  {NativeId::Array, Porteur::Global, u"Array", nat_array, nat_array, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::ArrayCtor},
+  {NativeId::ArrayIsArray, Porteur::ArrayCtor, u"isArray", nat_array_is_array, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrCanPut, Porteur::Intrinseque, u"CanPut", intr_can_put, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::None, Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrDeleteOrThrow, Porteur::Intrinseque, u"DeleteOrThrow", intr_delete_or_throw, nullptr, 2,
+   Verif::Aucune, Coerce::None, {Coerce::None, Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrCreateDataIndex, Porteur::Intrinseque, u"CreateDataIndex", intr_create_data_index, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrSetLengthInternal, Porteur::Intrinseque, u"SetLengthInternal", intr_set_length_internal, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrJoinStrings, Porteur::Intrinseque, u"JoinStrings", intr_join_strings, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrClassString, Porteur::Intrinseque, u"ClassString", intr_class_string, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrIsArray, Porteur::Intrinseque, u"IsArray", intr_is_array, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayPushDense, Porteur::Intrinseque, u"ArrayPushDense", intr_array_push_dense, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayPopDense, Porteur::Intrinseque, u"ArrayPopDense", intr_array_pop_dense, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayShiftDense, Porteur::Intrinseque, u"ArrayShiftDense", intr_array_shift_dense, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayUnshiftDense, Porteur::Intrinseque, u"ArrayUnshiftDense", intr_array_unshift_dense, nullptr, 2,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArraySliceDense, Porteur::Intrinseque, u"ArraySliceDense", intr_array_slice_dense, nullptr, 3,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArraySpliceDense, Porteur::Intrinseque, u"ArraySpliceDense", intr_array_splice_dense, nullptr, 5,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayReverseDense, Porteur::Intrinseque, u"ArrayReverseDense", intr_array_reverse_dense, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayIndexOfDense, Porteur::Intrinseque, u"ArrayIndexOfDense", intr_array_index_of_dense, nullptr, 5,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrArrayJoinPrimitives, Porteur::Intrinseque, u"ArrayJoinPrimitives", intr_array_join_primitives, nullptr, 3,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);

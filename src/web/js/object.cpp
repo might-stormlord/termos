@@ -222,10 +222,21 @@ bool Obj::reserve_own(Heap& h, size_t n) {
 bool Obj::remove_own(const Str* key) {
   const Property* p = find_own(key);
   if (p == nullptr || (p->flags & kConfigurable) == 0) return false;
+  uint32_t k = 0;
+  const bool indice = parse_array_index(p->key, k);
   Heap::note_write(this);
   props_.erase(props_.begin() + (p - props_.data()));   // ordre d'insertion conservé
   reindex();
+  if (indice) recompter_indices();
   return true;
+}
+
+// has_index_keys() EXACT (m2, revue de 12b) : recalculé sur props_ après un
+// retrait qui a pu ôter la dernière clé d'indice. O(props_) : le même ordre que le
+// reindex() ou l'effacement qui le précède.
+void Obj::recompter_indices() {
+  uint32_t k = 0;
+  indices_ = std::any_of(props_.begin(), props_.end(), [&k](const Property& p) { return parse_array_index(p.key, k); });
 }
 
 bool Arr::put_index(Heap& h, uint32_t i, Value v) {
@@ -236,17 +247,19 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
       return true;
     }
     if (i == dense_.size()) {
-      bool indice_au_dessus = false;
-      for (const Property& p : props_) {
-        uint32_t k = 0;
-        if (parse_array_index(p.key, k) && k >= i) { indice_au_dessus = true; break; }
-      }
-      if (!indice_au_dessus) {
+      if (!has_index_keys()) {
         if (!room_for_one(h, dense_)) return false;
         Heap::note_write(this);
         dense_.push_back(v);
         if (length_ < i + 1) length_ = i + 1;
         return true;
+      }
+      // UNE CLÉ D'INDICE PROPRE EXISTE : la reprise de la queue (ci-dessous), ou la
+      // propriété à clé décimale si la clé i n'est pas une donnée ordinaire.
+      switch (reprendre_la_queue(h, i, v)) {
+        case Reprise::Faite: return true;
+        case Reprise::Tas: return false;
+        case Reprise::Propriete: break;
       }
     }
   }
@@ -356,8 +369,91 @@ bool Arr::set_length(Heap& h, uint32_t n) {
     ++j;
   }
   reindex();
+  if (has_index_keys()) recompter_indices();   // m2 : la troncature a pu ôter la dernière clé d'indice
   length_ = plancher;
   return plancher == n;
+}
+
+bool Arr::splice_dense(Heap& h, uint32_t debut, uint32_t nb, const Value* items, size_t n) {
+  assert(dense_.size() == length_ && debut <= dense_.size() && nb <= dense_.size() - debut);
+  const size_t apres = dense_.size() - nb + n;
+  assert(apres <= 0xFFFFFFFFull && "l'appelant borne la longueur");
+  // ALLOUER D'ABORD (croissance géométrique), ÉCRIRE ENSUITE.
+  if (apres > dense_.capacity() && !reserve_charged(h, dense_, std::max(apres, dense_.capacity() * 2))) return false;
+  Heap::note_write(this);
+  const auto d = dense_.begin() + debut;
+  if (n < nb) {
+    std::copy(items, items + n, d);
+    dense_.erase(d + static_cast<std::ptrdiff_t>(n), d + nb);   // rétrécir garde la capacité
+  } else {
+    std::copy(items, items + nb, d);
+    dense_.insert(d + nb, items + nb, items + n);              // dans la capacité réservée
+  }
+  length_ = static_cast<uint32_t>(apres);
+  return true;
+}
+
+void Arr::reverse_dense() {
+  assert(dense_.size() == length_);
+  Heap::note_write(this);
+  std::reverse(dense_.begin(), dense_.end());
+}
+
+// LA RÉABSORPTION (report de la phase A, registre de la tâche 2 ; tâche 12c). Un
+// ajout en queue (i == dense_.size()) sur un tableau qui porte des clés d'indice
+// propres : `v` va dans la partie dense, puis les propriétés de DONNÉES
+// ORDINAIRES (kDefaultData) de clés i+1, i+2… la rejoignent tant que la suite
+// tient -- seulement sur un tableau extensible. La clé i elle-même, si elle
+// existe : reprise si elle est ordinaire (sa valeur devient `v`), sinon
+// Propriete (l'appelant l'écrit comme avant). UNE passe sur props_ et UN reindex :
+// un tableau rempli à rebours (c[n] … c[0]) se reprend en O(n log n), jamais
+// O(n²) (remove_own en boucle le serait : un effacement et un reindex par clé).
+// ⚠️ ALLOUER D'ABORD : la capacité de dense_ AVANT le premier retrait ; Tas
+// laisse le tableau INTACT. Les propriétés reprises étaient {W, E, C} : la partie
+// dense les porte à l'identique (même valeur, mêmes attributs).
+Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
+  assert(i == dense_.size() && has_index_keys());
+  const size_t n = props_.size();
+  size_t pos_i = n;          // n : la clé i est absente
+  // Les clés de (i, i + n] : une suite reprise ne peut pas être plus longue que props_.
+  std::vector<std::pair<uint32_t, uint32_t>> suite;   // TEMPORAIRE de l'opération, non chargé (comme les clés de remove_index)
+  for (size_t j = 0; j < n; ++j) {
+    uint32_t k = 0;
+    if (!parse_array_index(props_[j].key, k)) continue;
+    if (k == i) pos_i = j;
+    else if (k > i && k - i <= n) suite.emplace_back(k, static_cast<uint32_t>(j));
+  }
+  const auto ordinaire = [](const Property& p) { return p.flags == kDefaultData; };
+  if (pos_i < n && !(extensible() && ordinaire(props_[pos_i]))) return Reprise::Propriete;
+  size_t m = 0;
+  if (extensible()) {
+    std::sort(suite.begin(), suite.end());
+    while (m < suite.size() && suite[m].first == i + 1 + m && ordinaire(props_[suite[m].second])) ++m;
+  }
+  // ALLOUER D'ABORD : la place de v et des m reprises (croissance géométrique).
+  const size_t voulu = dense_.size() + 1 + m;
+  if (voulu > dense_.capacity() && !reserve_charged(h, dense_, std::max({voulu, dense_.capacity() * 2, size_t{4}})))
+    return Reprise::Tas;
+  std::vector<bool> otee;   // TEMPORAIRE, non chargé
+  if (pos_i < n || m > 0) {
+    otee.assign(n, false);
+    if (pos_i < n) otee[pos_i] = true;
+    for (size_t r = 0; r < m; ++r) otee[suite[r].second] = true;
+  }
+  // ÉCRIRE ENSUITE : plus rien n'alloue (rétrécir props_ garde sa capacité).
+  Heap::note_write(this);
+  dense_.push_back(v);
+  for (size_t r = 0; r < m; ++r) dense_.push_back(props_[suite[r].second].value);
+  if (!otee.empty()) {
+    size_t w = 0;
+    for (size_t j = 0; j < n; ++j)
+      if (!otee[j]) props_[w++] = props_[j];   // ordre d'insertion conservé
+    props_.resize(w);
+    reindex();
+    recompter_indices();   // m2 : la reprise a pu ôter la dernière clé d'indice
+  }
+  if (length_ < i + 1) length_ = i + 1;
+  return Reprise::Faite;
 }
 
 }  // namespace sshos::web::js

@@ -259,6 +259,321 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     %DenseAppend(A, %StringSlice(S, p, s));
     return A;
   }
+
+  // --- Array.prototype (12c ; ES5.1 §15.4.4) -- TOUT en JavaScript (R5) : ces
+  // méthodes font des [[Get]]/[[Put]] GÉNÉRIQUES (un accesseur d'indice, un
+  // mutateur hérité, la `length` d'un objet quelconque exécutent du code). Les
+  // %Array…Dense sont des CHEMINS RAPIDES : ils rendent « non éligible » quand le
+  // receveur n'est pas un tableau dense simple, et l'algorithme de la norme suit.
+  // ⚠️ L'AMORCE NE PASSE JAMAIS PAR Array.prototype : ses listes internes
+  // s'écrivent par %DenseAppend (ou dans leur partie dense pré-remplie), ses
+  // RÉSULTATS par %CreateDataIndex (§15.4.4 : [[DefineOwnProperty]], jamais
+  // [[Put]]), et elle ne lit d'une liste interne que des indices présents.
+
+  // [[Put]](k, v, true) : ES5.1 écrit avec Throw = true dans les intégrées. Le
+  // non-strict de la machine IGNORERAIT un refus : on le teste d'abord (%CanPut,
+  // pur), puis l'écriture -- qui peut appeler un mutateur. Rien ne tourne entre les deux.
+  function ecrire(o, k, v) {
+    if (!%CanPut(o, k)) %ThrowTypeError('écriture refusée : ' + %ToString(k));
+    o[k] = v;
+  }
+  function supprimer(o, k) { %DeleteOrThrow(o, k); }
+  // Un indice RELATIF (slice, splice : « If relativeStart is negative… ») borné à [0, len].
+  function borner(rel, len) { return rel < 0 ? (len + rel > 0 ? len + rel : 0) : (rel < len ? rel : len); }
+
+  // §15.4.4.2
+  %Install('ArrayProto', 'toString', function () {
+    var array = %ToObject(this), func = array.join;
+    if (!%IsCallable(func)) return %ClassString(array);
+    return %Call(func, array);
+  }, 0);
+
+  // §15.4.4.3 (R = ToString de l'appel : la concaténation de l'étape 10.d).
+  %Install('ArrayProto', 'toLocaleString', function () {
+    var array = %ToObject(this), len = %ToUint32(array.length), morceaux = [], k, e, o, f;
+    for (k = 0; k < len; k++) {
+      e = array[k];
+      if (e === void 0 || e === null) { %DenseAppend(morceaux, ''); continue; }
+      o = %ToObject(e);
+      f = o.toLocaleString;
+      if (!%IsCallable(f)) %ThrowTypeError('toLocaleString n’est pas une fonction');
+      %DenseAppend(morceaux, %ToString(%Call(f, o)));
+    }
+    return %JoinStrings(morceaux, ',');
+  }, 0);
+
+  // §15.4.4.4. La `length` finale est n (celle de node : `[,].concat()` vaut 1).
+  %Install('ArrayProto', 'concat', function () {
+    var O = %ToObject(this), A = [], n = 0, i = -1, E = O, k, len;
+    for (;;) {
+      if (%IsArray(E)) {
+        len = E.length;                      // la `length` d'un Arr : une donnée, pure
+        for (k = 0; k < len; k++, n++) if (k in E) %CreateDataIndex(A, n, E[k]);
+      } else {
+        %CreateDataIndex(A, n, E);
+        n++;
+      }
+      if (++i >= arguments.length) break;
+      E = arguments[i];
+    }
+    %SetLengthInternal(A, n);
+    return A;
+  }, 1);
+
+  // §15.4.4.5. ⚠️ JAMAIS `r = r + sep + x` en boucle : chaque concaténation
+  // recopie -- cent mille éléments feraient ~5·10⁹ unités copiées. Les morceaux
+  // dans une liste, un seul assemblage linéaire (%JoinStrings). `len` (étape 2)
+  // est lue AVANT ToString(separator) (étape 4) : le chemin rapide la reçoit.
+  %Install('ArrayProto', 'join', function (separator) {
+    var O = %ToObject(this), len = %ToUint32(O.length);
+    var sep = separator === void 0 ? ',' : %ToString(separator);
+    var rapide = %ArrayJoinPrimitives(O, sep, len);
+    if (rapide !== void 0) return rapide;
+    var morceaux = [];
+    for (var i = 0; i < len; i++) {
+      var e = O[i];
+      %DenseAppend(morceaux, e === void 0 || e === null ? '' : %ToString(e));
+    }
+    return %JoinStrings(morceaux, sep);
+  }, 1);
+
+  // §15.4.4.6
+  %Install('ArrayProto', 'pop', function () {
+    var O = %ToObject(this), r = %ArrayPopDense(O);
+    if (r !== void 0) return r[0];
+    var len = %ToUint32(O.length);
+    if (len === 0) { ecrire(O, 'length', 0); return void 0; }
+    var element = O[len - 1];
+    supprimer(O, len - 1);
+    ecrire(O, 'length', len - 1);
+    return element;
+  }, 0);
+
+  // §15.4.4.7
+  %Install('ArrayProto', 'push', function () {
+    var O = %ToObject(this), n = arguments.length, i;
+    if (n === 1 && %ArrayPushDense(O, arguments[0])) return O.length;   // le chemin rapide
+    var len = %ToUint32(O.length);
+    for (i = 0; i < n; i++) { ecrire(O, len, arguments[i]); len++; }
+    ecrire(O, 'length', len);
+    return len;
+  }, 1);
+
+  // §15.4.4.8 : DANS CET ORDRE, Get(lower), Get(upper), HasProperty(lower), HasProperty(upper).
+  %Install('ArrayProto', 'reverse', function () {
+    var O = %ToObject(this);
+    if (%ArrayReverseDense(O)) return O;
+    var len = %ToUint32(O.length), middle = (len - len % 2) / 2, lower, upper, lv, uv, le, ue;
+    for (lower = 0; lower !== middle; lower++) {
+      upper = len - lower - 1;
+      lv = O[lower]; uv = O[upper];
+      le = lower in O; ue = upper in O;
+      if (le && ue) { ecrire(O, lower, uv); ecrire(O, upper, lv); }
+      else if (ue) { ecrire(O, lower, uv); supprimer(O, upper); }
+      else if (le) { supprimer(O, lower); ecrire(O, upper, lv); }
+    }
+    return O;
+  }, 0);
+
+  // §15.4.4.9
+  %Install('ArrayProto', 'shift', function () {
+    var O = %ToObject(this), r = %ArrayShiftDense(O);
+    if (r !== void 0) return r[0];
+    var len = %ToUint32(O.length), k;
+    if (len === 0) { ecrire(O, 'length', 0); return void 0; }
+    var first = O[0];
+    for (k = 1; k < len; k++) {
+      if (k in O) ecrire(O, k - 1, O[k]);
+      else supprimer(O, k - 1);
+    }
+    supprimer(O, len - 1);
+    ecrire(O, 'length', len - 1);
+    return first;
+  }, 0);
+
+  // §15.4.4.10 (et la `length` finale, comme node : `[1, ,].slice(0)` vaut 2).
+  %Install('ArrayProto', 'slice', function (start, end) {
+    var O = %ToObject(this), len = %ToUint32(O.length);
+    var k = borner(%ToInteger(start), len);
+    var fin = borner(end === void 0 ? len : %ToInteger(end), len);
+    var r = %ArraySliceDense(O, k, fin > k ? fin : k);
+    if (r !== void 0) return r;
+    var A = [], n = 0;
+    for (; k < fin; k++, n++) if (k in O) %CreateDataIndex(A, n, O[k]);
+    %SetLengthInternal(A, n);
+    return A;
+  }, 2);
+
+  // §15.4.4.11 : un TRI FUSION ascendant (stable, O(n log n), aucune récursion),
+  // les `undefined` puis les trous À LA FIN (étapes du SortCompare).
+  function comparer(x, y, f) {
+    if (f !== void 0) { var r = %ToNumber(%Call(f, void 0, x, y)); return r !== r ? 0 : r; }
+    var xs = %ToString(x), ys = %ToString(y);
+    return xs < ys ? -1 : (xs > ys ? 1 : 0);
+  }
+  %Install('ArrayProto', 'sort', function (comparefn) {
+    var O = %ToObject(this), len = %ToUint32(O.length), i, k;
+    if (comparefn !== void 0 && !%IsCallable(comparefn)) %ThrowTypeError('Array.prototype.sort : la comparaison doit être une fonction');
+    var vals = [], tmp = [], indefinis = 0;
+    for (i = 0; i < len; i++) {
+      if (i in O) { var v = O[i]; if (v === void 0) indefinis++; else %DenseAppend(vals, v); }
+    }
+    var n = vals.length, larg, g, m, d, a, b, j, x;
+    for (i = 0; i < n; i++) %DenseAppend(tmp, void 0);
+    for (larg = 1; larg < n; larg *= 2) {
+      for (g = 0; g < n; g += 2 * larg) {
+        m = g + larg < n ? g + larg : n;
+        d = g + 2 * larg < n ? g + 2 * larg : n;
+        a = g; b = m; j = g;
+        while (a < m && b < d) {
+          if (comparer(vals[b], vals[a], comparefn) < 0) tmp[j++] = vals[b++];   // strict : STABLE
+          else tmp[j++] = vals[a++];
+        }
+        while (a < m) tmp[j++] = vals[a++];
+        while (b < d) tmp[j++] = vals[b++];
+      }
+      x = vals; vals = tmp; tmp = x;
+    }
+    for (i = 0; i < n; i++) ecrire(O, i, vals[i]);
+    for (k = 0; k < indefinis; k++, i++) ecrire(O, i, void 0);
+    for (; i < len; i++) if (i in O) supprimer(O, i);
+    return O;
+  }, 1);
+
+  // §15.4.4.12. ⚠️ ÉCART À LA LETTRE D'ES5.1, délibéré : `splice(start)` SANS
+  // deleteCount retire jusqu'à la fin (ES5.1 ferait ToInteger(undefined) = 0 et
+  // ne retirerait rien) -- le comportement de TOUS les navigateurs, qu'ES2015 a
+  // écrit ; `splice()` sans argument ne retire rien. La `length` du résultat est
+  // actualDeleteCount (node).
+  %Install('ArrayProto', 'splice', function (start, deleteCount) {
+    var O = %ToObject(this), len = %ToUint32(O.length), argc = arguments.length;
+    var debut = borner(%ToInteger(start), len), nb;
+    if (argc === 0) nb = 0;
+    else if (argc === 1) nb = len - debut;
+    else { nb = %ToInteger(deleteCount); nb = nb < 0 ? 0 : (nb < len - debut ? nb : len - debut); }
+    var items = [], k, n;
+    for (k = 2; k < argc; k++) %DenseAppend(items, arguments[k]);
+    var r = %ArraySpliceDense(O, debut, nb, items, len);
+    if (r !== void 0) return r;
+    var A = [];
+    for (k = 0; k < nb; k++) if (debut + k in O) %CreateDataIndex(A, k, O[debut + k]);
+    %SetLengthInternal(A, nb);
+    n = items.length;
+    if (n < nb) {
+      for (k = debut; k < len - nb; k++) {
+        if (k + nb in O) ecrire(O, k + n, O[k + nb]);
+        else supprimer(O, k + n);
+      }
+      for (k = len; k > len - nb + n; k--) supprimer(O, k - 1);
+    } else if (n > nb) {
+      for (k = len - nb; k > debut; k--) {
+        if (k + nb - 1 in O) ecrire(O, k + n - 1, O[k + nb - 1]);
+        else supprimer(O, k + n - 1);
+      }
+    }
+    for (k = 0; k < n; k++) ecrire(O, debut + k, items[k]);
+    ecrire(O, 'length', len - nb + n);
+    return A;
+  }, 2);
+
+  // §15.4.4.13
+  %Install('ArrayProto', 'unshift', function () {
+    var O = %ToObject(this), argc = arguments.length, items = [], k;
+    for (k = 0; k < argc; k++) %DenseAppend(items, arguments[k]);
+    if (%ArrayUnshiftDense(O, items)) return O.length;
+    var len = %ToUint32(O.length);
+    for (k = len; k > 0; k--) {
+      if (k - 1 in O) ecrire(O, k + argc - 1, O[k - 1]);
+      else supprimer(O, k + argc - 1);
+    }
+    for (k = 0; k < argc; k++) ecrire(O, k, items[k]);
+    ecrire(O, 'length', len + argc);
+    return len + argc;
+  }, 1);
+
+  // §15.4.4.14-.15 : `len` lue AVANT ToInteger(fromIndex), qui peut exécuter du
+  // JavaScript ; le chemin rapide ne cherche pas au-delà.
+  %Install('ArrayProto', 'indexOf', function (searchElement) {
+    var O = %ToObject(this), len = %ToUint32(O.length), n, k, r;
+    if (len === 0) return -1;
+    n = arguments.length > 1 ? %ToInteger(arguments[1]) : 0;
+    if (n >= len) return -1;
+    k = n >= 0 ? n : (len + n > 0 ? len + n : 0);
+    r = %ArrayIndexOfDense(O, searchElement, k, 1, len);
+    if (r !== -2) return r;
+    for (; k < len; k++) if (k in O && O[k] === searchElement) return k;
+    return -1;
+  }, 1);
+  %Install('ArrayProto', 'lastIndexOf', function (searchElement) {
+    var O = %ToObject(this), len = %ToUint32(O.length), n, k, r;
+    if (len === 0) return -1;
+    n = arguments.length > 1 ? %ToInteger(arguments[1]) : len - 1;
+    k = n >= 0 ? (n < len - 1 ? n : len - 1) : len + n;
+    r = %ArrayIndexOfDense(O, searchElement, k, -1, len);
+    if (r !== -2) return r;
+    for (; k >= 0; k--) if (k in O && O[k] === searchElement) return k;
+    return -1;
+  }, 1);
+
+  // §15.4.4.16-.20 : `len` lue, PUIS le contrôle de callbackfn (étapes 2-4) ; les
+  // trous sautés ([[HasProperty]] à chaque tour : un rappel qui supprime est vu).
+  function rappelable(f, nom) {
+    if (!%IsCallable(f)) %ThrowTypeError('Array.prototype.' + nom + ' : le rappel doit être une fonction');
+  }
+  %Install('ArrayProto', 'every', function (callbackfn, thisArg) {
+    var O = %ToObject(this), len = %ToUint32(O.length), k;
+    rappelable(callbackfn, 'every');
+    for (k = 0; k < len; k++) if (k in O && !%Call(callbackfn, thisArg, O[k], k, O)) return false;
+    return true;
+  }, 1);
+  %Install('ArrayProto', 'some', function (callbackfn, thisArg) {
+    var O = %ToObject(this), len = %ToUint32(O.length), k;
+    rappelable(callbackfn, 'some');
+    for (k = 0; k < len; k++) if (k in O && %Call(callbackfn, thisArg, O[k], k, O)) return true;
+    return false;
+  }, 1);
+  %Install('ArrayProto', 'forEach', function (callbackfn, thisArg) {
+    var O = %ToObject(this), len = %ToUint32(O.length), k;
+    rappelable(callbackfn, 'forEach');
+    for (k = 0; k < len; k++) if (k in O) %Call(callbackfn, thisArg, O[k], k, O);
+  }, 1);
+  %Install('ArrayProto', 'map', function (callbackfn, thisArg) {
+    var O = %ToObject(this), len = %ToUint32(O.length), k, A = [];
+    rappelable(callbackfn, 'map');
+    %SetLengthInternal(A, len);            // « new Array(len) » (étape 6)
+    for (k = 0; k < len; k++) if (k in O) %CreateDataIndex(A, k, %Call(callbackfn, thisArg, O[k], k, O));
+    return A;
+  }, 1);
+  %Install('ArrayProto', 'filter', function (callbackfn, thisArg) {
+    var O = %ToObject(this), len = %ToUint32(O.length), k, v, A = [], to = 0;
+    rappelable(callbackfn, 'filter');
+    for (k = 0; k < len; k++) {
+      if (k in O) {
+        v = O[k];
+        if (%Call(callbackfn, thisArg, v, k, O)) %CreateDataIndex(A, to++, v);
+      }
+    }
+    return A;
+  }, 1);
+
+  // §15.4.4.21-.22 : sans valeur initiale, la première case PRÉSENTE ; aucune -> TypeError.
+  function reduire(O, callbackfn, argc, initiale, sens, nom) {
+    var len = %ToUint32(O.length), k = sens > 0 ? 0 : len - 1, acc, trouve = false;
+    rappelable(callbackfn, nom);
+    if (argc >= 2) acc = initiale;
+    else {
+      for (; !trouve && k >= 0 && k < len; k += sens) if (k in O) { acc = O[k]; trouve = true; }
+      if (!trouve) %ThrowTypeError('Array.prototype.' + nom + ' : tableau vide sans valeur initiale');
+    }
+    for (; k >= 0 && k < len; k += sens) if (k in O) acc = %Call(callbackfn, void 0, acc, O[k], k, O);
+    return acc;
+  }
+  %Install('ArrayProto', 'reduce', function (callbackfn, initialValue) {
+    return reduire(%ToObject(this), callbackfn, arguments.length, initialValue, 1, 'reduce');
+  }, 1);
+  %Install('ArrayProto', 'reduceRight', function (callbackfn, initialValue) {
+    return reduire(%ToObject(this), callbackfn, arguments.length, initialValue, -1, 'reduceRight');
+  }, 1);
 })();)js";
 }  // namespace
 

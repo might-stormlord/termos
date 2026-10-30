@@ -82,9 +82,11 @@ class Obj : public Cell {
   // ⚠️ Le vecteur rendu est un TEMPORAIRE de l'opération, non chargé (comme les
   // clés de remove_index) : borné par kMaxOwnProperties.
   [[nodiscard]] std::vector<uint32_t> own_keys_in_order(size_t& nb_indices) const;
-  // UNE CLÉ D'INDICE A ÉTÉ POSÉE UN JOUR sur cet objet (inserer() la relève --
-  // push_property ET reinserer, dont despecialiser ; jamais remise à faux :
-  // CONSERVATEUR). Le chemin rapide d'ajout d'op_elem et celui d'ecrire()
+  // props_ PORTE UNE CLÉ D'INDICE (inserer() la relève -- push_property ET
+  // reinserer, dont despecialiser ; remove_own, Arr::set_length et la réabsorption
+  // la remettent à faux quand la DERNIÈRE s'en va : EXACT depuis 12c, m2 de la
+  // revue de 12b -- un tableau qui a porté une clé d'indice retrouve le chemin
+  // rapide une fois vidé). Le chemin rapide d'ajout d'op_elem et celui d'ecrire()
   // l'exigent FAUX sur chaque objet de la chaîne de prototypes : ES5.1 §8.12.5
   // consulte [[GetProperty]] sur TOUTE la chaîne -- un mutateur d'indice posé sur
   // Array.prototype doit être appelé (décision contestée n° 4). Les indices
@@ -112,6 +114,9 @@ class Obj : public Cell {
   // forme. ⚠️ PROTÉGÉ et non privé (le brief le voulait privé) : ses deux
   // appelants sont des membres d'Arr, la classe dérivée.
   [[nodiscard]] bool reinserer(Heap& h, Str* key, Value v, uint8_t flags);
+  // has_index_keys() recalculé sur props_ (m2) : après un retrait qui a pu ôter
+  // la dernière clé d'indice (remove_own, Arr::set_length). O(props_).
+  void recompter_indices();
   std::vector<Property> props_;
   std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
 
@@ -142,7 +147,9 @@ class Arr final : public Obj {
   [[nodiscard]] uint32_t length() const { return length_; }
   [[nodiscard]] std::vector<Value>& dense() { return dense_; }
   [[nodiscard]] const std::vector<Value>& dense() const { return dense_; }
-  // Écrit l'indice i ; rend faux au plafond. Maintient length_.
+  // Écrit l'indice i ; rend faux au plafond. Maintient length_. Un ajout en
+  // queue (i == dense().size()) REPREND dans la partie dense la suite des
+  // propriétés ordinaires de clés i+1, i+2… (12c, reprendre_la_queue).
   [[nodiscard]] bool put_index(Heap& h, uint32_t i, Value v);
   // `a.length = n` : tronque (partie dense ET propriétés indicées >= n).
   [[nodiscard]] bool set_length(Heap& h, uint32_t n);
@@ -165,9 +172,20 @@ class Arr final : public Obj {
   // exactement comme remove_index. O(size - depuis) en une instruction :
   // EXCEPTION NOMMÉE au §15.2, comme remove_index.
   [[nodiscard]] bool despecialiser(Heap& h, uint32_t depuis);
+  // LES CHEMINS RAPIDES DENSES d'Array.prototype (12c, natives_intrinsics.cpp).
+  // PRÉCONDITION : dense().size() == length() (aucune clé d'indice propre). Les
+  // `nb` cases [debut, debut + nb) sont remplacées par `items[0..n)` ; length()
+  // suit. Faux au plafond du tas -- le tableau INTACT (la capacité réservée avant
+  // la première écriture). O(size) en une instruction, comme remove_index :
+  // EXCEPTION NOMMÉE au §15.2. `items` ne pointe pas dans ce tableau.
+  [[nodiscard]] bool splice_dense(Heap& h, uint32_t debut, uint32_t nb, const Value* items, size_t n);
+  void reverse_dense();   // PRÉCONDITION de splice_dense ; compte l'époque
 
  private:
   friend class Heap;
+  enum class Reprise : uint8_t { Faite, Tas, Propriete };
+  // put_index, ajout en queue avec des clés d'indice propres (object.cpp).
+  [[nodiscard]] Reprise reprendre_la_queue(Heap& h, uint32_t i, Value v);
   explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}
   ~Arr() = default;   // privé : seul Heap détruit
   std::vector<Value> dense_;

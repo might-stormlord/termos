@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "web/js/native.hpp"
 #include "web/js/number.hpp"
@@ -565,10 +567,20 @@ Completion definir_dans_tableau(Vm& vm, Arr* a, Str* cle, const Descripteur& d) 
     if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
     if (v == Verdict::Rien) return native_value(Value::undefined());
     if (i < a->dense().size()) {
-      // UNE CASE DENSE : elle devient une propriété ordinaire -- et toute la queue
-      // avec elle (despecialiser : SANS trou ; ses clés et ses réserves AVANT la
-      // première copie, le tableau INTACT sur un refus). La propriété est alors
-      // réelle et configurable : la règle générale l'écrit sans allouer.
+      // UNE CASE DENSE dont le RÉSULTAT reste une donnée ordinaire {W, E, C} (m3,
+      // revue de 12b : `defineProperty(a, i, {value: x})`) : la valeur s'écrit en
+      // place, la case reste dense -- put_index sous dense().size() n'alloue pas.
+      const Resultat ordinaire = appliquer(c, d);
+      if (!ordinaire.accesseur && ordinaire.drapeaux == kDefaultData) {
+        const bool ok = a->put_index(h, i, ordinaire.valeur);
+        assert(ok);
+        (void)ok;
+        return native_value(Value::undefined());
+      }
+      // SINON elle devient une propriété ordinaire -- et toute la queue avec elle
+      // (despecialiser : SANS trou ; ses clés et ses réserves AVANT la première
+      // copie, le tableau INTACT sur un refus). La propriété est alors réelle et
+      // configurable : la règle générale l'écrit sans allouer.
       if (!a->despecialiser(h, i)) return native_heap_refusal();
       const Actuelle reelle = propre(vm, a, cle);
       assert(reelle.prop != nullptr);
@@ -674,6 +686,375 @@ Completion intr_dense_append(Vm& vm, const Value&, const Value* argv, size_t arg
     return defaut(vm, u"%DenseAppend : un tableau qui n'est pas une liste dense");
   if (!t->put_index(vm.heap(), static_cast<uint32_t>(t->dense().size()), arg(argv, argc, 1))) return native_heap_refusal();
   return native_value(Value::undefined());
+}
+
+
+// --- 12c : Array (ES5.1 §15.4) -- le constructeur, isArray, et les intrinsèques
+// d'Array.prototype (l'amorce, builtins_boot.cpp) --------------------------------
+//
+// ⚠️ LES CHEMINS RAPIDES DENSES rendent « non éligible » (faux, undefined, −2)
+// quand le receveur n'est pas assez simple : l'amorce retombe alors sur
+// l'algorithme de la norme, en JavaScript. Ils ne lisent QUE la partie dense
+// (des données ordinaires par construction : gel, scellement, defineProperty
+// non ordinaire la dé-spécialisent) et `length` -- jamais une propriété qui peut
+// être un accesseur.
+
+namespace {
+
+Arr* comme_tableau(const Value& v) {
+  return v.is_object() && v.as_obj()->cell_kind() == CellKind::Arr ? static_cast<Arr*>(v.as_obj()) : nullptr;
+}
+
+// LISIBLE EN DENSE : chaque indice < length est une donnée ordinaire de la partie
+// dense. Alors [[HasProperty]] et [[Get]] de ces indices ne consultent JAMAIS la
+// chaîne de prototypes, et ne peuvent exécuter aucun JavaScript : indexOf, join
+// et slice le lisent directement, même gelé ou avec un accesseur hérité.
+// dense().size() == length() IMPLIQUE l'absence de clé d'indice propre : une telle
+// clé est >= dense().size() (put_index, remove_index) et < length() (set_length,
+// put_index) -- l'assert le tient.
+bool tableau_dense_lisible(const Arr* a) {
+  if (a->dense().size() != a->length()) return false;
+  assert(!a->has_index_keys() && "une clé d'indice propre sous length() hors de la partie dense");
+  return true;
+}
+
+// « DENSE SIMPLE » (12c) : lisible en dense, ET une écriture d'indice ou de
+// `length` s'y fait par le chemin de données -- extensible (un ajout d'indice est
+// une création, §8.12.5 étape 6), `length` inscriptible (§15.4.5.1 3 et 4.b), et
+// AUCUNE clé d'indice sur la chaîne de prototypes (§8.12.4 étapes 3-8 : un
+// mutateur d'indice hérité doit être appelé, une donnée héritée non inscriptible
+// doit bloquer -- Review Focus n° 2).
+// ⚠️ DEUX TERMES de chaine_porte_un_indice (vm.cpp) NE SONT PAS REPRIS, jugés non
+// observables ici : (1) la partie DENSE d'un prototype Arr -- ce sont des données
+// INSCRIPTIBLES ordinaires, et [[Put]] sur un indice hérité ainsi crée la même
+// propriété propre que le chemin de données ; (2) les unités d'une Box String --
+// la chaîne d'un Arr est TOUJOURS Array.prototype (un Arr) puis Object.prototype
+// (un objet ordinaire) : Heap::new_array ne reçoit qu'intrinsics().array_proto et
+// aucun mutateur de prototype n'existe (R7).
+bool tableau_dense_simple(const Arr* a) {
+  if (!a->extensible() || !a->length_writable() || !tableau_dense_lisible(a)) return false;
+  for (const Obj* p = a->prototype(); p != nullptr; p = p->prototype())
+    if (p->has_index_keys()) return false;
+  return true;
+}
+
+// Un entier positif, < 2^32 (un indice, une longueur), passé par l'amorce.
+bool entier_u32(const Value& v, uint32_t& out) {
+  if (!v.is_number()) return false;
+  const double d = v.as_number();
+  if (!(d >= 0 && d <= 4294967295.0) || d != std::floor(d)) return false;
+  out = static_cast<uint32_t>(d);
+  return true;
+}
+
+// UN NOUVEAU TABLEAU de prototype Array.prototype, ses `n` premiers éléments
+// copiés de `src` (une capacité RÉSERVÉE d'un coup) -- poll toutes les 1 024
+// cases : Interrupted ne laisse qu'un déchet, aucun objet préexistant n'est écrit.
+Completion copie_dense(Vm& vm, Interrupt& in, const Value* src, size_t n) {
+  Heap& h = vm.heap();
+  Arr* r = h.new_array(vm.intrinsics().array_proto);
+  if (r == nullptr) return native_heap_refusal();
+  for (size_t k = 0; k < n; ++k) {
+    if ((k & 1023) == 1023) {
+      in.poll();
+      if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+    }
+    if (!r->put_index(h, static_cast<uint32_t>(k), src[k])) return native_heap_refusal();
+  }
+  return native_value(Value::object(r));
+}
+
+// L'ASSEMBLAGE LINÉAIRE de join (§15.4.4.5) : chaque élément est une PRIMITIVE
+// (undefined et null -> "", ES5.1 étapes 7-8 et 10.c), séparés par `sep`. Une
+// seule allocation de chaîne, à la fin ; la longueur bornée par Str::kMaxLength
+// (RangeError) AVANT chaque ajout. Poll toutes les 1 024 cases (un ajout est une
+// copie bornée par kMaxLength) : rien n'est écrit avant la fin.
+Completion assembler(Vm& vm, Interrupt& in, const std::vector<Value>& elems, const Str* sep) {
+  std::u16string r;
+  for (size_t k = 0; k < elems.size(); ++k) {
+    if ((k & 1023) == 1023) {
+      in.poll();
+      if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+    }
+    const Value& e = elems[k];
+    std::u16string nombre;
+    std::u16string_view morceau;
+    switch (e.js_type()) {
+      case Type::Undefined: case Type::Null: break;
+      case Type::Bool: morceau = e.as_bool() ? u"true" : u"false"; break;
+      case Type::Number: nombre = nombre_en_texte(e.as_number()); morceau = nombre; break;
+      case Type::String: morceau = e.as_str()->view(); break;
+      case Type::Object: case Type::Function: return defaut(vm, u"assembler : un élément objet");
+    }
+    const size_t ajout = (k > 0 ? sep->length() : 0) + morceau.size();
+    if (r.size() + ajout > Str::kMaxLength) return native_throw(vm, ErrorKind::RangeError, u"Array.prototype.join : chaîne trop longue");
+    if (k > 0) r.append(sep->view());
+    r.append(morceau);
+  }
+  Str* s = vm.heap().new_string(r);
+  if (s == nullptr) return native_heap_refusal();
+  return native_value(Value::string(s));
+}
+
+bool est_primitive(const Value& v) { return !v.is_object(); }
+
+}  // namespace
+
+// Array(…) et new Array(…) (ES5.1 §15.4.1.1, §15.4.2.1-.2) : identiques. Un SEUL
+// argument NOMBRE est la longueur (RangeError si ToUint32(n) != n) ; sinon les
+// arguments sont les éléments. Un objet neuf : rien de préexistant n'est écrit.
+Completion nat_array(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  if (argc == 1 && argv[0].is_number()) {
+    const double d = argv[0].as_number();
+    const uint32_t n = to_uint32(d);
+    if (static_cast<double>(n) != d) return native_throw(vm, ErrorKind::RangeError, u"longueur de tableau invalide");
+    Arr* a = vm.heap().new_array(vm.intrinsics().array_proto);
+    if (a == nullptr) return native_heap_refusal();
+    (void)a->set_length(vm.heap(), n);   // un tableau neuf : rien à tronquer, jamais arrêté
+    return native_value(Value::object(a));
+  }
+  return copie_dense(vm, in, argv, argc);
+}
+
+// Array.isArray(arg) (ES5.1 §15.4.3.2) : [[Class]] "Array" -- un Arr, Array.prototype compris.
+Completion nat_array_is_array(Vm&, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  return native_value(Value::boolean(comme_tableau(arg(argv, argc, 0)) != nullptr));
+}
+
+// %CanPut(o, k) (ES5.1 §8.12.4, et §15.4.5.1 4.b) : pur.
+Completion intr_can_put(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value o = arg(argv, argc, 0), k = arg(argv, argc, 1);
+  if (!o.is_object() || !k.is_string()) return defaut(vm, u"%CanPut(objet, clé)");
+  return native_value(Value::boolean(vm.can_put_for_natives(o.as_obj(), k.as_str())));
+}
+
+// %DeleteOrThrow(o, k) : [[Delete]](k, true) -- un refus (non configurable) est
+// une TypeError NOMMÉE (§8.12.7 étape 4). Rien n'est écrit avant un refus.
+Completion intr_delete_or_throw(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  const Value o = arg(argv, argc, 0), k = arg(argv, argc, 1);
+  if (!o.is_object() || !k.is_string()) return defaut(vm, u"%DeleteOrThrow(objet, clé)");
+  switch (vm.delete_for_natives(o.as_obj(), k.as_str())) {
+    case 1: return native_value(Value::undefined());
+    case 0:
+      return native_throw(vm, ErrorKind::TypeError,
+                          u"suppression refusée : `" + std::u16string(k.as_str()->view()) + u"` n'est pas configurable");
+    case -2: return native_throw(vm, ErrorKind::RangeError, u"trop de propriétés sur un objet");
+    default: return native_heap_refusal();
+  }
+}
+
+// %CreateDataIndex(a, i, v) : [[DefineOwnProperty]](i, {v, W, E, C}, true) sur un
+// RÉSULTAT de l'amorce (slice, concat, map, filter, splice -- §15.4.4) : jamais
+// [[Put]], aucun mutateur hérité n'y tourne. PRÉCONDITION (un défaut sinon) : un
+// tableau extensible, `length` inscriptible, écrit SEULEMENT par cette intrinsèque
+// et %SetLengthInternal -- chacune de ses propriétés d'indice est alors ordinaire,
+// et put_index (l'écriture de données brute) est exactement la définition.
+Completion intr_create_data_index(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  uint32_t i = 0;
+  if (a == nullptr || !entier_u32(arg(argv, argc, 1), i) || i == 0xFFFFFFFFu || !a->extensible() ||
+      !a->length_writable())
+    return defaut(vm, u"%CreateDataIndex(tableau, indice, valeur)");
+  if (!a->put_index(vm.heap(), i, arg(argv, argc, 2))) return native_heap_refusal();
+  return native_value(Value::undefined());
+}
+
+// %SetLengthInternal(a, n) : la `length` d'un RÉSULTAT de l'amorce (les mêmes
+// préconditions) -- le `new Array(len)` de map (§15.4.4.19 étape 6), et la
+// longueur finale de slice, splice et concat (celle de node : ES2015 l'écrit).
+Completion intr_set_length_internal(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  uint32_t n = 0;
+  if (a == nullptr || !entier_u32(arg(argv, argc, 1), n) || !a->length_writable())
+    return defaut(vm, u"%SetLengthInternal(tableau, longueur)");
+  const bool entier = a->set_length(vm.heap(), n);   // aucune propriété non configurable : jamais arrêtée
+  assert(entier);
+  (void)entier;
+  return native_value(Value::undefined());
+}
+
+// %JoinStrings(parts, sep) : une liste DENSE de l'amorce dont chaque élément est
+// une chaîne, assemblée en UNE passe (jamais `r = r + sep + x` : quadratique).
+Completion intr_join_strings(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  const Value sep = arg(argv, argc, 1);
+  if (a == nullptr || !sep.is_string() || a->dense().size() != a->length())
+    return defaut(vm, u"%JoinStrings(liste, séparateur)");
+  for (const Value& v : a->dense())
+    if (!v.is_string()) return defaut(vm, u"%JoinStrings : un morceau qui n'est pas une chaîne");
+  return assembler(vm, in, a->dense(), sep.as_str());
+}
+
+// %ClassString(o) : Object.prototype.toString (§15.2.4.2), le NATIF -- appelable
+// même si un script a remplacé la propriété (Array.prototype.toString, §15.4.4.2).
+Completion intr_class_string(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  return nat_object_proto_to_string(vm, arg(argv, argc, 0), nullptr, 0, in);
+}
+
+// %IsArray(x) : [[Class]] "Array" (concat, §15.4.4.4 étape 5.b).
+Completion intr_is_array(Vm& vm, const Value& self, const Value* argv, size_t argc, Interrupt& in) {
+  return nat_array_is_array(vm, self, argv, argc, in);
+}
+
+// %ArrayPushDense(a, v) : vrai, `v` ajouté (push d'UN élément, §15.4.4.7) ; faux,
+// non éligible -- RIEN d'écrit.
+Completion intr_array_push_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  if (a == nullptr || !tableau_dense_simple(a) || a->length() == 0xFFFFFFFFu) return native_value(Value::boolean(false));
+  if (!a->put_index(vm.heap(), a->length(), arg(argv, argc, 1))) return native_heap_refusal();
+  return native_value(Value::boolean(true));
+}
+
+namespace {
+// pop et shift : `[valeur]` (un tableau neuf, ALLOUÉ D'ABORD), puis le retrait.
+// Un tableau vide rend `[undefined]` sans rien écrire (§15.4.4.6 étape 4 et
+// §15.4.4.9 étape 3 : `length` réécrite à 0 -- la même valeur).
+Completion retirer_un(Vm& vm, const Value* argv, size_t argc, bool en_tete) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  if (a == nullptr || !tableau_dense_simple(a)) return native_value(Value::undefined());
+  Heap& h = vm.heap();
+  Arr* r = h.new_array(vm.intrinsics().array_proto);
+  if (r == nullptr) return native_heap_refusal();
+  const size_t n = a->dense().size();
+  const Value v = n == 0 ? Value() : a->dense()[en_tete ? 0 : n - 1];
+  if (!r->put_index(h, 0, v)) return native_heap_refusal();
+  // ÉCRIRE ENSUITE : ni l'une ni l'autre n'alloue (rétrécir garde la capacité).
+  if (n > 0) {
+    const bool ok = en_tete ? a->splice_dense(h, 0, 1, nullptr, 0) : a->set_length(h, static_cast<uint32_t>(n - 1));
+    assert(ok);
+    (void)ok;
+  }
+  return native_value(Value::object(r));
+}
+}  // namespace
+
+// %ArrayPopDense(a) : `[valeur]`, ou undefined si non éligible (§15.4.4.6).
+Completion intr_array_pop_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  return retirer_un(vm, argv, argc, false);
+}
+
+// %ArrayShiftDense(a) : `[valeur]`, ou undefined si non éligible (§15.4.4.9).
+Completion intr_array_shift_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  return retirer_un(vm, argv, argc, true);
+}
+
+// %ArrayUnshiftDense(a, items) : vrai, les éléments de la liste `items` mis en
+// tête (§15.4.4.13) ; faux, non éligible (ou une longueur > 2^32 - 1 : la norme
+// lève alors à l'écriture de `length`, après avoir écrit les indices).
+Completion intr_array_unshift_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  Arr* items = comme_tableau(arg(argv, argc, 1));
+  if (items == nullptr || items->dense().size() != items->length() || items == a)
+    return defaut(vm, u"%ArrayUnshiftDense(tableau, liste)");
+  if (a == nullptr || !tableau_dense_simple(a) ||
+      static_cast<uint64_t>(a->length()) + items->length() > 0xFFFFFFFFull)
+    return native_value(Value::boolean(false));
+  if (!a->splice_dense(vm.heap(), 0, 0, items->dense().data(), items->dense().size())) return native_heap_refusal();
+  return native_value(Value::boolean(true));
+}
+
+// %ArraySliceDense(a, debut, fin) : un tableau NEUF des cases [debut, fin)
+// (§15.4.4.10), ou undefined si non éligible -- y compris fin > length : la
+// norme y laisserait des trous, l'algorithme général les fait.
+Completion intr_array_slice_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  uint32_t debut = 0, fin = 0;
+  if (!entier_u32(arg(argv, argc, 1), debut) || !entier_u32(arg(argv, argc, 2), fin))
+    return defaut(vm, u"%ArraySliceDense(tableau, début, fin)");
+  if (a == nullptr || !tableau_dense_lisible(a) || fin > a->length()) return native_value(Value::undefined());
+  if (debut >= fin) return copie_dense(vm, in, nullptr, 0);
+  return copie_dense(vm, in, a->dense().data() + debut, fin - debut);
+}
+
+// %ArraySpliceDense(a, debut, n, items, len) : le tableau NEUF des `n` cases
+// retirées en `debut`, `items` mis à leur place (§15.4.4.12) ; undefined si non
+// éligible. `len` est la longueur que l'amorce a LUE (étape 3) AVANT de convertir
+// start et deleteCount, qui peuvent exécuter du JavaScript : si le tableau a
+// changé depuis, l'algorithme général (qui travaille sur `len`) décide.
+Completion intr_array_splice_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  Arr* items = comme_tableau(arg(argv, argc, 3));
+  uint32_t debut = 0, n = 0, len = 0;
+  if (!entier_u32(arg(argv, argc, 1), debut) || !entier_u32(arg(argv, argc, 2), n) ||
+      !entier_u32(arg(argv, argc, 4), len) || items == nullptr || items->dense().size() != items->length() ||
+      items == a)
+    return defaut(vm, u"%ArraySpliceDense(tableau, début, nombre, liste, longueur)");
+  if (a == nullptr || !tableau_dense_simple(a) || a->length() != len || debut > len || n > len - debut ||
+      static_cast<uint64_t>(len) - n + items->length() > 0xFFFFFFFFull)
+    return native_value(Value::undefined());
+  // ALLOUER D'ABORD : le résultat (Interrupted possible : rien d'écrit encore).
+  const Completion r = copie_dense(vm, in, a->dense().data() + debut, n);
+  if (r.kind != Completion::Kind::Normal) return r;
+  // ÉCRIRE ENSUITE : splice_dense réserve avant d'écrire (faux : `a` intact, le résultat est un déchet).
+  if (!a->splice_dense(vm.heap(), debut, n, items->dense().data(), items->dense().size())) return native_heap_refusal();
+  return r;
+}
+
+// %ArrayReverseDense(a) : vrai, inversé en place (§15.4.4.8) ; faux, non éligible.
+Completion intr_array_reverse_dense(Vm&, const Value&, const Value* argv, size_t argc, Interrupt&) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  if (a == nullptr || !tableau_dense_simple(a)) return native_value(Value::boolean(false));
+  a->reverse_dense();
+  return native_value(Value::boolean(true));
+}
+
+// %ArrayIndexOfDense(a, v, depuis, sens, len) : l'indice de la première case `=== v`
+// (§11.9.6) depuis `depuis`, vers le haut (sens 1, indexOf §15.4.4.14) ou vers
+// le bas (sens −1, lastIndexOf §15.4.4.15), −1 si aucune ; −2 si non éligible.
+// `len` : la longueur LUE avant ToInteger(fromIndex) (qui peut exécuter du JS) --
+// la recherche ne va pas au-delà, comme la norme. Poll toutes les 1 024 cases ;
+// aucune écriture, Interrupted se rejoue.
+Completion intr_array_index_of_dense(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  const Value v = arg(argv, argc, 1), d = arg(argv, argc, 2), s = arg(argv, argc, 3);
+  uint32_t len = 0;
+  if (!d.is_number() || d.as_number() != std::floor(d.as_number()) || !s.is_number() ||
+      (s.as_number() != 1 && s.as_number() != -1) || !entier_u32(arg(argv, argc, 4), len))
+    return defaut(vm, u"%ArrayIndexOfDense(tableau, valeur, depuis, sens, longueur)");
+  if (a == nullptr || !tableau_dense_lisible(a)) return native_value(Value::number(-2));
+  const std::vector<Value>& e = a->dense();
+  const double fin = std::min<double>(len, static_cast<double>(e.size()));   // les cases >= fin : absentes pour la norme
+  uint64_t tours = 0;
+  if (s.as_number() > 0) {
+    for (double k = std::max(0.0, d.as_number()); k < fin; ++k) {
+      if ((++tours & 1023) == 0) {
+        in.poll();
+        if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+      }
+      if (strict_equals(e[static_cast<size_t>(k)], v)) return native_value(Value::number(k));
+    }
+  } else {
+    for (double k = std::min(d.as_number(), fin - 1); k >= 0; --k) {
+      if ((++tours & 1023) == 0) {
+        in.poll();
+        if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+      }
+      if (strict_equals(e[static_cast<size_t>(k)], v)) return native_value(Value::number(k));
+    }
+  }
+  return native_value(Value::number(-1));
+}
+
+// %ArrayJoinPrimitives(a, sep, len) : join (§15.4.4.5) d'un tableau lisible en
+// dense dont CHAQUE élément est une primitive (ToString est alors pur), de
+// longueur `len` (lue avant ToString(separator), étape 2 avant l'étape 4 : un
+// séparateur qui allonge le tableau n'ajoute rien) ; undefined sinon -- le
+// toString d'un élément objet est du JavaScript.
+Completion intr_array_join_primitives(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
+  Arr* a = comme_tableau(arg(argv, argc, 0));
+  const Value sep = arg(argv, argc, 1);
+  uint32_t len = 0;
+  if (!sep.is_string() || !entier_u32(arg(argv, argc, 2), len)) return defaut(vm, u"%ArrayJoinPrimitives(tableau, séparateur, longueur)");
+  if (a == nullptr || !tableau_dense_lisible(a) || a->length() != len) return native_value(Value::undefined());
+  const std::vector<Value>& e = a->dense();
+  for (size_t k = 0; k < e.size(); ++k) {
+    if ((k & 1023) == 1023) {
+      in.poll();
+      if (in.stopped()) return Completion{Completion::Kind::Interrupted, Value(), AbortCause::None};
+    }
+    if (!est_primitive(e[k])) return native_value(Value::undefined());
+  }
+  return assembler(vm, in, e, sep.as_str());
 }
 
 }  // namespace sshos::web::js

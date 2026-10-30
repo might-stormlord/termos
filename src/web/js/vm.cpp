@@ -1994,6 +1994,35 @@ Step Vm::ecrire_sur_primitive(const Value& base, Str* cle, uint32_t slot_v, uint
   return Step::Next;
 }
 
+bool Vm::can_put_for_natives(Obj* o, const Str* cle) {
+  uint32_t i = 0;
+  const bool indice = indice_de_tableau(cle, i);
+  const bool longueur = same_text(cle, atomes_[kLength]);
+  Arr* a = o->cell_kind() == CellKind::Arr ? static_cast<Arr*>(o) : nullptr;
+  // Étapes 1-2 : la propriété PROPRE, virtuelles comprises.
+  if (a != nullptr) {
+    if (longueur) return a->length_writable();
+    if (indice && i < a->dense().size()) return true;
+  }
+  if (const Str* s = chaine_de_box(o); s != nullptr && (longueur || (indice && i < s->length()))) return false;
+  if (const Property* p = o->find_own(cle)) {
+    if (p->flags & kAccessor) return !p->setter.is_undefined();
+    return (p->flags & kWritable) != 0;
+  }
+  // Étapes 3-8 : l'HÉRITÉE ([[GetProperty]] du prototype ; absente si nul).
+  const Trouve t = trouver(o->prototype(), cle, true);
+  if (t.present && t.prop != nullptr && (t.prop->flags & kAccessor)) return !t.prop->setter.is_undefined();   // 5
+  bool inscriptible = true;
+  if (t.present) {
+    if (t.prop != nullptr) inscriptible = (t.prop->flags & kWritable) != 0;
+    else if (chaine_de_box(t.porteur) != nullptr) inscriptible = false;   // `length`, unité : non inscriptibles
+    else if (longueur) inscriptible = static_cast<Arr*>(t.porteur)->length_writable();   // `length` d'un Arr hérité
+  }
+  if (!o->extensible() || !inscriptible) return false;   // 4, 8.a-b
+  // La CRÉATION passe par le [[DefineOwnProperty]] des tableaux (§15.4.5.1 4.b).
+  return !(a != nullptr && indice && i >= a->length() && !a->length_writable());
+}
+
 // [[Delete]] : 1 = vrai, 0 = faux (non configurable), -1 = plafond du tas,
 // -2 = la queue déspécialisée dépasserait kMaxOwnProperties (RangeError, la
 // même borne et la même issue qu'ecrire()).

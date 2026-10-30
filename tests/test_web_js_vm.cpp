@@ -309,7 +309,11 @@ TEST(web_js_vm_appending_to_a_non_extensible_array_writes_its_own_sparse_index) 
   REQUIRE(a != nullptr);
   REQUIRE(a->put_index(h, 0, Value::number(10)));
   REQUIRE(a->put_index(h, 5, Value::number(50)));   // épars : "5"
-  REQUIRE(a->put_index(h, 1, Value::number(11)));   // i == dense().size(), un indice >= 1 existe : "1" épars
+  // "1" ÉPARS alors que dense().size() == 1 : posé par add_own -- put_index(1) le
+  // reprendrait dans la partie dense (la réabsorption de 12c).
+  Str* un = h.new_string(u"1");
+  REQUIRE(un != nullptr);
+  REQUIRE(a->add_own(h, un, Value::number(11), kDefaultData));
   REQUIRE(a->dense().size() == 1u);
   a->prevent_extensions();
   REQUIRE(vm.global()->add_own(h, h.intern(u"gele"), Value::object(a), kWritable | kEnumerable));

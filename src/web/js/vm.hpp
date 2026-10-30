@@ -179,6 +179,14 @@ class Vm final : public RootSource {
   // (natives_intrinsics.cpp). nullptr tant que l'amorce ne l'a pas posée (une
   // amorce d'essai) : `apply` lève alors une TypeError nommée.
   void set_array_like_helper_for_natives(Fun* f) { aide_tableau_ = f; }
+  // [[CanPut]] (ES5.1 §8.12.4), PUR -- pour %CanPut (12c) : l'amorce le teste
+  // AVANT un `o[k] = v` qui, non strict, ignorerait un refus que la norme lève
+  // (Throw = true dans les intégrées). Plus la règle de création des tableaux
+  // (§15.4.5.1 étape 4.b : un indice >= length non inscriptible), atteinte
+  // seulement quand l'écriture CRÉERAIT la propriété (§8.12.5 étape 6).
+  [[nodiscard]] bool can_put_for_natives(Obj* o, const Str* cle);
+  // [[Delete]] pour %DeleteOrThrow (12c) : le code de supprimer() (1, 0, -1, -2).
+  [[nodiscard]] int delete_for_natives(Obj* o, Str* cle) { return supprimer(o, cle); }
   // %IsConstructCall (satellite R4b) : la trame COURANTE -- celle de la fonction
   // d'amorce qui exécute le CallIntrinsic -- a-t-elle été poussée par `new` ?
   // ES5.1 §15.10.3.1 (appel) et §15.10.4.1 (new) ne diffèrent que par là. Pure lecture.
