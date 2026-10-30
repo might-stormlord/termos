@@ -623,6 +623,8 @@ TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
   CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find ? 1 : 2"), std::string("2"));
   CHECK_EQ(ev(vm, u"'find' in Object.getPrototypeOf([])"), std::string("false"));
   CHECK_EQ(ev_err(vm, u"({}).foo()"), std::string("TypeError: `foo` n'est pas une fonction"));
+  // Une ligne de porteur Global ne vaut que pour un nom NU (receveur undefined) : `o.Map()` n'est pas `Map`.
+  CHECK_EQ(ev_err(vm, u"({}).Map()"), std::string("TypeError: `Map` n'est pas une fonction"));
   CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
 }
 
