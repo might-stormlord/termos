@@ -64,6 +64,16 @@ bool parse_array_index(const Str* k, uint32_t& out) {
   return true;
 }
 
+// LA CLÉ DÉCIMALE de `i` dans `buf` (10 unités suffisent : i < 2^32), sans allouer.
+std::u16string_view decimale(uint32_t i, char16_t (&buf)[10]) {
+  size_t n = 10;
+  do {
+    buf[--n] = static_cast<char16_t>(u'0' + i % 10);
+    i /= 10;
+  } while (i != 0);
+  return std::u16string_view(buf + n, 10 - n);
+}
+
 }  // namespace
 
 // ICI ET NON DANS value.cpp : c'est le seul endroit où Fun est complet ET
@@ -87,6 +97,22 @@ const Property* Obj::find_own(const Str* key) const {
   while (index_[i] != 0) {
     const Property& p = props_[index_[i] - 1];
     if (same_text(p.key, key)) return &p;
+    i = (i + 1) & mask;
+  }
+  return nullptr;
+}
+
+const Property* Obj::find_own_view(std::u16string_view key) const {
+  if (index_.empty()) {
+    for (const Property& p : props_)
+      if (p.key->view() == key) return &p;
+    return nullptr;
+  }
+  const size_t mask = index_.size() - 1;
+  size_t i = hash_units(key) & mask;   // le hachage de Str (string.cpp)
+  while (index_[i] != 0) {
+    const Property& p = props_[index_[i] - 1];
+    if (p.key->view() == key) return &p;
     i = (i + 1) & mask;
   }
   return nullptr;
@@ -254,13 +280,11 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
         if (length_ < i + 1) length_ = i + 1;
         return true;
       }
-      // UNE CLÉ D'INDICE PROPRE EXISTE : la reprise de la queue (ci-dessous), ou la
-      // propriété à clé décimale si la clé i n'est pas une donnée ordinaire.
-      switch (reprendre_la_queue(h, i, v)) {
-        case Reprise::Faite: return true;
-        case Reprise::Tas: return false;
-        case Reprise::Propriete: break;
-      }
+      // UNE CLÉ D'INDICE PROPRE EXISTE. La clé i elle-même : sa propriété est
+      // écrite (ci-dessous, comme avant 12c). Sinon : l'ajout, et la reprise de
+      // la queue (reprendre_la_queue).
+      char16_t buf[10];
+      if (find_own_view(decimale(i, buf)) == nullptr) return reprendre_la_queue(h, i, v) == Reprise::Faite;
     }
   }
   // Propriété ordinaire à clé décimale (indice épars, ou 2^32 - 1 qui n'est pas un indice).
@@ -399,54 +423,54 @@ void Arr::reverse_dense() {
   std::reverse(dense_.begin(), dense_.end());
 }
 
-// LA RÉABSORPTION (report de la phase A, registre de la tâche 2 ; tâche 12c). Un
-// ajout en queue (i == dense_.size()) sur un tableau qui porte des clés d'indice
-// propres : `v` va dans la partie dense, puis les propriétés de DONNÉES
-// ORDINAIRES (kDefaultData) de clés i+1, i+2… la rejoignent tant que la suite
-// tient -- seulement sur un tableau extensible. La clé i elle-même, si elle
-// existe : reprise si elle est ordinaire (sa valeur devient `v`), sinon
-// Propriete (l'appelant l'écrit comme avant). UNE passe sur props_ et UN reindex :
-// un tableau rempli à rebours (c[n] … c[0]) se reprend en O(n log n), jamais
-// O(n²) (remove_own en boucle le serait : un effacement et un reindex par clé).
+// LA RÉABSORPTION (report de la phase A, registre de la tâche 2 ; tâche 12c,
+// ronde 1). Un AJOUT en queue (i == dense_.size(), la clé i ABSENTE -- put_index
+// l'a cherchée) sur un tableau qui porte des clés d'indice propres : `v` va dans
+// la partie dense ; puis, si la suite i+1, i+2… de propriétés de DONNÉES
+// ORDINAIRES (kDefaultData) est assez longue, elle la rejoint -- seulement sur
+// un tableau extensible.
+// ⚠️ LE COÛT (I1 de la revue) : chaque clé se cherche par l'index (find_own_view,
+// sans allouer), jamais par une passe sur props_ -- un ajout sans clé i+1 est O(1).
+// La reprise efface et réindexe props_ en O(p) : elle ne se fait que si la suite
+// compte m >= p/4 clés (kFractionReprise), et chaque clé reprise ne l'est qu'une
+// fois -- le coût est AMORTI linéaire. Une suite trop courte (les pairs puis les
+// impairs : une clé adjacente sur N/2) reste éparse, comme avant la réabsorption ;
+// la mesurer coûte O(m) < O(p/4), une fois par position de queue (après le refus,
+// la queue s'arrête sur une clé existante, qu'un ajout n'atteint plus).
 // ⚠️ ALLOUER D'ABORD : la capacité de dense_ AVANT le premier retrait ; Tas
 // laisse le tableau INTACT. Les propriétés reprises étaient {W, E, C} : la partie
 // dense les porte à l'identique (même valeur, mêmes attributs).
 Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
   assert(i == dense_.size() && has_index_keys());
-  const size_t n = props_.size();
-  size_t pos_i = n;          // n : la clé i est absente
-  // Les clés de (i, i + n] : une suite reprise ne peut pas être plus longue que props_.
-  std::vector<std::pair<uint32_t, uint32_t>> suite;   // TEMPORAIRE de l'opération, non chargé (comme les clés de remove_index)
-  for (size_t j = 0; j < n; ++j) {
-    uint32_t k = 0;
-    if (!parse_array_index(props_[j].key, k)) continue;
-    if (k == i) pos_i = j;
-    else if (k > i && k - i <= n) suite.emplace_back(k, static_cast<uint32_t>(j));
-  }
-  const auto ordinaire = [](const Property& p) { return p.flags == kDefaultData; };
-  if (pos_i < n && !(extensible() && ordinaire(props_[pos_i]))) return Reprise::Propriete;
-  size_t m = 0;
+  constexpr size_t kFractionReprise = 4;
+  const size_t p = props_.size();
+  std::vector<size_t> suite;   // TEMPORAIRE de l'opération, non chargé : les positions des clés reprises
   if (extensible()) {
-    std::sort(suite.begin(), suite.end());
-    while (m < suite.size() && suite[m].first == i + 1 + m && ordinaire(props_[suite[m].second])) ++m;
+    char16_t buf[10];
+    for (uint64_t k = static_cast<uint64_t>(i) + 1; k < 0xFFFFFFFFull; ++k) {
+      const Property* q = find_own_view(decimale(static_cast<uint32_t>(k), buf));
+      if (q == nullptr || q->flags != kDefaultData) break;
+      suite.push_back(static_cast<size_t>(q - props_.data()));
+    }
+    if (suite.size() * kFractionReprise < p) suite.clear();   // trop courte : rien n'est repris
   }
+  const size_t m = suite.size();
   // ALLOUER D'ABORD : la place de v et des m reprises (croissance géométrique).
   const size_t voulu = dense_.size() + 1 + m;
   if (voulu > dense_.capacity() && !reserve_charged(h, dense_, std::max({voulu, dense_.capacity() * 2, size_t{4}})))
     return Reprise::Tas;
   std::vector<bool> otee;   // TEMPORAIRE, non chargé
-  if (pos_i < n || m > 0) {
-    otee.assign(n, false);
-    if (pos_i < n) otee[pos_i] = true;
-    for (size_t r = 0; r < m; ++r) otee[suite[r].second] = true;
+  if (m > 0) {
+    otee.assign(p, false);
+    for (size_t r : suite) otee[r] = true;
   }
   // ÉCRIRE ENSUITE : plus rien n'alloue (rétrécir props_ garde sa capacité).
   Heap::note_write(this);
   dense_.push_back(v);
-  for (size_t r = 0; r < m; ++r) dense_.push_back(props_[suite[r].second].value);
-  if (!otee.empty()) {
+  for (size_t r : suite) dense_.push_back(props_[r].value);
+  if (m > 0) {
     size_t w = 0;
-    for (size_t j = 0; j < n; ++j)
+    for (size_t j = 0; j < p; ++j)
       if (!otee[j]) props_[w++] = props_[j];   // ordre d'insertion conservé
     props_.resize(w);
     reindex();

@@ -117,6 +117,9 @@ class Obj : public Cell {
   // has_index_keys() recalculé sur props_ (m2) : après un retrait qui a pu ôter
   // la dernière clé d'indice (remove_own, Arr::set_length). O(props_).
   void recompter_indices();
+  // find_own par le TEXTE d'une clé, sans fabriquer de Str (la réabsorption cherche
+  // ses clés décimales dans un tampon de pile) : par l'index si props_ en a un.
+  [[nodiscard]] const Property* find_own_view(std::u16string_view key) const;
   std::vector<Property> props_;
   std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
 
@@ -183,7 +186,7 @@ class Arr final : public Obj {
 
  private:
   friend class Heap;
-  enum class Reprise : uint8_t { Faite, Tas, Propriete };
+  enum class Reprise : uint8_t { Faite, Tas };
   // put_index, ajout en queue avec des clés d'indice propres (object.cpp).
   [[nodiscard]] Reprise reprendre_la_queue(Heap& h, uint32_t i, Value v);
   explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}

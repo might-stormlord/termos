@@ -2,6 +2,8 @@
 // TOUT Array.prototype en JavaScript (l'amorce) avec ses chemins rapides denses,
 // et la réabsorption d'une queue éparse dans la partie dense (Arr::put_index).
 // N'inclut que harness.hpp et js_eval.hpp.
+#include <cstdio>
+#include <ctime>
 #include <string>
 #include "harness.hpp"
 #include "js_eval.hpp"
@@ -208,6 +210,47 @@ TEST(web_js_array_a_sparse_tail_is_reabsorbed_into_the_dense_part) {
   REQUIRE(c != nullptr);
   CHECK_EQ(c->dense().size(), size_t{30001});
   CHECK_EQ(c->own_count(), size_t{0});
+}
+
+namespace {
+double cpu_s() {
+  timespec t;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) / 1e9;
+}
+#ifdef NDEBUG
+constexpr int kNRemplissage = 20000;
+constexpr double kPlafondRemplissage = 2.0;   // s CPU : BASE 0,06-0,08 s, la reprise quadratique 3-10 s
+#else
+constexpr int kNRemplissage = 4000;
+constexpr double kPlafondRemplissage = 6.0;   // s CPU, Debug ASan (mesures au rapport, ronde 1)
+#endif
+}  // namespace
+
+// RONDE 1 (I1) : LA RÉABSORPTION NE REND PAS QUADRATIQUE UN REMPLISSAGE CROISSANT.
+// (1) des clés d'indice HAUTES, puis un remplissage depuis 0 : rien n'est adjacent,
+// rien n'est repris -- chaque ajout est O(1) ; (2) les pairs puis les impairs :
+// chaque impair n'a qu'UNE clé adjacente (le pair suivant), sur N/2 -- reprendre
+// coûterait un effacement et un reindex de tout props_ à chaque ajout. Temps CPU
+// borné, marge large ; la reprise naïve de 073b588 les dépassait (×100 sur BASE).
+TEST(web_js_array_an_ascending_fill_around_sparse_keys_stays_linear) {
+  Heap h;
+  Vm vm(h);
+  const std::string n8 = std::to_string(kNRemplissage);
+  const std::u16string n(n8.begin(), n8.end());
+  double t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var N = " + n + u"; var a = []; for (var i = 0; i < N; i++) a[10 * N + i] = 1;"
+                  u" for (var j = 0; j < N; j++) a[j] = 1; a.length === 11 * N"), std::string("true"));
+  const double haut = cpu_s() - t0;
+  t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var b = []; for (var i = 0; i < 2 * N; i += 2) b[i] = 1; for (var j = 1; j < 2 * N; j += 2) b[j] = 1;"
+                  u" var ok = b.length === 2 * N; for (j = 0; j < 2 * N; j++) if (b[j] !== 1) ok = false; ok"),
+           std::string("true"));
+  const double alterne = cpu_s() - t0;
+  std::printf("    remplissage N=%d : clés hautes %.3f s, pairs puis impairs %.3f s (plafond %.1f s)\n", kNRemplissage, haut,
+              alterne, kPlafondRemplissage);
+  CHECK(haut < kPlafondRemplissage);
+  CHECK(alterne < kPlafondRemplissage);
 }
 
 // m2 (revue de 12b) : `has_index_keys` REDESCEND quand plus aucune clé d'indice ne
