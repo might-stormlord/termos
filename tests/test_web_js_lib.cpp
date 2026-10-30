@@ -874,6 +874,9 @@ TEST(web_js_define_property_on_arrays_and_arguments) {
   CHECK_EQ(ev(vm, u"function f(a){ Object.defineProperty(arguments, 0, {value: 7}); return a } f(1)"), std::string("7"));
   CHECK_EQ(ev(vm, u"function g(a){ Object.defineProperty(arguments, 0, {get: function(){ return 9 }}); a = 3; return arguments[0] } g(1)"),
            std::string("9"));
+  // L'accesseur a DÉLIÉ l'indice : une `value` posée ensuite ne touche plus `a` (node : « 15 »).
+  CHECK_EQ(ev(vm, u"function g2(a){ Object.defineProperty(arguments, 0, {get: function(){ return 9 }, configurable: true});"
+                  u" Object.defineProperty(arguments, 0, {value: 5}); return '' + a + arguments[0] } g2(1)"), std::string("15"));
   CHECK_EQ(ev(vm, u"var s = new String('ab'); Object.defineProperty(s, 0, {value: 'z'})"), std::string("THROW"));
   // Un accesseur d'indice PROPRE juste après la partie dense : l'ajout en queue d'op_elem
   // ne doit pas écrire sa valeur -- son mutateur est appelé (node : « 94g »).
@@ -1003,4 +1006,8 @@ TEST(web_js_apply_reads_an_array_like_with_accessors_through_the_bootstrap) {
   CHECK_EQ(ev(vm, u"Function.prototype.apply.call(f, null, { length: { valueOf: function(){ return 2 } }, 0: 3, 1: 4 })"), std::string("7"));
   // La borne du chemin en données (kMaxArgumentsApply) vaut aussi pour l'aide.
   CHECK_EQ(ev_err(vm, u"f.apply(null, { get length(){ return 1e6 } })").rfind("RangeError", 0), 0u);
+  // ... AVANT de lire le moindre indice, comme le chemin en données (le choix du moteur :
+  // node, dont la borne est plus haute, lirait).
+  CHECK_EQ(ev(vm, u"var lu = ''; try { f.apply(null, { get length(){ return 1e6 }, get 0(){ lu += 'x' } }) } catch (e) {} lu"),
+           std::string(""));
 }
