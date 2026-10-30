@@ -187,3 +187,15 @@ TEST(web_js_string_concat_beyond_the_maximum_length_throws) {
   CHECK_EQ(ev(vm, u"s.concat('b')"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"s.toUpperCase().length"), std::string("8388608"));
 }
+
+// DISCRIMINE LA GARDE D'`ecrire` sur une Box String (11a, g) : écrire un indice
+// ou `length` virtuels ne crée AUCUNE propriété propre (le cas déplacé de 11a
+// relit b[1] et b.length, que `lire` sert depuis le virtuel -- aveugle à la garde).
+TEST(web_js_string_writing_a_virtual_property_of_a_string_box_creates_nothing) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"String.prototype.self = function(){ return this }; var b = 'xy'.self();"
+                  u" b[1] = 'z'; b.length = 9; b[7] = 'q';"
+                  u" Object.keys(b).length + ',' + Object.getOwnPropertyNames(b).length"),
+           std::string("3,4"));
+}
