@@ -17,6 +17,10 @@ Value global_de(Vm& vm, Heap& h, std::u16string_view nom) {
   const Property* p = vm.global()->find_own(h.intern(nom));
   return p ? p->value : Value();
 }
+// L'aide de tableau (R5) : les éléments joints par `|`, undefined écrit `U`. Une
+// DÉCLARATION de fonction : ev() la rend en "undefined".
+constexpr std::u16string_view kJ =
+    u"function j(a){ var s = ''; for (var i = 0; i < a.length; i++) s += (i ? '|' : '') + (a[i] === undefined ? 'U' : a[i]); return s }";
 }  // namespace
 
 TEST(web_js_regexp_a_literal_is_an_object_of_class_regexp) {
@@ -355,4 +359,136 @@ TEST(web_js_regexp_a_constructed_regexp_refused_by_the_heap_is_replayed) {
   CHECK_EQ(b.aborts, 0);
   CHECK(b.rejeux >= b.positions / 2);
   std::printf("    [mur new RegExp] %zu positions, %zu rejeux\n", b.positions, b.rejeux);
+}
+
+// --- R5 : String.prototype.{match, replace, search, split} à motif (ES5.1
+// §15.5.4.10-.12, .14). Chaque attendu rejoué contre Node v20.20.0 : ici, ES5.1 et
+// ES2015 ne diffèrent pas. ---
+
+TEST(web_js_regexp_match_and_search_follow_15_5_4_10_and_12) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, kJ) == "undefined");
+  CHECK_EQ(ev(vm, u"j('abcabc'.match(/b/g)) + ',' + 'abcabc'.match(/b/).index + ',' + 'abc'.match(/x/g) + ',' + 'abc'.match(/x/)"),
+           std::string("b|b,1,null,null"));
+  CHECK_EQ(ev(vm, u"j('a1b22'.match(/\\d*/g))"), std::string("|1||22|"));              // le +1 sur un vide
+  CHECK_EQ(ev(vm, u"'abc'.match('b').index + ',' + 'a.c'.match('.')[0]"), std::string("1,a"));   // new RegExp(x)
+  CHECK_EQ(ev(vm, u"var r = /a/g; r.lastIndex = 2; 'aaa'.match(r).length + ',' + r.lastIndex"), std::string("3,0"));
+  CHECK_EQ(ev(vm, u"'aaa'.match(/^a/gm).length"), std::string("1"));
+  CHECK_EQ(ev(vm, u"'abcb'.search(/b/) + ',' + 'abc'.search(/x/)"), std::string("1,-1"));
+  CHECK_EQ(ev(vm, u"var r = /b/g; r.lastIndex = 3; 'abcb'.search(r) + ',' + r.lastIndex"), std::string("1,3"));
+  CHECK_EQ(ev_err(vm, u"'a+b'.search('+')").rfind("SyntaxError", 0), 0u);
+  CHECK_EQ(ev(vm, u"String.prototype.match.call(null, /a/)"), std::string("THROW"));
+  // REVIEW FOCUS n° 5, par les méthodes de chaîne : Canonicalize ne replie ni vers
+  // l'ASCII (İ, ı) ni vers plusieurs unités (ß -> SS) ; ẞ (U+1E9E) n'est pas ß.
+  CHECK_EQ(ev(vm, u"'iIİı'.match(/İ/gi).length + ',' + 'ıiI'.search(/İ/i) + ',' + 'İ'.replace(/i/i, 'x')"),
+           std::string("1,-1,İ"));
+  CHECK_EQ(ev(vm, u"'ßSSssẞ'.match(/ß/gi).length + ',' + 'ß'.search(/ss/i) + ',' + 'SS'.replace(/ß/i, 'x') + ','"
+                  u" + 'ẞ'.search(/ß/i)"),
+           std::string("1,-1,SS,-1"));
+}
+
+TEST(web_js_regexp_replace_expands_table_22) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"'aaa'.replace(/a/, 'b') + ',' + 'aaa'.replace(/a/g, 'b')"), std::string("baa,bbb"));
+  CHECK_EQ(ev(vm, u"'abc'.replace(/(b)/, '[$1$2$01$10$0$$$&$`$\\']')"), std::string("a[b$2bb0$0$bac]c"));
+  CHECK_EQ(ev(vm, u"'$1,$2'.replace(/(\\$(\\d))/g, '$$1-$1$2')"), std::string("$1-$11,$1-$22"));   // l'exemple d'ES5.1
+  CHECK_EQ(ev(vm, u"'aaaaaaaaaa,aaaaaaaaaaaaaaa'.replace(/^(a+)\\1*,\\1+$/, '$1')"), std::string("aaaaa"));  // le PGCD de §15.10.2.5
+  // ⚠️ ÉCART À LA LETTRE D'ES5.1 (§15.5.4.10 étape 8.f, previousLastIndex) : elle
+  // rendrait le vide en 2 DEUX fois, ">a\n>>b". Le défaut corrigé par ES2015, celui
+  // qu'aucun moteur n'a eu : on suit Node (builtins_boot.cpp, tousLesResultats).
+  CHECK_EQ(ev(vm, u"'x'.replace(/(?:)/g, '-') + '|' + 'a\\nb'.replace(/^/gm, '>')"), std::string("-x-|>a\n>b"));
+  CHECK_EQ(ev(vm, u"'abc'.replace(/(b)/g, '$11') + 'abc'.replace(/b/, '$')"), std::string("ab1ca$c"));
+  CHECK_EQ(ev(vm, u"var r = /x/; 'xx'.replace(r, 'y') + r.lastIndex"), std::string("yx0"));
+}
+
+TEST(web_js_regexp_replace_calls_back_with_captures_offset_and_string) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"'abc'.replace(/(b)(x)?/, function(m, c1, c2, off, s){ return m + '/' + c1 + '/' + c2 + '/' + off + '/' + s })"),
+           std::string("ab/b/undefined/1/abcc"));
+  CHECK_EQ(ev(vm, u"var log = ''; 'ab'.replace(/(a)|(b)/g, function(){ log += arguments.length + ':'; return '' }); log"),
+           std::string("5:5:"));
+  CHECK_EQ(ev(vm, u"'abc'.replace(/b/g, function(){ return { toString: function(){ return 'Z' } } })"), std::string("aZc"));
+  // L'apply capturé : écraser Function.prototype.apply ne change rien.
+  CHECK_EQ(ev(vm, u"Function.prototype.apply = null; 'abc'.replace(/(b)/, function(m, c){ return c + c })"), std::string("abbc"));
+}
+
+// REVIEW FOCUS n° 7 : TOUS les appariements, PUIS les rappels. Un moteur qui
+// entrelace verrait lastIndex = 7 > 3 après le premier rappel et rendrait "baa".
+TEST(web_js_regexp_replace_collects_every_match_before_calling_back) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var r = /a/g; 'aaa'.replace(r, function(){ r.lastIndex = 7; return 'b' }) + ',' + r.lastIndex"),
+           std::string("bbb,7"));
+  CHECK_EQ(ev(vm, u"var n = 0; 'aaa'.replace(/a/g, function(){ n++; return '' }); n"), std::string("3"));
+}
+
+// REVIEW FOCUS n° 8 : les captures ÉPISSÉES (undefined compris), la limite comptée
+// sur les captures aussi. Les exemples sont ceux d'ES5.1 §15.5.4.14.
+TEST(web_js_regexp_split_splices_captures_and_honours_the_limit) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, kJ) == "undefined");
+  CHECK_EQ(ev(vm, u"j('A<B>bold</B>and<CODE>coded</CODE>'.split(/<(\\/)?([^<>]+)>/))"),
+           std::string("A|U|B|bold|/|B|and|U|CODE|coded|/|CODE|"));
+  CHECK_EQ(ev(vm, u"j('A<B>bold</B>'.split(/<(\\/)?([^<>]+)>/, 4))"), std::string("A|U|B|bold"));
+  CHECK_EQ(ev(vm, u"j('ab'.split(/a*?/)) + '#' + j('ab'.split(/a*/)) + '#' + ''.split(/a*/).length + '#' + ''.split(/b/).length"),
+           std::string("a|b#|b#0#1"));
+  CHECK_EQ(ev(vm, u"j('test'.split(/(?:)/)) + '#' + j('a,b'.split(/(,)/)) + '#' + 'abc'.split(/b/, 0).length"),
+           std::string("t|e|s|t#a|,|b#0"));
+  // La limite tombe AU MILIEU des captures (3 : la capture `undefined` comprise ; 2 : avant elle).
+  CHECK_EQ(ev(vm, u"j('abc'.split(/(b)|(x)/, 3)) + '#' + j('abc'.split(/(b)|(x)/, 2))"), std::string("a|b|U#a|b"));
+  CHECK_EQ(ev(vm, u"var r = /,/g; r.lastIndex = 2; 'a,b'.split(r).length + ',' + r.lastIndex"), std::string("2,2"));
+  CHECK_EQ(ev(vm, u"var log = ''; 'a,b'.split({ toString: function(){ log += 's'; return ',' } },"
+                  u" { valueOf: function(){ log += 'l'; return 2 } }); log"), std::string("ls"));   // 12b, toujours vert
+}
+
+// %SetLastIndex est un [[Put]](…, true) : un lastIndex NON INSCRIPTIBLE lève une
+// TypeError et garde sa valeur (5) -- un %SetLastIndex qui écrirait quand même
+// laisserait 0 (l'exec qui suit lèverait aussi, mais trop tard).
+TEST(web_js_regexp_match_and_replace_put_last_index_with_throw) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var r = /a/g; r.lastIndex = 5; Object.defineProperty(r, 'lastIndex', { writable: false });"
+                  u" var t; try { 'aaa'.match(r) } catch (e) { t = e.name } t + r.lastIndex"), std::string("TypeError5"));
+  CHECK_EQ(ev(vm, u"var r = /a/g; r.lastIndex = 5; Object.defineProperty(r, 'lastIndex', { writable: false });"
+                  u" var t; try { 'aaa'.replace(r, 'b') } catch (e) { t = e.name } t + r.lastIndex"), std::string("TypeError5"));
+  // search et split NE TOUCHENT PAS lastIndex : un lastIndex figé ne les gêne pas.
+  CHECK_EQ(ev(vm, u"var r = /a/; Object.defineProperty(r, 'lastIndex', { writable: false }); 'xa'.search(r) + ',' + 'a,b'.split(/,/).length"),
+           std::string("1,2"));
+}
+
+// §11.4 : le budget nommé traverse les quatre méthodes -- une Error, jamais un
+// « pas trouvé » (search -1, split [S], match null, replace S inchangée).
+TEST(web_js_regexp_string_methods_surface_the_named_budget_error) {
+  Heap h;
+  Vm vm(h);
+  vm.set_regex_step_budget_for_tests(200000);
+  REQUIRE(ev(vm, u"var s = ''; for (var i = 0; i < 30; i++) s += 'a'; s.length") == "30");
+  const std::string budget = "Error: expression régulière : budget de retour arrière épuisé";
+  CHECK_EQ(ev_err(vm, u"s.search(/(a*)*b/)"), budget);
+  CHECK_EQ(ev_err(vm, u"s.split(/(a*)*b/)"), budget);
+  CHECK_EQ(ev_err(vm, u"s.match(/(a*)*b/g)"), budget);
+  CHECK_EQ(ev_err(vm, u"s.replace(/(a*)*b/, 'x')"), budget);
+}
+
+// §11.5 par %RegexSearch : coupé en vol, il ne rend PAS « pas trouvé » ; la reprise
+// rejoue l'appariement en entier et rend la bonne position. `(a+)+c` coûte ~2^18
+// pas, un poll chacun, contre quelques dizaines d'instructions avant lui : le
+// 1 000e poll tombe DANS regex_search.
+TEST(web_js_regexp_an_interrupted_search_is_replayed) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, kJ) == "undefined");
+  REQUIRE(ev(vm, u"var s = 'a'; while (s.length < 18) s += 'a'; s += 'b'; 0") == "0");
+  int appels = 0;
+  Interrupt in([&] { return ++appels >= 1000; });
+  Completion c = vm.eval(u"s.search(/(a+)+c|b/) + ',' + j(s.split(/(a+)+c|b/))", in);
+  REQUIRE(c.kind == Completion::Kind::Interrupted);
+  Interrupt suite;
+  c = vm.resume(suite);
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK_EQ(jstest::texte(c.value), std::string("18,aaaaaaaaaaaaaaaaaa|U|"));
 }

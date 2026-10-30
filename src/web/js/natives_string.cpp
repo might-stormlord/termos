@@ -1,6 +1,6 @@
 // src/web/js/natives_string.cpp -- LES NATIFS DE String (ES5.1 §15.5), la
-// colonne C++ : pure manipulation de `Str` (§12.1). split et replace sont des
-// habillages JS (12b) ; match et search attendent le satellite RegExp.
+// colonne C++ : pure manipulation de `Str` (§12.1). split, replace, match et
+// search sont des habillages JS (12b ; satellite R5 pour les formes à motif).
 // ⚠️ Un natif n'appelle JAMAIS de JavaScript (§9.5) : le receveur (ToString,
 // CheckObjectCoercible) et les arguments arrivent CONVERTIS par le répartiteur ;
 // un `undefined` d'argument arrive tel quel et le natif applique la norme.
@@ -11,6 +11,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "web/js/casse.hpp"
 #include "web/js/native.hpp"
@@ -299,16 +300,6 @@ Completion nat_string_proto_trim(Vm& vm, const Value& self, const Value*, size_t
   return rendre(vm, s.substr(a, b - a));
 }
 
-// ⚠️ RETIRÉ PAR R5 (satellite RegExp) : match et search. ES5.1 fait TOUJOURS
-// d'un argument un motif (`new RegExp(x)`) ; il n'existe pas de forme à chaîne.
-Completion nat_string_proto_match(Vm& vm, const Value&, const Value*, size_t, Interrupt&) {
-  return native_throw(vm, ErrorKind::TypeError, u"String.prototype.match arrive avec le satellite RegExp");
-}
-Completion nat_string_proto_search(Vm& vm, const Value&, const Value*, size_t, Interrupt&) {
-  return native_throw(vm, ErrorKind::TypeError, u"String.prototype.search arrive avec le satellite RegExp");
-}
-
-
 // --- 12b : les intrinsèques de chaînes de l'amorce (split et replace sont des
 // habillages JS, builtins_boot.cpp). Pures, sur des chaînes DÉJÀ converties par
 // l'amorce : elle ne passe jamais par String.prototype, qu'un script écrase. ---
@@ -378,16 +369,37 @@ Completion intr_split_string(Vm& vm, const Value&, const Value* argv, size_t arg
   return native_value(Value::object(a));
 }
 
-// %ExpandReplacement(rep, trouve, pos, s) : ES5.1 §15.5.4.11, tableau 22, pour un
-// motif CHAÎNE (aucune capture) : `$$` -> `$`, `$&` -> trouvé, `` $` `` -> ce qui
-// précède, `$'` -> ce qui suit ; `$n` et `$nn` restent tels quels (« implementation-
-// defined » sans capture : node fait de même), comme tout autre `$`.
+// %ExpandReplacement(rep, trouve, pos, s, caps) : ES5.1 §15.5.4.11, tableau 22.
+// `caps` : un tableau DENSE des m captures (chaîne ou undefined, l'habillage l'a
+// construit), ou undefined -- aucune capture, la forme à chaîne. `$$` -> `$`, `$&`
+// -> trouvé, `` $` `` -> ce qui précède, `$'` -> ce qui suit. `$n` (1-9) et `$nn`
+// (01-99) ≤ m -> la capture (undefined -> "") ; > m est « implementation-defined » :
+// retenu, celui des navigateurs (ES2015 GetSubstitution) -- `$nn` > m mais n ≤ m
+// -> la capture n suivie du chiffre ; sinon le texte tel quel. `$0`, `$00` : tels quels.
 Completion intr_expand_replacement(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt& in) {
-  if (!chaines(argv, argc, 2) || argc < 4 || !argv[2].is_number() || !argv[3].is_string())
-    return defaut_amorce(vm, u"%ExpandReplacement(rep, trouve, pos, s)");
+  if (!chaines(argv, argc, 2) || argc < 5 || !argv[2].is_number() || !argv[3].is_string())
+    return defaut_amorce(vm, u"%ExpandReplacement(rep, trouve, pos, s, caps)");
   const std::u16string_view rep = texte(argv[0]), m = texte(argv[1]), S = texte(argv[3]);
   const size_t pos = static_cast<size_t>(argv[2].as_number());
   if (pos + m.size() > S.size()) return defaut_amorce(vm, u"%ExpandReplacement : position hors de la chaîne");
+  // Les captures, lues en DONNÉES : la partie dense d'un tableau NEUF de l'amorce.
+  const std::vector<Value>* caps = nullptr;
+  if (!argv[4].is_undefined()) {
+    if (!argv[4].is_object() || argv[4].as_obj()->cell_kind() != CellKind::Arr)
+      return defaut_amorce(vm, u"%ExpandReplacement : caps n'est pas un tableau");
+    const Arr* a = static_cast<const Arr*>(argv[4].as_obj());
+    if (a->dense().size() != a->length() || a->has_index_keys())
+      return defaut_amorce(vm, u"%ExpandReplacement : caps n'est pas une liste dense");
+    for (const Value& v : a->dense())
+      if (!v.is_string() && !v.is_undefined()) return defaut_amorce(vm, u"%ExpandReplacement : une capture ni chaîne ni undefined");
+    caps = &a->dense();
+  }
+  const size_t ncaps = caps ? caps->size() : 0;
+  auto chiffre = [&](size_t k) { return k < rep.size() && rep[k] >= u'0' && rep[k] <= u'9'; };
+  auto capture = [&](size_t n) -> std::u16string_view {   // 1 <= n <= ncaps
+    const Value& v = (*caps)[n - 1];
+    return v.is_string() ? texte(v) : std::u16string_view();
+  };
   std::u16string r;
   for (size_t i = 0; i < rep.size(); ++i) {
     if ((i & 1023) == 0) {
@@ -402,6 +414,18 @@ Completion intr_expand_replacement(Vm& vm, const Value&, const Value* argv, size
       else if (c == u'`') ajout = S.substr(0, pos);
       else if (c == u'\'') ajout = S.substr(pos + m.size());
       if (c == u'$' || c == u'&' || c == u'`' || c == u'\'') ++i;
+      else if (chiffre(i + 1)) {
+        const size_t n = static_cast<size_t>(c - u'0');
+        // `$nn` D'ABORD, mais seulement s'il désigne une capture (nn ≤ m) ; sinon `$n`.
+        const size_t nn = chiffre(i + 2) ? n * 10 + static_cast<size_t>(rep[i + 2] - u'0') : 0;
+        if (nn >= 1 && nn <= ncaps) {
+          ajout = capture(nn);
+          i += 2;
+        } else if (n >= 1 && n <= ncaps) {
+          ajout = capture(n);
+          i += 1;
+        }
+      }
     }
     if (ajout.size() > Str::kMaxLength - std::min(r.size(), Str::kMaxLength))
       return native_throw(vm, ErrorKind::RangeError, u"String.prototype.replace : chaîne trop longue");

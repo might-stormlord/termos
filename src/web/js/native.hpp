@@ -114,8 +114,6 @@ enum class NativeId : uint16_t {
   StringProtoIndexOf,           // §15.5.4.7
   StringProtoLastIndexOf,       // §15.5.4.8
   StringProtoLocaleCompare,     // §15.5.4.9
-  StringProtoMatch,             // §15.5.4.10 -- refus nommé (satellite)
-  StringProtoSearch,            // §15.5.4.12 -- refus nommé (satellite)
   StringProtoSlice,             // §15.5.4.13
   StringProtoSubstring,         // §15.5.4.15
   StringProtoToLowerCase,       // §15.5.4.16
@@ -187,7 +185,7 @@ enum class NativeId : uint16_t {
   IntrStringIndexOf,             // %StringIndexOf(s, t, pos)
   IntrStringSlice,               // %StringSlice(s, a, b)
   IntrSplitString,               // %SplitString(s, sep, lim)
-  IntrExpandReplacement,         // %ExpandReplacement(rep, trouve, pos, s)
+  IntrExpandReplacement,         // %ExpandReplacement(rep, trouve, pos, s, caps)
   // --- satellite R4b : RegExp (natives_regexp.cpp) ---
   RegExpProtoToString,           // ES5.1 §15.10.6.4
   IntrIsRegExp,                  // %IsRegExp(x) : [[Class]] "RegExp" -- ne lit AUCUNE propriété
@@ -195,6 +193,9 @@ enum class NativeId : uint16_t {
   IntrInstallRegExp,             // %InstallRegExp(f) : le constructeur (amorce seulement)
   IntrRegexCreate,               // %RegexCreate(P, F) : P et F DÉJÀ des chaînes
   IntrRegexExecRaw,              // %RegexExecRaw(R, S, i, mode) : §15.10.6.2 étapes 6 à 15
+  // --- satellite R5 : les formes à motif de String.prototype (habillages de l'amorce) ---
+  IntrRegexSearch,               // %RegexSearch(R, S, q, fin) : null ou [début, fin, cap1…] -- lastIndex NI lu NI écrit
+  IntrSetLastIndex,              // %SetLastIndex(R, v) : [[Put]](R, "lastIndex", v, true)
   kCount
 };
 
@@ -247,8 +248,6 @@ Completion nat_string_proto_concat(Vm&, const Value&, const Value*, size_t, Inte
 Completion nat_string_proto_index_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_last_index_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_locale_compare(Vm&, const Value&, const Value*, size_t, Interrupt&);
-Completion nat_string_proto_match(Vm&, const Value&, const Value*, size_t, Interrupt&);
-Completion nat_string_proto_search(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_slice(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_substring(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_string_proto_substr(Vm&, const Value&, const Value*, size_t, Interrupt&);
@@ -332,6 +331,9 @@ Completion intr_is_construct_call(Vm&, const Value&, const Value*, size_t, Inter
 Completion intr_install_regexp(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_regex_create(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion intr_regex_exec_raw(Vm&, const Value&, const Value*, size_t, Interrupt&);
+// --- satellite R5 (natives_regexp.cpp) ---
+Completion intr_regex_search(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_set_last_index(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -400,11 +402,6 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::ToString, {Coerce::ToString, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoLocaleCompare, Porteur::StringProto, u"localeCompare", nat_string_proto_locale_compare, nullptr, 1,
    Verif::Aucune, Coerce::ToString, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
-  // ⚠️ RETIRÉ PAR R5 (satellite RegExp) : refus nommé, sans cas -- `match` ET `search` (la ligne suivante).
-  {NativeId::StringProtoMatch, Porteur::StringProto, u"match", nat_string_proto_match, nullptr, 1,
-   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
-  {NativeId::StringProtoSearch, Porteur::StringProto, u"search", nat_string_proto_search, nullptr, 1,
-   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoSlice, Porteur::StringProto, u"slice", nat_string_proto_slice, nullptr, 2,
    Verif::Aucune, Coerce::ToString, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
   {NativeId::StringProtoSubstring, Porteur::StringProto, u"substring", nat_string_proto_substring, nullptr, 2,
@@ -547,7 +544,7 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrSplitString, Porteur::Intrinseque, u"SplitString", intr_split_string, nullptr, 3,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
-  {NativeId::IntrExpandReplacement, Porteur::Intrinseque, u"ExpandReplacement", intr_expand_replacement, nullptr, 4,
+  {NativeId::IntrExpandReplacement, Porteur::Intrinseque, u"ExpandReplacement", intr_expand_replacement, nullptr, 5,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   // --- satellite R4b ---
   {NativeId::RegExpProtoToString, Porteur::RegExpProto, u"toString", nat_regexp_proto_to_string, nullptr, 0,
@@ -561,6 +558,11 @@ inline constexpr NativeEntry kNatives[] = {
   {NativeId::IntrRegexCreate, Porteur::Intrinseque, u"RegexCreate", intr_regex_create, nullptr, 2,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrRegexExecRaw, Porteur::Intrinseque, u"RegexExecRaw", intr_regex_exec_raw, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- satellite R5 ---
+  {NativeId::IntrRegexSearch, Porteur::Intrinseque, u"RegexSearch", intr_regex_search, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrSetLastIndex, Porteur::Intrinseque, u"SetLastIndex", intr_set_last_index, nullptr, 2,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);

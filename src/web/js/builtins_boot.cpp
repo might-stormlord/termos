@@ -149,35 +149,116 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     return a;
   });
 
-  // §15.5.4.14 : limit converti (étape 5) AVANT separator (étape 8) -- d'où
-  // l'habillage (décision contestée n° 2 c). Un motif : satellite.
-  %Install('StringProto', 'split', function (separator, limit) {
-    // ⚠️ RETIRÉ PAR LA TÂCHE R5 DU SATELLITE : sans lui, %ToString changerait une
-    // RegExp en "/…/" et rendrait un résultat plausible et faux (§11.1).
-    if (%IsRegExp(separator)) %ThrowTypeError('String.prototype.split : la forme à motif arrive avec la tâche R5 du satellite RegExp');
+  // --- les formes à motif (satellite R5 ; ES5.1 §15.5.4.10-.12, .14) -----------
+  // L'apply ORIGINAL, capturé PENDANT l'amorce (avant tout script) sur une fonction
+  // de l'amorce elle-même : aucun nom global lu, et un script qui écrase
+  // Function.prototype.apply ne change rien ici (Vm::construire pose `apply` AVANT
+  // d'exécuter l'amorce). %Call(appliquer, f, t, args) = f.apply(t, args).
+  var appliquer = estObjet.apply;
+  function motifDe(regexp) { return %IsRegExp(regexp) ? regexp : regexpDepuis(regexp, void 0); }
+  // §15.5.4.10 étape 8 : lastIndex à 0, puis l'exec STANDARD jusqu'à null ; un
+  // appariement VIDE avance lastIndex d'une unité (sinon : boucle sans fin).
+  // ⚠️ ÉCART À LA LETTRE D'ES5.1, délibéré (R5) : l'étape 8.f compare lastIndex à
+  // previousLastIndex, et un vide qui suit un saut (/^/gm sur "a\nb" : vide en 0,
+  // puis en 2) est alors rendu DEUX fois -- ">a\n>>b". Le défaut est corrigé par
+  // ES2015 (« If matchStr is the empty String ») et aucun moteur ne l'a eu : on
+  // avance sur TOUT appariement vide. lastIndex vaut ici la fin de r (exec global).
+  function tousLesResultats(rx, S) {
+    %SetLastIndex(rx, 0);
+    var tous = [], r;
+    for (;;) {
+      r = exec(rx, S, 0);
+      if (r === null) return tous;
+      if (r[0] === '') %SetLastIndex(rx, rx.lastIndex + 1);
+      %DenseAppend(tous, r);
+    }
+  }
+  %Install('StringProto', 'match', function (regexp) {
     var S = %ToString(%CheckCoercible(this));
-    var lim = limit === void 0 ? 4294967295 : %ToUint32(limit);
-    var R = separator === void 0 ? void 0 : %ToString(separator);
-    if (lim === 0) return [];
-    if (separator === void 0) return [S];
-    return %SplitString(S, R, lim);
-  }, 2);
-
-  // §15.5.4.11, forme à CHAÎNE (le satellite ajoutera la forme à motif) : la
-  // PREMIÈRE occurrence ; une fonction de remplacement reçoit (trouvé, position, S).
+    var rx = motifDe(regexp);
+    if (!rx.global) return exec(rx, S, 0);
+    var tous = tousLesResultats(rx, S), A = [], i;
+    if (tous.length === 0) return null;
+    for (i = 0; i < tous.length; i++) %DenseAppend(A, tous[i][0]);
+    return A;
+  }, 1);
+  // §15.5.4.12 : lastIndex et global IGNORÉS, lastIndex INCHANGÉ.
+  %Install('StringProto', 'search', function (regexp) {
+    var S = %ToString(%CheckCoercible(this));
+    var r = %RegexSearch(motifDe(regexp), S, 0, S.length);
+    return r === null ? -1 : r[0];
+  }, 1);
+  // §15.5.4.11. ⚠️ TOUS les appariements D'ABORD (« in the same manner as in
+  // String.prototype.match »), PUIS les remplacements : une fonction de
+  // remplacement qui touche lastIndex ne change PAS la liste (Review Focus n° 7).
+  // Forme à CHAÎNE (12b) : la PREMIÈRE occurrence ; la fonction reçoit (trouvé, position, S).
   %Install('StringProto', 'replace', function (searchValue, replaceValue) {
-    // ⚠️ RETIRÉ PAR LA TÂCHE R5 DU SATELLITE : sans lui, %ToString changerait une
-    // RegExp en "/…/" et rendrait un résultat plausible et faux (§11.1).
-    if (%IsRegExp(searchValue)) %ThrowTypeError('String.prototype.replace : la forme à motif arrive avec la tâche R5 du satellite RegExp');
     var S = %ToString(%CheckCoercible(this));
-    var cherche = %ToString(searchValue);
+    var motif = %IsRegExp(searchValue);
+    var cherche = motif ? searchValue : %ToString(searchValue);
     var fonction = %IsCallable(replaceValue);
     var rep = fonction ? replaceValue : %ToString(replaceValue);
-    var pos = %StringIndexOf(S, cherche, 0);
-    if (pos < 0) return S;
-    var r = fonction ? %ToString(%Call(rep, void 0, cherche, pos, S)) : %ExpandReplacement(rep, cherche, pos, S);
-    return %StringSlice(S, 0, pos) + r + %StringSlice(S, pos + cherche.length, S.length);
+    var tous = [], r, pos, k, j, m, position, captures, args, out = '', fin = 0, rempl;
+    if (!motif) {
+      pos = %StringIndexOf(S, cherche, 0);
+      if (pos < 0) return S;
+      r = fonction ? %ToString(%Call(rep, void 0, cherche, pos, S)) : %ExpandReplacement(rep, cherche, pos, S, void 0);
+      return %StringSlice(S, 0, pos) + r + %StringSlice(S, pos + cherche.length, S.length);
+    }
+    if (cherche.global) tous = tousLesResultats(cherche, S);
+    else { r = exec(cherche, S, 0); if (r !== null) %DenseAppend(tous, r); }
+    for (k = 0; k < tous.length; k++) {
+      r = tous[k]; m = r[0]; position = r.index; captures = [];
+      for (j = 1; j < r.length; j++) %DenseAppend(captures, r[j]);
+      if (fonction) {
+        args = [m];
+        for (j = 0; j < captures.length; j++) %DenseAppend(args, captures[j]);
+        %DenseAppend(args, position);
+        %DenseAppend(args, S);
+        rempl = %ToString(%Call(appliquer, rep, void 0, args));
+      } else {
+        rempl = %ExpandReplacement(rep, m, position, S, captures);
+      }
+      out += %StringSlice(S, fin, position) + rempl;
+      fin = position + m.length;
+    }
+    return out + %StringSlice(S, fin, S.length);
   }, 2);
+  // §15.5.4.14 : limit (étape 5) AVANT separator (étape 8) -- d'où l'habillage
+  // (décision contestée n° 2 c) -- et une RegExp n'est PAS convertie.
+  %Install('StringProto', 'split', function (separator, limit) {
+    var S = %ToString(%CheckCoercible(this));
+    var lim = limit === void 0 ? 4294967295 : %ToUint32(limit);
+    var motif = %IsRegExp(separator);
+    var R = motif ? separator : (separator === void 0 ? void 0 : %ToString(separator));
+    if (lim === 0) return [];
+    if (separator === void 0) return [S];
+    return motif ? separerParMotif(S, R, lim) : %SplitString(S, R, lim);
+  }, 2);
+  // Étapes 10-16 pour un motif. SplitMatch est [[Match]] ANCRÉ en q -- lastIndex et
+  // global ignorés. %RegexSearch(R, S, q, s - 1) rend le premier q' >= q où il
+  // réussit : les q intermédiaires sont les « z is failure, q = q + 1 » de la norme,
+  // et « q ≠ s » exclut l'essai en s (d'où s - 1).
+  function separerParMotif(S, R, lim) {
+    var A = [], s = S.length, p = 0, q = 0, z, e, i;
+    if (s === 0) return %RegexSearch(R, S, 0, 0) === null ? [S] : A;
+    while (q < s) {
+      z = %RegexSearch(R, S, q, s - 1);
+      if (z === null) break;
+      e = z[1];
+      if (e === p) { q = z[0] + 1; continue; }         // vide à la fin du morceau précédent
+      %DenseAppend(A, %StringSlice(S, p, z[0]));
+      if (A.length === lim) return A;
+      for (i = 2; i < z.length; i++) {                 // les captures, undefined COMPRIS
+        %DenseAppend(A, z[i]);
+        if (A.length === lim) return A;
+      }
+      p = e;
+      q = p;
+    }
+    %DenseAppend(A, %StringSlice(S, p, s));
+    return A;
+  }
 })();)js";
 }  // namespace
 
