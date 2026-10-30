@@ -158,7 +158,9 @@ TEST(web_js_string_new_through_a_bound_constructor_makes_a_box) {
   Vm vm(h);
   CHECK_EQ(ev(vm, u"typeof new (String.bind(null))('x')"), std::string("object"));
   CHECK_EQ(ev(vm, u"new (String.bind(null))('x') + ''"), std::string("x"));
-  CHECK_EQ(ev(vm, u"new (String.bind(null))({ toString: function(){ return 'y' } }).length"), std::string("1"));
+  // L'argument OBJET force le TREMPLIN (une conversion qui fait tourner du JS) : c'est son `Construit`.
+  CHECK_EQ(ev(vm, u"var o = new (String.bind(null))({ toString: function(){ return 'y' } }); typeof o + o.length + o"),
+           std::string("object1y"));
 }
 
 TEST(web_js_string_remaining_edge_cases) {
