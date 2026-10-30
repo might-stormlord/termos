@@ -253,7 +253,10 @@ bool Obj::remove_own(const Str* key) {
   Heap::note_write(this);
   props_.erase(props_.begin() + (p - props_.data()));   // ordre d'insertion conservé
   reindex();
-  if (indice) recompter_indices();
+  if (indice) {
+    recompter_indices();
+    if (!has_index_keys()) remuements_ = 0;   // ronde 3 : la dernière clé d'indice RETIRÉE
+  }
   return true;
 }
 
@@ -276,7 +279,6 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
       if (!has_index_keys()) {
         if (!room_for_one(h, dense_)) return false;
         Heap::note_write(this);
-        remuee_ = false;   // plus aucune clé d'indice : la queue remuée a disparu (N1)
         dense_.push_back(v);
         if (length_ < i + 1) length_ = i + 1;
         return true;
@@ -326,7 +328,7 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);   // même pour une queue vide : dense_ rétrécit
-  if (queue > 0) remuee_ = true;   // ronde 2, N1 : ces clés ne seront plus reprises
+  if (queue > 0 && remuements_ < 255) ++remuements_;   // ronde 3 : une oscillation de plus
   // reinserer et non add_own : un tableau NON EXTENSIBLE se re-clé quand même
   // (la propriété existait déjà, dans la partie dense).
   for (size_t k = 0; k < queue; ++k) {
@@ -360,7 +362,7 @@ bool Arr::despecialiser(Heap& h, uint32_t depuis) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);
-  remuee_ = true;   // ronde 2, N1 : ces clés ne seront plus reprises
+  if (remuements_ < 255) ++remuements_;   // ronde 3 : une oscillation de plus (la queue n'est pas vide ici)
   for (size_t k = 0; k < queue; ++k) {
     const bool ok = reinserer(h, cles[k], dense_[depuis + k], kDefaultData);   // dans la place réservée
     assert(ok);
@@ -397,7 +399,7 @@ bool Arr::set_length(Heap& h, uint32_t n) {
   }
   reindex();
   if (has_index_keys()) recompter_indices();   // m2 : la troncature a pu ôter la dernière clé d'indice
-  if (!has_index_keys()) remuee_ = false;      // N1 : la queue remuée a disparu avec elle
+  if (!has_index_keys()) remuements_ = 0;     // ronde 3 : la queue remuée a disparu, par un RETRAIT
   length_ = plancher;
   return plancher == n;
 }
@@ -437,16 +439,23 @@ void Arr::reverse_dense() {
 // sans allouer), jamais par une passe sur props_ -- un ajout sans clé i+1 est O(1).
 // La reprise efface et réindexe props_ en O(p) : elle ne se fait que si la suite
 // compte m >= p/4 clés (kFractionReprise) : son O(p) est payé par m clés reprises.
-// ⚠️ UNE CLÉ NE SE REPREND QU'UNE FOIS -- ronde 2, N1 : remove_index et
+// ⚠️ LES OSCILLATIONS SONT BORNÉES -- ronde 2, N1 ; ronde 3 : remove_index et
 // despecialiser REMETTENT des cases denses en propriétés (`delete a[k]; a[k] = v`
-// en boucle faisait osciller toute la queue, 30-40 fois BASE). Ils posent
-// `remuee_` : tant qu'il tient, AUCUNE reprise (la queue reste éparse, le
-// comportement de BASE) ; il ne retombe que quand props_ n'a plus aucune clé
-// d'indice (put_index, branche sans clé d'indice). Une clé reprise vient donc
-// TOUJOURS d'une écriture éparse (la clé décimale allouée par put_index, comme à
-// BASE), jamais d'une dé-spécialisation : le coût total des reprises est au plus
-// 4 × le nombre de ces écritures -- AMORTI linéaire, et au plus BASE à un facteur
-// constant près sur tout motif. Une suite trop courte (les pairs puis les
+// en boucle faisait osciller toute la queue, 30-40 fois BASE). Chaque remise
+// d'une queue non vide compte un REMUEMENT (remuements_) ; la reprise n'est
+// permise que sous kRemuementsMax = 3 remuements. Le compteur ne retombe à zéro
+// que lorsque la DERNIÈRE clé d'indice est RETIRÉE (remove_own, Arr::set_length)
+// -- jamais quand une reprise les absorbe toutes : sinon N1 oscillerait sans fin.
+// LA BORNE : une oscillation coûte O(q) (q clés allouées par remove_index, puis
+// reprises) ; entre deux remises à zéro il y en a au plus 3, soit O(3·p) ; et
+// après une remise à zéro (toutes les clés d'indice retirées, au prix de BASE),
+// une nouvelle queue de q cases doit d'abord être REBÂTIE par q écritures, qui
+// paient son O(q). Le coût total est BASE + O(K·p) + O(écritures). Toute autre clé
+// reprise vient d'une écriture éparse (la clé allouée par put_index, comme à
+// BASE) : au plus 4 fois ces écritures (kFractionReprise). Pas de décroissance
+// avec le temps : N1 n'écrit aucune queue neuve, décroître y rouvrirait
+// l'oscillation et la borne tomberait.
+// Une suite trop courte (les pairs puis les
 // impairs : une clé adjacente sur N/2) reste éparse, comme avant la réabsorption ;
 // la mesurer coûte O(m) < O(p/4), une fois par position de queue (après le refus,
 // la queue s'arrête sur une clé existante, qu'un ajout n'atteint plus).
@@ -456,9 +465,10 @@ void Arr::reverse_dense() {
 Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
   assert(i == dense_.size() && has_index_keys());
   constexpr size_t kFractionReprise = 4;
+  constexpr uint8_t kRemuementsMax = 3;
   const size_t p = props_.size();
   std::vector<size_t> suite;   // TEMPORAIRE de l'opération, non chargé : les positions des clés reprises
-  if (extensible() && !remuee_) {
+  if (extensible() && remuements_ < kRemuementsMax) {
     char16_t buf[10];
     for (uint64_t k = static_cast<uint64_t>(i) + 1; k < 0xFFFFFFFFull; ++k) {
       const Property* q = find_own_view(decimale(static_cast<uint32_t>(k), buf));

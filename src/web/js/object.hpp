@@ -120,6 +120,12 @@ class Obj : public Cell {
   // find_own par le TEXTE d'une clé, sans fabriquer de Str (la réabsorption cherche
   // ses clés décimales dans un tampon de pile) : par l'index si props_ en a un.
   [[nodiscard]] const Property* find_own_view(std::u16string_view key) const;
+  // LE COMPTEUR D'OSCILLATIONS (Arr seul ; ronde 3 de 12c, N1) : le nombre de
+  // remuements -- remove_index ou despecialiser remettant une queue NON VIDE de la
+  // partie dense en propriétés -- depuis que la dernière clé d'indice a été
+  // RETIRÉE (remove_own, Arr::set_length). Saturé à 255. Dans Obj et non dans Arr :
+  // remove_own (un membre d'Obj) le remet à zéro.
+  uint8_t remuements_ = 0;
   std::vector<Property> props_;
   std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
 
@@ -199,9 +205,6 @@ class Arr final : public Obj {
   std::vector<Value> dense_;
   uint32_t length_ = 0;
   bool length_ecrivable_ = true;
-  // ronde 2, N1 : remove_index ou despecialiser a remis des cases denses en
-  // propriétés -- aucune reprise tant que props_ porte une clé d'indice.
-  bool remuee_ = false;
 };
 
 // UN MAILLON DE PORTÉE (§5.4 de la spec, précision du 6 septembre) : PAS un

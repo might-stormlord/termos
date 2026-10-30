@@ -296,6 +296,63 @@ TEST(web_js_array_refilling_a_hole_in_a_loop_does_not_churn_the_tail) {
   CHECK(tete < kPlafondTrou);
 }
 
+namespace {
+#ifdef NDEBUG
+constexpr int kNPush = 100000, kNShift = 200;
+constexpr double kPlafondRemue = 2.0;   // s CPU : b7e90b9 (drapeau définitif) ~1,7 s de push + des secondes de shift génériques
+#else
+constexpr int kNPush = 5000, kNShift = 50;
+constexpr double kPlafondRemue = 6.0;   // s CPU, Debug ASan (mesures au rapport, ronde 3)
+#endif
+// La file : 0..99, puis 0..kNPush-1 ; kNShift retraits en tête.
+std::string attendu_file() {
+  long somme = 0;
+  for (int r = 0; r < kNShift; ++r) somme += r < 100 ? r : r - 100;
+  const int tete = kNShift < 100 ? kNShift : kNShift - 100;
+  return std::to_string(100 + kNPush - kNShift) + "," + std::to_string(somme) + "," + std::to_string(tete);
+}
+}  // namespace
+
+// RONDE 3 : UN TABLEAU REMUÉ UNE FOIS (un trou rebouché) RETROUVE SA PARTIE DENSE
+// ET LES CHEMINS RAPIDES -- le compteur d'oscillations ne bloque la reprise
+// qu'après kRemuementsMax remuements, pas dès le premier (b7e90b9 le gardait
+// épars pour toujours : push ×4, shift ×390). Une file : push puis shift.
+TEST(web_js_array_an_array_stirred_once_regains_its_fast_paths) {
+  Heap h;
+  Vm vm(h);
+  const std::string p8 = std::to_string(kNPush), s8 = std::to_string(kNShift);
+  const std::u16string np(p8.begin(), p8.end()), ns(s8.begin(), s8.end());
+  const double t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var a = []; for (var i = 0; i < 100; i++) a.push(i); delete a[5]; a[5] = 5;"
+                  u" for (i = 0; i < " + np + u"; i++) a.push(i); var s = 0; for (var r = 0; r < " + ns + u"; r++) s += a.shift();"
+                  u" a.length + ',' + s + ',' + a[0]"),
+           attendu_file());
+  const double t = cpu_s() - t0;
+  std::printf("    remué une fois puis %d push et %d shift : %.3f s (plafond %.1f s)\n", kNPush, kNShift, t, kPlafondRemue);
+  CHECK(t < kPlafondRemue);
+  Arr* a = tableau_global(h, vm, u"a");
+  REQUIRE(a != nullptr);
+  CHECK_EQ(a->dense().size(), static_cast<size_t>(a->length()));
+}
+
+// RONDE 3 : LE COMPTEUR RETOMBE quand plus aucune clé d'indice ne reste, Y COMPRIS
+// par `delete` (remove_own) -- pas seulement par `length = 0`. Ici le tableau a
+// oscillé jusqu'au plafond (reprise interdite), puis on supprime ses clés éparses
+// une à une : rempli ensuite à rebours, il se reprend.
+TEST(web_js_array_deleting_the_last_sparse_key_resets_the_stir_count) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, u"var a = []; for (var i = 0; i < 10; i++) a[i] = i; for (var r = 0; r < 6; r++) { delete a[5]; a[5] = r }"
+                 u" a.length") == "10");
+  Arr* a = tableau_global(h, vm, u"a");
+  REQUIRE(a != nullptr);
+  CHECK_EQ(a->dense().size(), size_t{6});   // au plafond : 6..9 restent éparses
+  REQUIRE(ev(vm, u"delete a[6]; delete a[7]; delete a[8]; delete a[9]; a[9] = 9; a[8] = 8; a[7] = 7; a[6] = 6; a.join('')") ==
+          "0123456789");
+  CHECK_EQ(a->dense().size(), size_t{10});
+  CHECK(!a->has_index_keys());
+}
+
 // m2 (revue de 12b) : `has_index_keys` REDESCEND quand plus aucune clé d'indice ne
 // reste (`length = 0` après un `delete` au milieu, ou la reprise de toute la queue)
 // -- le chemin rapide d'ajout revient. Une clé d'indice qui RESTE (non configurable,
