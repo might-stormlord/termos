@@ -749,6 +749,17 @@ TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
   CHECK(refuse(u"var t = 1; (function () { return t })()", "t"));          // le programme de tête est global
   CHECK(refuse(u"let l = 1; (function () { return l })()", "l"));          // ses let/const aussi (le maillon lexical partagé)
   CHECK(refuse(u"let m = 1; m", "m"));
+  // Ronde 2 (N2) : chacune des deux gardes de declare_dans a son cas -- le nom propre
+  // ne vaut que pour une EXPRESSION de fonction (celui d'une déclaration de tête est un
+  // global) ; `arguments` ne se déclare pas dans une fléchée (au programme de tête : global).
+  CHECK(refuse(u"function f() { return f }", "f"));
+  CHECK(refuse(u"(() => arguments)()", "arguments"));
+  // Ronde 2 (N1) : une fermeture d'un `finally`, compilée d'abord dans la COPIE d'un saut
+  // sortant d'un bloc let ou d'un catch, ne voit pas ces noms -- à l'exécution leur
+  // portée est déjà dépilée. Trois sources : let + return, catch + return, let + break.
+  CHECK(refuse(u"(function () { try { { let b = 1; if (b) return 0 } } finally { (function () { return b })() } })()", "b"));
+  CHECK(refuse(u"(function () { try { throw 1 } catch (b) { return 0 } finally { (function () { return b })() } })()", "b"));
+  CHECK(refuse(u"(function () { for (;;) { try { { let b = 1; if (b) break } } finally { (function () { return b })() } } })()", "b"));
   CHECK(refuse(u"(function () { { let b = 1 } return b })()", "b"));       // un let d'un bloc FERMÉ
   CHECK(refuse(u"(function () { try {} catch (e) {} return e })()", "e"));
   CHECK(refuse(u"(function () { var o = {}; with (o) {} })()", "with"));
@@ -765,4 +776,23 @@ TEST(web_js_the_bootstrap_compiler_refuses_a_free_name) {
       u"})()", CompileMode::Bootstrap, in, err);
   if (c == nullptr) std::printf("    refusée à tort, ligne %u : %s\n", err.line, jstest::en_utf8(err.message).c_str());
   CHECK(c != nullptr);
+}
+
+// RONDE 2 (N1, O1) : LA COPIE D'UN `finally` voit la portée de son `try`, pas celle
+// du saut qui la déclenche. En script ordinaire, la fermeture du finally lit le
+// global (node : GLOBAL pour les trois formes) ; et la fonction de bloc du finally
+// (annexe B.3.3) est remontée comme sur le chemin sans saut (node : function, les deux).
+TEST(web_js_a_finally_copy_sees_the_scope_of_its_try) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var b = 'GLOBAL', out; (function () { try { { let b = 1; if (b) return 0 } }"
+                  u" finally { out = (function () { return b })() } })(); out"), std::string("GLOBAL"));
+  CHECK_EQ(ev(vm, u"var e = 'GLOBAL', out2; (function () { try { throw 1 } catch (e) { return 0 }"
+                  u" finally { out2 = (function () { return e })() } })(); out2"), std::string("GLOBAL"));
+  CHECK_EQ(ev(vm, u"var out3; (function () { for (;;) { try { { let b = 1; if (b) break } }"
+                  u" finally { out3 = (function () { return b })() } } })(); out3"), std::string("GLOBAL"));
+  CHECK_EQ(ev(vm, u"var r; function f(){ try { { let g = 1; if (g) return 0 } } finally { { function g(){} } r = typeof g } }"
+                  u" f(); r"), std::string("function"));
+  CHECK_EQ(ev(vm, u"var r2; function f2(){ try { { let g = 1; } } finally { { function g(){} } r2 = typeof g } }"
+                  u" f2(); r2"), std::string("function"));
 }

@@ -48,6 +48,11 @@ struct Controle {
   Genre genre;
   uint32_t tenues = 0;                         // valeurs retirées (Pop) en traversant
   uint32_t finale = kNone;                     // Finale : le bloc à recopier
+  // Finale : les portées COMPILÉES ouvertes à l'ouverture du `try` (tailles de
+  // lexicales_ et de catch_ouverts_). Une copie du bloc, émise par un saut qui sort
+  // d'un bloc let ou d'un catch, ne doit pas voir leurs noms : à l'exécution, leur
+  // portée est déjà dépilée (PopScope de traverser_un, cas Portee).
+  size_t lexicales_ouvertes = 0, catch_ouverts = 0;
   std::vector<std::u16string_view> etiquettes;
   std::vector<uint32_t> sorties;               // opérandes des sauts `break` à recoudre
   std::vector<uint32_t> suites;                // opérandes des sauts `continue` à recoudre
@@ -1398,6 +1403,8 @@ void Compilation::essai(uint32_t id) {
   const uint32_t lfh = saut(Op::TryBegin);
   ouvrir(Controle::Genre::Finale);
   controles_.back().finale = n.c;
+  controles_.back().lexicales_ouvertes = lexicales_.size();
+  controles_.back().catch_ouverts = catch_ouverts_.size();
   corps_d_essai(n.a, n.str, n.b);
   controles_.pop_back();
   situer(n);
@@ -1461,11 +1468,26 @@ void Compilation::traverser_un(size_t i, uint32_t tenues_sous) {
       const uint32_t bloc_finale = controles_[i].finale;
       std::vector<Controle> dessus(std::make_move_iterator(controles_.begin() + static_cast<std::ptrdiff_t>(i)),
                                    std::make_move_iterator(controles_.end()));
+      // ... et les PORTÉES telles qu'à l'ouverture du `try` (ronde 2 de 12a) : les
+      // let et catch ouverts entre lui et le saut sont fermés pendant la copie --
+      // la résolution statique de l'amorce comme l'annexe B.3.3 (nom_lexical_ouvert)
+      // ne doivent pas les voir. Une fermeture du bloc, compilée une fois et réutilisée
+      // par toutes les copies (gabarit_du_noeud_), a donc toujours l'instantané du `try`.
+      const size_t nl = dessus.front().lexicales_ouvertes, nc = dessus.front().catch_ouverts;
+      std::vector<std::vector<std::u16string_view>> lex_dessus(
+          std::make_move_iterator(lexicales_.begin() + static_cast<std::ptrdiff_t>(nl)),
+          std::make_move_iterator(lexicales_.end()));
+      lexicales_.resize(nl);
+      std::vector<std::u16string_view> catch_dessus(catch_ouverts_.begin() + static_cast<std::ptrdiff_t>(nc),
+                                                    catch_ouverts_.end());
+      catch_ouverts_.resize(nc);
       controles_.resize(i);
       if (tenues_sous > 0) ouvrir(Controle::Genre::Tenue, tenues_sous);
       instr(bloc_finale);
       if (tenues_sous > 0) controles_.pop_back();
       for (Controle& c : dessus) controles_.push_back(std::move(c));
+      for (auto& l : lex_dessus) lexicales_.push_back(std::move(l));
+      catch_ouverts_.insert(catch_ouverts_.end(), catch_dessus.begin(), catch_dessus.end());
       return;
     }
   }
