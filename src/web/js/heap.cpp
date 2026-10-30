@@ -21,10 +21,12 @@ Str* tombe() { return reinterpret_cast<Str*>(static_cast<uintptr_t>(1)); }
 size_t octets_hors_cellule(const Chunk& c) {
   size_t n = c.code.capacity() * sizeof(uint8_t) + c.constantes.capacity() * sizeof(Value) +
              c.gabarits.capacity() * sizeof(FunctionTemplate) +
-             (c.lignes.capacity() + c.noms_appeles.capacity()) * sizeof(std::pair<uint32_t, uint32_t>);
+             (c.lignes.capacity() + c.noms_appeles.capacity()) * sizeof(std::pair<uint32_t, uint32_t>) +
+             c.motifs.capacity() * sizeof(std::unique_ptr<RegexProgram>);
   for (const FunctionTemplate& g : c.gabarits)
     n += (g.parametres.capacity() + g.vars.capacity()) * sizeof(Str*) +
          g.fonctions.capacity() * sizeof(uint32_t);
+  for (const std::unique_ptr<RegexProgram>& m : c.motifs) n += m->octets();   // immuables : stables
   return n;
 }
 }  // namespace
@@ -181,6 +183,15 @@ void Heap::detruire(Cell* c) {
       delete b;
       break;
     }
+    case CellKind::Regex: {
+      Regex* r = static_cast<Regex*>(c);
+      // Un programme EMPRUNTÉ (littéral) est compté dans la charge de son Chunk ;
+      // un programme POSSÉDÉ (`new RegExp`) a été chargé avec la cellule.
+      octets += r->props_.capacity() * sizeof(Property) + r->index_.capacity() * sizeof(uint32_t) +
+                (r->propre_ ? r->propre_->octets() : 0);
+      delete r;
+      break;
+    }
     case CellKind::Chunk: {
       Chunk* k = static_cast<Chunk*>(c);
       // Le montant RETENU au scellement, pas les capacités du moment : c'est
@@ -290,6 +301,21 @@ void Heap::tracer_enfants(Tracer& t, Cell* c) {
         t.trace(p.setter);
       }
       t.trace(b->prim_);
+      break;
+    }
+    case CellKind::Regex: {
+      // La partie Obj, PUIS le Chunk qui PORTE le programme d'un littéral
+      // (décision n° 3) : sans lui, un littéral rendu par une fonction lirait le
+      // programme d'un Chunk collecté. nullptr pour un programme possédé.
+      Regex* r = static_cast<Regex*>(c);
+      t.trace(r->proto_);
+      for (const Property& p : r->props_) {
+        t.trace(p.key);
+        t.trace(p.value);
+        t.trace(p.getter);
+        t.trace(p.setter);
+      }
+      t.trace(r->porteur_);
       break;
     }
     case CellKind::Chunk: {
@@ -482,6 +508,30 @@ Box* Heap::new_box(Obj* prototype, Value primitive, BoxClass k) {
   return b;
 }
 
+Regex* Heap::new_regex(Obj* prototype, std::unique_ptr<RegexProgram> programme) {
+  void* mem = allouer(sizeof(Regex));
+  if (mem == nullptr) return nullptr;   // `programme` est libéré à la sortie
+  const RegexProgram* p = programme.get();
+  Regex* r = new (mem) Regex(prototype, p, nullptr, std::move(programme));
+  if (!charge(p->octets())) {
+    // Rien n'est enfilé : la cellule n'a jamais existé pour le tas (comme new_chunk).
+    delete r;   // libère aussi le programme
+    live_ -= sizeof(Regex);
+    return nullptr;
+  }
+  enfiler(r, sizeof(Regex));
+  return r;
+}
+
+Regex* Heap::new_regex_literal(Obj* prototype, Chunk* porteur, uint32_t indice) {
+  assert(porteur != nullptr && indice < porteur->motifs.size());
+  void* mem = allouer(sizeof(Regex));
+  if (mem == nullptr) return nullptr;
+  Regex* r = new (mem) Regex(prototype, porteur->motifs[indice].get(), porteur, nullptr);
+  enfiler(r, sizeof(Regex));
+  return r;
+}
+
 Args* Heap::new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& mapped) {
   // Le vecteur est chargé AVANT la cellule : un échec ne laisse rien à défaire.
   if (!charge(mapped.size() * sizeof(Str*))) return nullptr;
@@ -503,7 +553,8 @@ Args* Heap::new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& map
 Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
                        std::vector<FunctionTemplate> gabarits,
                        std::vector<std::pair<uint32_t, uint32_t>> lignes,
-                       std::vector<std::pair<uint32_t, uint32_t>> noms_appeles) {
+                       std::vector<std::pair<uint32_t, uint32_t>> noms_appeles,
+                       std::vector<std::unique_ptr<RegexProgram>> motifs) {
   void* mem = allouer(sizeof(Chunk));
   if (mem == nullptr) return nullptr;
   Chunk* k = new (mem) Chunk();
@@ -512,6 +563,7 @@ Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
   k->gabarits = std::move(gabarits);
   k->lignes = std::move(lignes);
   k->noms_appeles = std::move(noms_appeles);
+  k->motifs = std::move(motifs);
   const size_t octets = octets_hors_cellule(*k);
   if (!charge(octets)) {
     // Rien n'est enfilé : la cellule n'a jamais existé pour le tas.

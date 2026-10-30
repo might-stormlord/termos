@@ -340,12 +340,13 @@ TEST(web_js_compile_a_template_converts_each_substitution_with_tostring) {
            std::string("Const \"a\"\nGetName x\nToStringOp\nAdd\nConst \"b\"\nAdd\nSetCompletion\nEnd\n"));
 }
 
-TEST(web_js_compile_a_regexp_literal_is_refused_by_name_until_the_satellite) {
+// SATELLITE R4a : le refus temporaire est RETIRÉ ; un littéral est compilé
+// avec le script (ES5.1 §7.8.5) et instancié par `NewRegex k`.
+TEST(web_js_compile_a_regexp_literal_compiles_to_new_regex) {
   Heap h;
-  Interrupt in;
-  CompileError err;
-  CHECK(Compiler::compile(h, u"var r = /a/g;", CompileMode::Program, in, err) == nullptr);
-  CHECK(err.message.find(u"satellite") != std::u16string::npos);
+  CHECK(dis(h, u"var r = /a/g;").find("NewRegex 0") != std::string::npos);
+  const CompileError err = erreur_de_compilation(h, u"var r = /(/;");
+  CHECK(err.message.rfind(u"expression régulière invalide", 0) == 0);
   CHECK_EQ(err.line, 1u);
   CHECK_EQ(err.col, 9u);
 }

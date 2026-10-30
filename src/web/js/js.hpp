@@ -16,6 +16,7 @@
 #include "web/js/object.hpp"
 #include "web/js/opcode.hpp"
 #include "web/js/regex/regex.hpp"
+#include "web/js/regexp.hpp"
 #include "web/js/string.hpp"
 #include "web/js/value.hpp"
 #include "web/js/vm.hpp"

@@ -2,6 +2,7 @@
 // (tâche 3) : marquage à pile explicite, tables faibles, points de collecte.
 #pragma once
 #include <cstddef>
+#include <memory>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -51,6 +52,7 @@ class WeakHolder {
 // le sien : new_string, intern, new_chunk, charge, decharge
 // (Compiler::compile(), Obj), new_object, new_array, new_env, new_function,
 // new_intrinsic, new_native (le constructeur de la Vm), new_arguments, new_box,
+// new_regex, new_regex_literal (regexp_instancier),
 // pressure, Execution,
 // add/remove_root_source (la machine, tâche 7), collect_when_idle
 // (Vm::collecter_au_repos(), pour Vm::eval() : avant de compiler, puis pour
@@ -98,14 +100,25 @@ class Heap {
   // la spec (§10 : `new_box(Value prim, BoxClass k)`) : le tas ne connaît pas
   // les intrinsèques -- ils appartiennent à la Vm, comme pour new_object().
   [[nodiscard]] Box* new_box(Obj* prototype, Value primitive, BoxClass k);
-  // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les cinq vecteurs
-  // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
-  // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.
+  // UNE RegExp DE `new RegExp` (§11.6) : le programme est POSSÉDÉ, et chargé à
+  // octets() AVEC la cellule. nullptr au plafond (le programme est alors libéré
+  // par le unique_ptr : rien n'est retenu).
+  [[nodiscard]] Regex* new_regex(Obj* prototype, std::unique_ptr<RegexProgram> programme);
+  // UNE RegExp D'UN LITTÉRAL : le programme `indice` de porteur->motifs, EMPRUNTÉ.
+  // La cellule trace `porteur` : le Chunk -- et donc son programme et sa charge --
+  // vit au moins autant qu'elle. nullptr au plafond.
+  [[nodiscard]] Regex* new_regex_literal(Obj* prototype, Chunk* porteur, uint32_t indice);
+  // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les six vecteurs
+  // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres ;
+  // motifs compris : octets() de chaque programme), comme ceux d'un Obj.
+  // nullptr au plafond -- rien n'est alors retenu.
   // `noms_appeles` : la table latérale du refus nommé (chunk.hpp, 12a).
+  // `motifs` : les programmes des littéraux `/…/` (chunk.hpp, satellite R4a).
   [[nodiscard]] Chunk* new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
                                  std::vector<FunctionTemplate> gabarits,
                                  std::vector<std::pair<uint32_t, uint32_t>> lignes,
-                                 std::vector<std::pair<uint32_t, uint32_t>> noms_appeles = {});
+                                 std::vector<std::pair<uint32_t, uint32_t>> noms_appeles = {},
+                                 std::vector<std::unique_ptr<RegexProgram>> motifs = {});
 
   // ⚠️ LA COMPTABILITÉ N'EST PAS SEULEMENT CELLE DES CELLULES : les vecteurs
   // derrière Obj (props_, index_) et Arr (dense_) vivent HORS des cellules et

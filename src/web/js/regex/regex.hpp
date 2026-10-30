@@ -102,10 +102,11 @@ struct RegexProgram {
 
 enum class RegexCompil : uint8_t { Ok, Syntaxe, Interrompue };
 
-// ⚠️ ORPHELINES DÉCLARÉES (regex_compile, regex_search) : leurs appelants de
-// production sont le compilateur de scripts (les littéraux, satellite R4a) et
-// les intrinsèques %RegexCreate / %RegexExecRaw (R4b) ; retirer chaque mention
-// à l'arrivée de son appelant. D'ici là, seuls les tests.
+// regex_compile a ses appelants de production : le compilateur de scripts (les
+// littéraux `/…/`) et le constructeur de la Vm (RegExp.prototype), satellite R4a.
+// ⚠️ ORPHELINE DÉCLARÉE (regex_search) : son appelant de production est
+// l'intrinsèque %RegexExecRaw (R4b) ; retirer cette mention à son arrivée.
+// D'ici là, seuls les tests.
 
 // COMPILE `motif` avec `drapeaux` (ES5.1 §15.10.1, §15.10.4.1). Syntaxe : `erreur`
 // porte le message NOMMÉ (il devient le message d'une SyntaxError). ⚠️ DANS CET

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,6 +29,7 @@
 #include "web/js/ast_parser.hpp"
 #include "web/js/native.hpp"
 #include "web/js/opcode.hpp"
+#include "web/js/regex/regex.hpp"
 
 namespace sshos::web::js {
 
@@ -105,8 +107,8 @@ class Compilation {
   template <class T>
   bool reserver(std::vector<T>& v, size_t n, size_t& compte);
   void rendre() {
-    h_.decharge(compte_code_ + compte_lignes_ + compte_noms_);
-    compte_code_ = compte_lignes_ = compte_noms_ = 0;
+    h_.decharge(compte_code_ + compte_lignes_ + compte_noms_ + compte_motifs_);
+    compte_code_ = compte_lignes_ = compte_noms_ = compte_motifs_ = 0;
   }
   uint32_t emettre(Op op);                     // rend le pc de l'instruction
   void emettre_u8(Op op, uint32_t x);
@@ -185,6 +187,11 @@ class Compilation {
   // COMPILATION, à leur capacité. Rendu au scellement (new_chunk recharge le
   // montant final) ou par le destructeur sur un échec : la symétrie est celle du ~Heap.
   size_t compte_code_ = 0, compte_lignes_ = 0, compte_noms_ = 0;
+  // LES PROGRAMMES DES LITTÉRAUX `/…/` (Chunk::motifs), dans l'ordre de leurs
+  // `NewRegex k` ; compte_motifs_ : Σ octets(), CHARGÉ à chaque littéral et rendu
+  // par rendre() exactement comme compte_code_ (new_chunk recharge au scellement).
+  std::vector<std::unique_ptr<RegexProgram>> motifs_;
+  size_t compte_motifs_ = 0;
   std::unordered_map<uint64_t, uint32_t> nombres_;
   TableDeTextes chaines_;
   TableDeTextes noms_;
@@ -553,11 +560,34 @@ void Compilation::expr(uint32_t id) {
       }
       return;
     }
-    case AstKind::Regex:
-      // ⚠️ RETIRÉ PAR LE SATELLITE R4 : ce refus est TEMPORAIRE (orpheline de
-      // sens inverse) -- il disparaît quand RegExp arrive.
-      echouer(u"les expressions régulières (`/…/`) arrivent avec le satellite RegExp", n.line, n.col);
+    case AstKind::Regex: {
+      // ES5.1 §7.8.5 : compilé ICI, une fois par script ; une erreur de motif est
+      // une erreur PRÉCOCE (§16) -- le script entier ne s'exécute pas.
+      auto prog = std::make_unique<RegexProgram>();
+      std::u16string erreur;
+      switch (regex_compile(S(n.str), S(n.a), in_, *prog, erreur)) {
+        case RegexCompil::Ok: break;
+        case RegexCompil::Interrompue:
+          if (!echec_) {
+            echouer(u"compilation interrompue", n.line, n.col);
+            err_.interrupted = true;
+          }
+          return;
+        case RegexCompil::Syntaxe:
+          echouer(u"expression régulière invalide : " + erreur, n.line, n.col);
+          return;
+      }
+      // CHARGÉ pendant la compilation, comme code_ (Compilation::reserver) : rendu
+      // par rendre(), rechargé au scellement par new_chunk.
+      if (!h_.charge(prog->octets())) {
+        echouer_tas(u"script trop volumineux : ses expressions régulières dépassent le plafond mémoire du moteur");
+        return;
+      }
+      compte_motifs_ += prog->octets();
+      motifs_.push_back(std::move(prog));
+      emettre_u32(Op::NewRegex, static_cast<uint32_t>(motifs_.size() - 1));
       return;
+    }
     case AstKind::Ident: emettre_u32(Op::GetName, cst_nom(S(n.str))); return;
     case AstKind::This: emettre(Op::This); return;
     case AstKind::Null: emettre(Op::Null); return;
@@ -1599,7 +1629,7 @@ Chunk* Compilation::compiler() {
   if (echec_) return nullptr;
   rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
   Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_),
-                          std::move(noms_appeles_));
+                          std::move(noms_appeles_), std::move(motifs_));
   if (c == nullptr) epuise();
   return c;
 }

@@ -4,11 +4,13 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 #include "web/js/ast.hpp"        // FunFlag
 #include "web/js/object.hpp"
+#include "web/js/regex/regex.hpp"
 #include "web/js/value.hpp"
 
 namespace sshos::web::js {
@@ -45,6 +47,11 @@ class Chunk final : public Cell {
   // Le nom de l'appelé du `Call` au pc donné ; nullptr si l'appel n'est pas
   // nommé. Appelant : Vm::op_appel (le message « … n'est pas une fonction »).
   [[nodiscard]] Str* callee_name_at(uint32_t pc) const;
+  // LES PROGRAMMES DES LITTÉRAUX `/…/` (§8 l.855-856, §11.6) : compilés UNE fois avec
+  // le script -- une erreur de motif y est une erreur PRÉCOCE (ES5.1 §7.8.5) --,
+  // instanciés par `NewRegex k` à CHAQUE évaluation. CHARGÉS au scellement
+  // (octets() de chacun, dans charge_), comme les quatre autres vecteurs.
+  std::vector<std::unique_ptr<RegexProgram>> motifs;
 
  private:
   friend class Heap;

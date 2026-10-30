@@ -37,6 +37,7 @@
 #include "web/js/noms_connus.hpp"
 #include "web/js/number.hpp"
 #include "web/js/opcode.hpp"
+#include "web/js/regexp.hpp"
 
 namespace sshos::web::js {
 
@@ -238,7 +239,8 @@ void Vm::construire() {
       u"length", u"prototype", u"constructor", u"message", u"name", u"valueOf",
       u"toString", u"lineNumber", u"undefined", u"null", u"true", u"false", u"object",
       u"boolean", u"number", u"string", u"function", u"arguments", u"callee", u"eval",
-      u"value", u"writable", u"enumerable", u"configurable", u"get", u"set"};
+      u"value", u"writable", u"enumerable", u"configurable", u"get", u"set",
+      u"lastIndex", u"source", u"global", u"ignoreCase", u"multiline", u"index", u"input"};
   for (size_t i = 0; i < kAtomes; ++i) {
     atomes_[i] = heap_.intern(noms[i]);
     if (atomes_[i] == nullptr) naufrage_ = true;
@@ -316,6 +318,23 @@ void Vm::construire() {
     Str* vide = heap_.new_string(u"");
     if (vide == nullptr ||
         !intr_.error_proto[0]->add_own(heap_, atomes_[kMessage], Value::string(vide), kWritable | kConfigurable)) {
+      naufrage_ = true;
+      return;
+    }
+  }
+  // RegExp.prototype (ES5.1 §15.10.6) : « itself a regular expression object »,
+  // de motif VIDE -- source "(?:)", aucun drapeau, lastIndex 0 --, compilé ici
+  // (une Interrupt locale sans source : rien ne l'arrête) et POSSÉDÉ par la cellule.
+  {
+    auto prog = std::make_unique<RegexProgram>();
+    std::u16string erreur;
+    Interrupt in;
+    if (regex_compile(u"", u"", in, *prog, erreur) != RegexCompil::Ok) {
+      naufrage_ = true;
+      return;
+    }
+    intr_.regexp_proto = regexp_instancier(*this, intr_.object_proto, std::move(prog), nullptr, 0);
+    if (intr_.regexp_proto == nullptr) {
       naufrage_ = true;
       return;
     }
@@ -452,6 +471,7 @@ void Vm::trace_roots(Tracer& t) {
   t.trace(intr_.string_proto);
   t.trace(intr_.number_proto);
   t.trace(intr_.boolean_proto);
+  t.trace(intr_.regexp_proto);
   for (Obj* p : intr_.error_proto) t.trace(p);
   for (Obj* p : porteurs_) t.trace(p);
   t.trace(programme_);
@@ -2372,7 +2392,8 @@ Step Vm::op_binaire(Op op) {
       case Op::InitGetter: case Op::InitSetter: case Op::Closure: case Op::PushBlockScope:
       case Op::PushWith: case Op::PopScope: case Op::TryBegin: case Op::TryEnd:
       case Op::PushCatchScope: case Op::ForInPrepare: case Op::ForInNext: case Op::SetCompletion:
-      case Op::End: case Op::RenewBlockScope: case Op::Tremplin: case Op::CallIntrinsic: case Op::kCount:
+      case Op::End: case Op::RenewBlockScope: case Op::Tremplin: case Op::CallIntrinsic: case Op::NewRegex:
+      case Op::kCount:
         assert(false && "op_binaire : opcode inattendu");
         break;
     }
@@ -2958,6 +2979,15 @@ Step Vm::executer(Op op) {
       PlainObj* o = heap_.new_object(intr_.object_proto);
       if (o == nullptr) return refus_du_tas();
       pile_[sp_++] = Value::object(o);
+      return Step::Next;
+    }
+    case Op::NewRegex: {
+      // Un objet NEUF à chaque évaluation (ES5.1 §7.8.5), qui EMPRUNTE le
+      // programme compilé avec le script. nullptr : rien de visible n'a eu lieu
+      // (regexp_instancier alloue tout avant d'écrire) -- rejouable.
+      Regex* r = regexp_instancier(*this, intr_.regexp_proto, nullptr, f.chunk, u32());
+      if (r == nullptr) return refus_du_tas();
+      pile_[sp_++] = Value::object(r);
       return Step::Next;
     }
     case Op::NewArray: {

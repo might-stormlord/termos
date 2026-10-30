@@ -2,7 +2,10 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
+#include "web/js/regex/regex.hpp"
 #include "web/js/string.hpp"
 #include "web/js/value.hpp"
 
@@ -322,6 +325,28 @@ class Box final : public Obj {
   ~Box() = default;   // privé : seul Heap détruit
   Value prim_;        // TRACÉE (une Str pour String)
   BoxClass classe_;
+};
+
+// UNE EXPRESSION RÉGULIÈRE (§6.2, §11.6). Un Obj ORDINAIRE pour ses propriétés --
+// source, global, ignoreCase, multiline, lastIndex sont des propriétés PROPRES de
+// DONNÉES (ES5.1 §15.10.7), posées par regexp_instancier() -- plus un programme.
+// ⚠️ LE PROGRAMME N'EST PAS UNE CELLULE (décision n° 3) : celui d'un LITTÉRAL
+// appartient au Chunk qui l'a compilé -- la cellule l'EMPRUNTE et TRACE ce Chunk,
+// sans quoi un littéral rendu par une fonction pendrait après la collecte de son
+// script ; celui de `new RegExp` est POSSÉDÉ, et CHARGÉ au tas à octets().
+// (`class Chunk;` est déclarée plus haut, avant Fun.)
+class Regex final : public Obj {
+ public:
+  [[nodiscard]] const RegexProgram& program() const { return *prog_; }
+
+ private:
+  friend class Heap;
+  Regex(Obj* proto, const RegexProgram* prog, Chunk* porteur, std::unique_ptr<RegexProgram> propre)
+      : Obj(CellKind::Regex, proto), prog_(prog), porteur_(porteur), propre_(std::move(propre)) {}
+  ~Regex() = default;                        // privé : seul Heap détruit
+  const RegexProgram* prog_;                 // JAMAIS nul : propre_.get(), ou un motif de porteur_
+  Chunk* porteur_;                           // TRACÉ ; nullptr si le programme est possédé
+  std::unique_ptr<RegexProgram> propre_;     // CHARGÉ à octets() ; déchargé par detruire()
 };
 
 }  // namespace sshos::web::js

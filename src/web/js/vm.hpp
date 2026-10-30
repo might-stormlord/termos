@@ -53,6 +53,9 @@ struct Intrinsics {
   Obj* string_proto = nullptr;     // Box(String, "")   -- ES5.1 §15.5.4
   Obj* number_proto = nullptr;     // Box(Number, +0)   -- ES5.1 §15.7.4
   Obj* boolean_proto = nullptr;    // Box(Boolean, false) -- ES5.1 §15.6.4
+  // UNE Regex de motif vide : « The RegExp prototype object is itself a regular
+  // expression object » (ES5.1 §15.10.6), propriétés « as if … new RegExp() ».
+  Obj* regexp_proto = nullptr;   // TRACÉ
   // Box(Error, undefined) : « itself an Error object » (ES5.1 §15.11.4).
   std::array<Obj*, static_cast<size_t>(ErrorKind::kCount)> error_proto{};
   // L'`eval` INTRINSÈQUE (tâche 8), aussi posé sur le global. `CallEval` le
@@ -154,6 +157,9 @@ class Vm final : public RootSource {
                          kBoolean, kNumber, kString, kFunction, kArguments, kCallee, kEval,
                          // 12b : les champs d'un descripteur (ES5.1 §8.10.4), %GetOwnPropDesc.
                          kDescValue, kDescWritable, kDescEnumerable, kDescConfigurable, kDescGet, kDescSet,
+                         // Satellite R4a : les propriétés d'une RegExp (ES5.1 §15.10.7) et
+                         // celles du tableau d'exec (§15.10.6.2, R4b).
+                         kLastIndex, kSource, kGlobal, kIgnoreCase, kMultiline, kIndex, kInput,
                          kAtomes };
   [[nodiscard]] Str* atome(Atome a) const { return atomes_[a]; }
   // ToObject pour un natif (Object(x), Object.prototype.valueOf) : la Box, ou

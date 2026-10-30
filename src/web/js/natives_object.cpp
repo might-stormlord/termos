@@ -32,6 +32,7 @@ std::u16string_view classe_de(const Value& v) {
     case CellKind::Arr: return u"Array";
     case CellKind::Fun: return u"Function";
     case CellKind::Args: return u"Arguments";
+    case CellKind::Regex: return u"RegExp";   // littéral, `new RegExp`, et RegExp.prototype (ES5.1 §15.10.6)
     case CellKind::Box:
       switch (static_cast<const Box*>(o)->box_class()) {
         case BoxClass::Number: return u"Number";
