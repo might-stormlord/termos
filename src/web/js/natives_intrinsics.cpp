@@ -378,14 +378,13 @@ struct Resultat {
   uint8_t drapeaux = 0;
 };
 Resultat appliquer(const Actuelle& c, const Descripteur& d) {
-  bool accesseur = c.presente ? c.accesseur : d.accesseur();
-  Value valeur = c.presente ? c.valeur : Value(), getter = c.getter, setter = c.setter;
+  // La FORME : celle du descripteur s'il en a une (9.b-c : elle peut changer),
+  // sinon l'actuelle (un descripteur générique, 8), sinon des données (4.a).
+  // Les champs de l'AUTRE forme sont déjà à leurs défauts dans `c` -- propre() ne
+  // remplit que ceux de la sienne : la conversion n'a rien à effacer.
+  const bool accesseur = (d.accesseur() || d.donnees()) ? d.accesseur() : (c.presente && c.accesseur);
+  Value valeur = c.valeur, getter = c.getter, setter = c.setter;
   bool ecrivable = c.ecrivable, enumerable = c.enumerable, configurable = c.configurable;
-  if (c.presente && (d.accesseur() || d.donnees()) && d.accesseur() != c.accesseur) {
-    accesseur = d.accesseur();
-    valeur = getter = setter = Value();
-    ecrivable = false;
-  }
   if (d.champs & kChValeur) valeur = d.valeur;
   if (d.champs & kChEcrivable) ecrivable = d.ecrivable;
   if (d.champs & kChGet) getter = d.getter;
