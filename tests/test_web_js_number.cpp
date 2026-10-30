@@ -345,6 +345,15 @@ TEST(web_js_number_encode_uri_component_on_8_mi_units_yields_to_a_stop) {
 }
 
 TEST(web_js_number_decode_uri_component_on_8_mi_units_yields_to_a_stop) {
+  // Les lettres seules : c'est la branche ordinaire qui doit consulter.
+  {
+    Heap h0;
+    Vm vm0(h0);
+    REQUIRE(jstest::ev(vm0, u"var s = 'a'; while (s.length < 8388608) s += s; s.length") == "8388608");
+    int appels0 = 0;
+    sshos::web::Interrupt in0([&] { return ++appels0 == 2; });
+    CHECK(vm0.eval(u"decodeURI(s).length", in0).kind == Completion::Kind::Interrupted);
+  }
   Heap h;
   Vm vm(h);
   REQUIRE(jstest::ev(vm, u"var s = '%41a'; while (s.length < 8388608) s += s; s.length") == "8388608");   // 4 * 2^21
@@ -358,13 +367,42 @@ TEST(web_js_number_decode_uri_component_on_8_mi_units_yields_to_a_stop) {
   CHECK_EQ(d.value.as_number(), 4194304.0);   // « Aa » par groupe
 }
 
-TEST(web_js_number_escape_and_unescape_on_8_mi_units_yield_to_a_stop) {
+// Que des « %XX » : c'est la branche du pourcentage qui doit consulter (le test précédent mêle des lettres).
+TEST(web_js_number_decode_uri_component_of_pure_escapes_yields_to_a_stop) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(jstest::ev(vm, u"var s = '%41'; while (s.length < 6000000) s += s; s.length") == "6291456");   // 3 * 2^21
+  int appels = 0;
+  sshos::web::Interrupt in([&] { return ++appels == 2; });
+  const Completion c = vm.eval(u"decodeURIComponent(s).length", in);
+  CHECK(c.kind == Completion::Kind::Interrupted);
+  sshos::web::Interrupt suite;
+  const Completion d = vm.resume(suite);
+  REQUIRE(d.kind == Completion::Kind::Normal);
+  CHECK_EQ(d.value.as_number(), 2097152.0);
+}
+
+TEST(web_js_number_escape_on_8_mi_units_yields_to_a_stop) {
   Heap h;
   Vm vm(h);
   REQUIRE(jstest::ev(vm, u"var s = 'a'; while (s.length < 8388608) s += s; s.length") == "8388608");
   int appels = 0;
   sshos::web::Interrupt in([&] { return ++appels == 2; });
-  const Completion c = vm.eval(u"unescape(escape(s)).length", in);
+  const Completion c = vm.eval(u"escape(s).length", in);
+  CHECK(c.kind == Completion::Kind::Interrupted);
+  sshos::web::Interrupt suite;
+  const Completion d = vm.resume(suite);
+  REQUIRE(d.kind == Completion::Kind::Normal);
+  CHECK_EQ(d.value.as_number(), 8388608.0);
+}
+
+TEST(web_js_number_unescape_on_8_mi_units_yields_to_a_stop) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(jstest::ev(vm, u"var s = 'a'; while (s.length < 8388608) s += s; s.length") == "8388608");
+  int appels = 0;
+  sshos::web::Interrupt in([&] { return ++appels == 2; });
+  const Completion c = vm.eval(u"unescape(s).length", in);
   CHECK(c.kind == Completion::Kind::Interrupted);
   sshos::web::Interrupt suite;
   const Completion d = vm.resume(suite);
