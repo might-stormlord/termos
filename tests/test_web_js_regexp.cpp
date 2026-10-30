@@ -185,6 +185,15 @@ TEST(web_js_regexp_exec_and_to_string_check_their_receiver) {
   CHECK_EQ(ev(vm, u"RegExp.prototype.exec.call({}, 'a')"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"RegExp.prototype.test.call(null, 'a')"), std::string("THROW"));       // this BRUT
   CHECK_EQ(ev(vm, u"RegExp.prototype.toString.call({})"), std::string("THROW"));
+  // ES5.1 §15.10.6.2 : le receveur (étape 1) AVANT ToString(string) (étape 2) et
+  // AVANT la lecture de lastIndex -- ni le toString ni l'accesseur ne tournent. Le
+  // garde de %RegexExecRaw lèverait aussi une TypeError, mais APRÈS eux (revue R4b, I1).
+  CHECK_EQ(ev(vm, u"var log = '', t; try { RegExp.prototype.exec.call({}, { toString: function(){ log += 's'; return 'a' } }) }"
+                  u" catch (e) { t = e.name } log + t"), std::string("TypeError"));
+  CHECK_EQ(ev(vm, u"var log = '', t; try { RegExp.prototype.test.call({}, { toString: function(){ log += 's'; return 'a' } }) }"
+                  u" catch (e) { t = e.name } log + t"), std::string("TypeError"));
+  CHECK_EQ(ev(vm, u"var log = '', t; try { RegExp.prototype.exec.call({ get lastIndex(){ log += 'g'; return 0 } }, 'a') }"
+                  u" catch (e) { t = e.name } log + t"), std::string("TypeError"));
   CHECK_EQ(ev(vm, u"/a\\/b/g.toString() + RegExp.prototype.toString.call(/x/im) + RegExp.prototype"),
            std::string("/a\\/b/g/x/im/(?:)/"));
 }
@@ -244,8 +253,11 @@ TEST(web_js_regexp_catastrophic_backtracking_is_a_named_error) {
 
 // LE CAS QUE LA SPEC NOMME (§11.5). Un appariement coupé par un Stop REPART DU MÊME
 // INDEX : lastIndex n'a pas bougé pendant le vol. `(a+)+c` échoue en ~2^18 pas à la
-// position 0, PUIS `a` y réussit : un exec qui aurait avancé lastIndex en route
-// repartirait de 1 et rendrait "1,2".
+// position 0, PUIS `a` y réussit. ⚠️ SEULE LA LECTURE EN VOL DISCRIMINE : la reprise
+// ne rejoue que le CallIntrinsic, dont l'argument `%ToInteger(R.lastIndex)` est
+// DÉJÀ sur la pile -- un exec qui écrirait lastIndex avant l'appariement rendrait
+// quand même "0,1" à la reprise (mesuré, mutation (b) de R4b). L'assertion finale
+// vérifie le résultat, pas le défaut.
 TEST(web_js_regex_an_interrupted_match_restarts_from_the_same_index) {
   Heap h;
   Vm vm(h);
@@ -268,6 +280,8 @@ TEST(web_js_regexp_natives_survive_the_gc_torture_and_interruptions) {
   Heap h;
   h.set_gc_stress_for_tests(true);
   Vm vm(h);
+  // L'ÉCART, jamais un seuil absolu : l'amorce collecte déjà dans le constructeur.
+  const size_t avant = h.collections_for_tests();
   int appels = 0;
   Interrupt in([&] { return (++appels % 2) == 0; });
   Completion c = vm.eval(u"var n = 0; for (var i = 0; i < 20; i++) { var m = new RegExp('(b)(c)?', 'g').exec('abcab' + i);"
@@ -278,6 +292,7 @@ TEST(web_js_regexp_natives_survive_the_gc_torture_and_interruptions) {
   }
   REQUIRE(c.kind == Completion::Kind::Normal);
   CHECK_EQ(c.value.as_number(), 20.0 * (1 + 1 + 1));
+  CHECK(h.collections_for_tests() - avant > 100);
 }
 
 namespace {
@@ -335,7 +350,7 @@ TEST(web_js_regexp_a_literal_refused_by_the_heap_is_replayed) {
 TEST(web_js_regexp_a_constructed_regexp_refused_by_the_heap_is_replayed) {
   const Balayage b = balayer(u"var P = 'a'; while (P.length < 1024) P += P; 0",
                              u"var t = ''; for (var i = 0; i < 4; i++) t += new RegExp(P + i, 'g').source.length + ','; t",
-                             "1025,1025,1025,1025,", 40960, 49152, 384);
+                             "1025,1025,1025,1025,", 40960, 49152, 768);
   CHECK_EQ(b.faux, 0);
   CHECK_EQ(b.aborts, 0);
   CHECK(b.rejeux >= b.positions / 2);
