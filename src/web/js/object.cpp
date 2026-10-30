@@ -253,10 +253,7 @@ bool Obj::remove_own(const Str* key) {
   Heap::note_write(this);
   props_.erase(props_.begin() + (p - props_.data()));   // ordre d'insertion conservé
   reindex();
-  if (indice) {
-    recompter_indices();
-    if (!has_index_keys()) remuements_ = 0;   // ronde 3 : la dernière clé d'indice RETIRÉE
-  }
+  if (indice) recompter_indices();
   return true;
 }
 
@@ -287,7 +284,7 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
       // écrite (ci-dessous, comme avant 12c). Sinon : l'ajout, et la reprise de
       // la queue (reprendre_la_queue).
       char16_t buf[10];
-      if (find_own_view(decimale(i, buf)) == nullptr) return reprendre_la_queue(h, i, v) == Reprise::Faite;
+      if (find_own_view(decimale(i, buf)) == nullptr) return reprendre_la_queue(h, i, &v) == Reprise::Faite;
     }
   }
   // Propriété ordinaire à clé décimale (indice épars, ou 2^32 - 1 qui n'est pas un indice).
@@ -300,6 +297,15 @@ bool Arr::put_index(Heap& h, uint32_t i, Value v) {
     p->value = v;
   } else if (!add_own(h, key, v, kDefaultData)) {   // push_property compte l'époque
     return false;
+  } else if (i != 0xFFFFFFFFu) {
+    // ronde 4 : une écriture éparse qui ALLOUE sa clé d'indice crédite la reprise
+    // (le CRÉDIT, au-dessus de reprendre_la_queue). Assez de crédit pour toute la
+    // queue : la suite qui part de la fin dense est tentée ici -- sans elle, un
+    // tableau remué une fois puis rempli par `push` (des écritures au-delà de la
+    // fin dense) ne retrouverait jamais sa partie dense. Un refus du tas laisse
+    // le tableau épars : l'écriture, elle, est faite.
+    credit_ = credit_ > 0xFFFFFFFFu - kCreditParEcriture ? 0xFFFFFFFFu : credit_ + kCreditParEcriture;
+    if (credit_ >= props_.size()) (void)reprendre_la_queue(h, static_cast<uint32_t>(dense_.size()), nullptr);
   }
   if (i != 0xFFFFFFFFu && length_ < i + 1) length_ = i + 1;
   return true;
@@ -328,7 +334,6 @@ bool Arr::remove_index(Heap& h, uint32_t i) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);   // même pour une queue vide : dense_ rétrécit
-  if (queue > 0 && remuements_ < 255) ++remuements_;   // ronde 3 : une oscillation de plus
   // reinserer et non add_own : un tableau NON EXTENSIBLE se re-clé quand même
   // (la propriété existait déjà, dans la partie dense).
   for (size_t k = 0; k < queue; ++k) {
@@ -362,7 +367,6 @@ bool Arr::despecialiser(Heap& h, uint32_t depuis) {
   if (!reserve_charged(h, props_, apres)) return false;
   if (apres > kIndexThreshold && !reserve_charged(h, index_, index_size_for(apres))) return false;
   Heap::note_write(this);
-  if (remuements_ < 255) ++remuements_;   // ronde 3 : une oscillation de plus (la queue n'est pas vide ici)
   for (size_t k = 0; k < queue; ++k) {
     const bool ok = reinserer(h, cles[k], dense_[depuis + k], kDefaultData);   // dans la place réservée
     assert(ok);
@@ -399,7 +403,6 @@ bool Arr::set_length(Heap& h, uint32_t n) {
   }
   reindex();
   if (has_index_keys()) recompter_indices();   // m2 : la troncature a pu ôter la dernière clé d'indice
-  if (!has_index_keys()) remuements_ = 0;     // ronde 3 : la queue remuée a disparu, par un RETRAIT
   length_ = plancher;
   return plancher == n;
 }
@@ -430,56 +433,56 @@ void Arr::reverse_dense() {
 }
 
 // LA RÉABSORPTION (report de la phase A, registre de la tâche 2 ; tâche 12c,
-// ronde 1). Un AJOUT en queue (i == dense_.size(), la clé i ABSENTE -- put_index
-// l'a cherchée) sur un tableau qui porte des clés d'indice propres : `v` va dans
-// la partie dense ; puis, si la suite i+1, i+2… de propriétés de DONNÉES
-// ORDINAIRES (kDefaultData) est assez longue, elle la rejoint -- seulement sur
-// un tableau extensible.
+// rondes 1 à 4). Deux appelants, dans put_index :
+// - un AJOUT en queue (i == dense_.size(), la clé i ABSENTE -- put_index l'a
+//   cherchée) sur un tableau qui porte des clés d'indice propres : `*v` va dans la
+//   partie dense, puis la suite i+1, i+2… peut la rejoindre ;
+// - une écriture ÉPARSE qui vient d'allouer sa clé, quand le crédit couvre props_ :
+//   `v` est nul, et la suite part de la fin dense elle-même (debut == dense_.size()).
+// La suite : des propriétés de DONNÉES ORDINAIRES (kDefaultData) consécutives --
+// seulement sur un tableau extensible.
 // ⚠️ LE COÛT (I1 de la revue) : chaque clé se cherche par l'index (find_own_view,
-// sans allouer), jamais par une passe sur props_ -- un ajout sans clé i+1 est O(1).
-// La reprise efface et réindexe props_ en O(p) : elle ne se fait que si la suite
-// compte m >= p/4 clés (kFractionReprise) : son O(p) est payé par m clés reprises.
-// ⚠️ LES OSCILLATIONS SONT BORNÉES -- ronde 2, N1 ; ronde 3 : remove_index et
-// despecialiser REMETTENT des cases denses en propriétés (`delete a[k]; a[k] = v`
-// en boucle faisait osciller toute la queue, 30-40 fois BASE). Chaque remise
-// d'une queue non vide compte un REMUEMENT (remuements_) ; la reprise n'est
-// permise que sous kRemuementsMax = 3 remuements. Le compteur ne retombe à zéro
-// que lorsque la DERNIÈRE clé d'indice est RETIRÉE (remove_own, Arr::set_length)
-// -- jamais quand une reprise les absorbe toutes : sinon N1 oscillerait sans fin.
-// LA BORNE : une oscillation coûte O(q) (q clés allouées par remove_index, puis
-// reprises) ; entre deux remises à zéro il y en a au plus 3, soit O(3·p) ; et
-// après une remise à zéro (toutes les clés d'indice retirées, au prix de BASE),
-// une nouvelle queue de q cases doit d'abord être REBÂTIE par q écritures, qui
-// paient son O(q). Le coût total est BASE + O(K·p) + O(écritures). Toute autre clé
-// reprise vient d'une écriture éparse (la clé allouée par put_index, comme à
-// BASE) : au plus 4 fois ces écritures (kFractionReprise). Pas de décroissance
-// avec le temps : N1 n'écrit aucune queue neuve, décroître y rouvrirait
-// l'oscillation et la borne tomberait.
-// Une suite trop courte (les pairs puis les
-// impairs : une clé adjacente sur N/2) reste éparse, comme avant la réabsorption ;
-// la mesurer coûte O(m) < O(p/4), une fois par position de queue (après le refus,
-// la queue s'arrête sur une clé existante, qu'un ajout n'atteint plus).
+// sans allouer), jamais par une passe sur props_. La reprise efface et réindexe
+// props_ en O(p) : elle ne se fait que si la suite compte m >= p/4 clés
+// (kFractionReprise).
+// ⚠️ LE CRÉDIT (ronde 4 ; N1 et la re-revue 3). remove_index et despecialiser
+// REMETTENT des cases denses en propriétés : `delete a[k]; a[k] = v` en boucle
+// faisait osciller toute la queue (30-40 fois BASE). Le drapeau (ronde 2) figeait
+// pour toujours un tableau remué une fois ; le compteur à remise à zéro (ronde 3)
+// se remettait à zéro à bas prix (`push` puis `pop`, une clé éparse jetable,
+// `a.length = N`). D'où un CRÉDIT, sans aucune remise :
+// - chaque écriture éparse qui ALLOUE sa clé d'indice (put_index) ajoute
+//   kCreditParEcriture = 4 ; rien d'autre ne crédite ;
+// - chaque clé TROUVÉE par la mesure consomme une unité, reprise ou non ; la mesure
+//   s'arrête quand le crédit est épuisé (au plus une recherche de plus, O(1)).
+// LA BORNE : les recherches et les reprises (O(p) <= 4m) coûtent au plus
+// O(4 x écritures éparses), qui ont chacune déjà payé à BASE l'allocation de leur
+// clé ; et une case n'est remise en propriété (remove_index, despecialiser) qu'après
+// être devenue dense par une écriture ou par une reprise payée -- au plus
+// écritures + crédit consommé. Total : BASE + O(écritures), quel que soit le motif.
 // ⚠️ ALLOUER D'ABORD : la capacité de dense_ AVANT le premier retrait ; Tas
 // laisse le tableau INTACT. Les propriétés reprises étaient {W, E, C} : la partie
 // dense les porte à l'identique (même valeur, mêmes attributs).
-Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
-  assert(i == dense_.size() && has_index_keys());
+Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t debut, const Value* v) {
+  assert(debut == dense_.size() && has_index_keys());
   constexpr size_t kFractionReprise = 4;
-  constexpr uint8_t kRemuementsMax = 3;
   const size_t p = props_.size();
   std::vector<size_t> suite;   // TEMPORAIRE de l'opération, non chargé : les positions des clés reprises
-  if (extensible() && remuements_ < kRemuementsMax) {
+  if (extensible()) {
     char16_t buf[10];
-    for (uint64_t k = static_cast<uint64_t>(i) + 1; k < 0xFFFFFFFFull; ++k) {
+    const uint64_t premier = static_cast<uint64_t>(debut) + (v != nullptr ? 1 : 0);
+    for (uint64_t k = premier; suite.size() < credit_ && k < 0xFFFFFFFFull; ++k) {
       const Property* q = find_own_view(decimale(static_cast<uint32_t>(k), buf));
       if (q == nullptr || q->flags != kDefaultData) break;
       suite.push_back(static_cast<size_t>(q - props_.data()));
     }
+    credit_ -= static_cast<uint32_t>(suite.size());   // la mesure se paie, reprise ou non
     if (suite.size() * kFractionReprise < p) suite.clear();   // trop courte : rien n'est repris
   }
   const size_t m = suite.size();
+  if (v == nullptr && m == 0) return Reprise::Faite;   // rien à écrire
   // ALLOUER D'ABORD : la place de v et des m reprises (croissance géométrique).
-  const size_t voulu = dense_.size() + 1 + m;
+  const size_t voulu = dense_.size() + (v != nullptr ? 1 : 0) + m;
   if (voulu > dense_.capacity() && !reserve_charged(h, dense_, std::max({voulu, dense_.capacity() * 2, size_t{4}})))
     return Reprise::Tas;
   std::vector<bool> otee;   // TEMPORAIRE, non chargé
@@ -489,7 +492,7 @@ Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
   }
   // ÉCRIRE ENSUITE : plus rien n'alloue (rétrécir props_ garde sa capacité).
   Heap::note_write(this);
-  dense_.push_back(v);
+  if (v != nullptr) dense_.push_back(*v);
   for (size_t r : suite) dense_.push_back(props_[r].value);
   if (m > 0) {
     size_t w = 0;
@@ -499,7 +502,7 @@ Arr::Reprise Arr::reprendre_la_queue(Heap& h, uint32_t i, Value v) {
     reindex();
     recompter_indices();   // m2 : la reprise a pu ôter la dernière clé d'indice
   }
-  if (length_ < i + 1) length_ = i + 1;
+  if (v != nullptr && length_ < debut + 1) length_ = debut + 1;
   return Reprise::Faite;
 }
 

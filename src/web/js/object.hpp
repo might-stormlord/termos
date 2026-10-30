@@ -120,12 +120,6 @@ class Obj : public Cell {
   // find_own par le TEXTE d'une clé, sans fabriquer de Str (la réabsorption cherche
   // ses clés décimales dans un tampon de pile) : par l'index si props_ en a un.
   [[nodiscard]] const Property* find_own_view(std::u16string_view key) const;
-  // LE COMPTEUR D'OSCILLATIONS (Arr seul ; ronde 3 de 12c, N1) : le nombre de
-  // remuements -- remove_index ou despecialiser remettant une queue NON VIDE de la
-  // partie dense en propriétés -- depuis que la dernière clé d'indice a été
-  // RETIRÉE (remove_own, Arr::set_length). Saturé à 255. Dans Obj et non dans Arr :
-  // remove_own (un membre d'Obj) le remet à zéro.
-  uint8_t remuements_ = 0;
   std::vector<Property> props_;
   std::vector<uint32_t> index_;   // vide sous le seuil ; sinon positions+1, 0 = libre
 
@@ -199,11 +193,19 @@ class Arr final : public Obj {
   // put_index, ajout en queue avec des clés d'indice propres (object.cpp). Une
   // reprise est O(p) en une instruction, amortie linéaire, bornée par
   // kMaxOwnProperties : exception à inscrire au §15.2 (tâche 17b).
-  [[nodiscard]] Reprise reprendre_la_queue(Heap& h, uint32_t i, Value v);
+  // `v` : la valeur ajoutée en `debut`, puis la suite debut+1… ; nul : la suite part
+  // de `debut` lui-même (une écriture éparse a crédité assez). debut == dense().size().
+  [[nodiscard]] Reprise reprendre_la_queue(Heap& h, uint32_t debut, const Value* v);
   explicit Arr(Obj* proto) : Obj(CellKind::Arr, proto) {}
   ~Arr() = default;   // privé : seul Heap détruit
+  // LE CRÉDIT DE REPRISE (ronde 4 de 12c ; object.cpp, au-dessus de
+  // reprendre_la_queue) : kCreditParEcriture par écriture éparse qui alloue sa clé
+  // d'indice ; chaque clé trouvée par la mesure en consomme une. JAMAIS remis à
+  // zéro : c'est ce qui borne les oscillations. Saturé à 2^32 - 1.
+  static constexpr uint32_t kCreditParEcriture = 4;
   std::vector<Value> dense_;
   uint32_t length_ = 0;
+  uint32_t credit_ = 0;
   bool length_ecrivable_ = true;
 };
 

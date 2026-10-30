@@ -283,17 +283,26 @@ TEST(web_js_array_refilling_a_hole_in_a_loop_does_not_churn_the_tail) {
                   u" for (var r = 0; r < N; r++) { delete b[0]; b[0] = r } b[0] + ',' + b[N - 1] + ',' + b.lastIndexOf(N - 1)"),
            std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1));
   const double tete = cpu_s() - t0;
-  // Le drapeau retombe avec la DERNIÈRE clé d'indice : vidé par `length = 0`, puis
-  // rempli à rebours, le tableau se reprend en entier.
+  // Rempli À REBOURS (ronde 4) : N écritures éparses donnent 4N de crédit, que les
+  // reprises CONSOMMENT -- quelques oscillations, puis plus rien.
+  t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var c = []; for (var i = N - 1; i >= 0; i--) c[i] = i;"
+                  u" for (var r = 0; r < N; r++) { delete c[N / 2]; c[N / 2] = r } c[N / 2] + ',' + c[N - 1] + ',' + c.length"),
+           std::to_string(kNTrou - 1) + "," + std::to_string(kNTrou - 1) + "," + n8);
+  const double rebours = cpu_s() - t0;
+  // Vidé par `length = 0`, puis rempli à rebours : chaque écriture éparse crédite
+  // la reprise (ronde 4), et le tableau se reprend en entier.
   REQUIRE(ev(vm, u"b.length = 0; for (var i = 300; i >= 0; i--) b[i] = i; b.length") == "301");
   {
     const Property* p = vm.global()->find_own(h.intern(u"b"));
     REQUIRE(p != nullptr && p->value.as_obj()->cell_kind() == CellKind::Arr);
     CHECK_EQ(static_cast<Arr*>(p->value.as_obj())->dense().size(), size_t{301});
   }
-  std::printf("    trou rebouché N=%d : au milieu %.3f s, en tête %.3f s (plafond %.1f s)\n", kNTrou, milieu, tete, kPlafondTrou);
+  std::printf("    trou rebouché N=%d : au milieu %.3f s, en tête %.3f s, rempli à rebours %.3f s (plafond %.1f s)\n", kNTrou,
+              milieu, tete, rebours, kPlafondTrou);
   CHECK(milieu < kPlafondTrou);
   CHECK(tete < kPlafondTrou);
+  CHECK(rebours < kPlafondTrou);
 }
 
 namespace {
@@ -313,10 +322,11 @@ std::string attendu_file() {
 }
 }  // namespace
 
-// RONDE 3 : UN TABLEAU REMUÉ UNE FOIS (un trou rebouché) RETROUVE SA PARTIE DENSE
-// ET LES CHEMINS RAPIDES -- le compteur d'oscillations ne bloque la reprise
-// qu'après kRemuementsMax remuements, pas dès le premier (b7e90b9 le gardait
-// épars pour toujours : push ×4, shift ×390). Une file : push puis shift.
+// RONDES 3 ET 4 : UN TABLEAU REMUÉ UNE FOIS (un trou rebouché) RETROUVE SA PARTIE
+// DENSE ET LES CHEMINS RAPIDES (b7e90b9 le gardait épars pour toujours : push ×4,
+// shift ×390). Ronde 4 : le trou rebouché n'a pas de crédit, mais les `push` qui
+// suivent sont des écritures éparses qui créditent ; la queue est reprise après
+// environ p/3 ajouts. Une file : push puis shift.
 TEST(web_js_array_an_array_stirred_once_regains_its_fast_paths) {
   Heap h;
   Vm vm(h);
@@ -335,22 +345,84 @@ TEST(web_js_array_an_array_stirred_once_regains_its_fast_paths) {
   CHECK_EQ(a->dense().size(), static_cast<size_t>(a->length()));
 }
 
-// RONDE 3 : LE COMPTEUR RETOMBE quand plus aucune clé d'indice ne reste, Y COMPRIS
-// par `delete` (remove_own) -- pas seulement par `length = 0`. Ici le tableau a
-// oscillé jusqu'au plafond (reprise interdite), puis on supprime ses clés éparses
-// une à une : rempli ensuite à rebours, il se reprend.
-TEST(web_js_array_deleting_the_last_sparse_key_resets_the_stir_count) {
+// RONDE 4 : UNE QUEUE RÉÉCRITE PAR DES ÉCRITURES ÉPARSES PAIE SA PROPRE REPRISE. Un
+// trou rebouché sans crédit laisse la queue éparse (aucune écriture éparse ne l'a
+// payée) ; ses clés supprimées puis réécrites à rebours créditent assez pour que
+// l'ajout en fin dense les reprenne. (Ronde 3 : le même scénario exerçait la remise
+// à zéro du compteur, qui n'existe plus.)
+TEST(web_js_array_sparse_writes_pay_for_the_reprise_of_their_tail) {
   Heap h;
   Vm vm(h);
   REQUIRE(ev(vm, u"var a = []; for (var i = 0; i < 10; i++) a[i] = i; for (var r = 0; r < 6; r++) { delete a[5]; a[5] = r }"
                  u" a.length") == "10");
   Arr* a = tableau_global(h, vm, u"a");
   REQUIRE(a != nullptr);
-  CHECK_EQ(a->dense().size(), size_t{6});   // au plafond : 6..9 restent éparses
+  CHECK_EQ(a->dense().size(), size_t{6});   // sans crédit : 6..9 restent éparses
   REQUIRE(ev(vm, u"delete a[6]; delete a[7]; delete a[8]; delete a[9]; a[9] = 9; a[8] = 8; a[7] = 7; a[6] = 6; a.join('')") ==
           "0123456789");
   CHECK_EQ(a->dense().size(), size_t{10});
   CHECK(!a->has_index_keys());
+}
+
+namespace {
+#ifdef NDEBUG
+constexpr int kNRemise = 8000;
+constexpr double kPlafondRemise = 5.0;   // s CPU par boucle : BASE 0,8-1,8 s, cff86cd 8,2-9,5 s (rapport, ronde 4)
+constexpr int kRDeclare = 4000, kToursDeclare = 20000;
+constexpr double kPlafondDeclare = 2.0;   // s CPU : BASE 6,5 s, cff86cd 4,4 s
+#else
+constexpr int kNRemise = 1000;
+constexpr double kPlafondRemise = 4.0;   // s CPU par boucle, Debug ASan (mesures au rapport, ronde 4)
+constexpr int kRDeclare = 1000, kToursDeclare = 5000;
+constexpr double kPlafondDeclare = 4.0;
+#endif
+}  // namespace
+
+// RONDE 4 (re-revue 3) : UNE OPÉRATION BON MARCHÉ NE ROUVRE PAS L'OSCILLATION. Le
+// compteur de la ronde 3 retombait dès qu'aucune clé d'indice ne restait -- un
+// `pop`, une clé éparse jetable ou `a.length = N` juste après une reprise totale --
+// et N1 oscillait de nouveau sans fin (×4 à ×14 BASE). Le crédit n'a pas de remise.
+TEST(web_js_array_a_cheap_reset_does_not_reopen_the_churn) {
+  Heap h;
+  Vm vm(h);
+  const std::string n8 = std::to_string(kNRemise);
+  const std::u16string n(n8.begin(), n8.end());
+  struct Boucle {
+    const char16_t* fin;
+    int longueur;   // la `length` finale
+  };
+  const Boucle boucles[] = {{u"a.push(0); a.pop()", kNRemise}, {u"a[N + 5] = 1; delete a[N + 5]", kNRemise + 6},
+                            {u"a[N] = 1; a.length = N", kNRemise}};
+  for (const Boucle& b : boucles) {
+    const double t0 = cpu_s();
+    CHECK_EQ(ev(vm, u"var N = " + n + u", a = []; for (var i = 0; i < N; i++) a[i] = i;"
+                    u" for (var r = 0; r < N; r++) { delete a[N / 2]; a[N / 2] = r; " + std::u16string(b.fin) + u" }"
+                    u" a.length + ',' + a[N / 2] + ',' + a[N - 1] + ',' + a.lastIndexOf(N - 1)"),
+             std::to_string(b.longueur) + "," + std::to_string(kNRemise - 1) + "," + std::to_string(kNRemise - 1) + "," +
+                 std::to_string(kNRemise - 1));
+    const double t = cpu_s() - t0;
+    std::printf("    N1 + remise bon marché N=%d : %.3f s (plafond %.1f s)\n", kNRemise, t, kPlafondRemise);
+    CHECK(t < kPlafondRemise);
+  }
+}
+
+// RONDE 4 : LA MESURE SE PAIE. Une suite trop courte (sous p/4) était re-mesurée à
+// chaque ajout en tête, en O(R) par tour (le cas déclaré des rondes 1 à 3, deux fois
+// plus rapide que BASE, mais linéaire par tour) : chaque clé trouvée consomme une
+// unité de crédit, et le crédit épuisé, l'ajout ne mesure plus rien.
+TEST(web_js_array_a_refused_measure_spends_its_credit) {
+  Heap h;
+  Vm vm(h);
+  const std::string r8 = std::to_string(kRDeclare), t8 = std::to_string(kToursDeclare);
+  const std::u16string r(r8.begin(), r8.end()), tours(t8.begin(), t8.end());
+  const double t0 = cpu_s();
+  CHECK_EQ(ev(vm, u"var R = " + r + u", a = []; for (var i = 1; i <= R; i++) a[i] = i; for (i = 0; i < 4 * R; i++) a[10 * R + i] = 1;"
+                  u" for (var k = 0; k < " + tours + u"; k++) { a[0] = k; delete a[0] }"
+                  u" a.length + ',' + (0 in a) + ',' + a[R] + ',' + a[10 * R]"),
+           std::to_string(14 * kRDeclare) + ",false," + r8 + ",1");
+  const double t = cpu_s() - t0;
+  std::printf("    suite courte R=%d, %d tours : %.3f s (plafond %.1f s)\n", kRDeclare, kToursDeclare, t, kPlafondDeclare);
+  CHECK(t < kPlafondDeclare);
 }
 
 // m2 (revue de 12b) : `has_index_keys` REDESCEND quand plus aucune clé d'indice ne
