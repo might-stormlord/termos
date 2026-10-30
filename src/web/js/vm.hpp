@@ -17,6 +17,8 @@
 
 namespace sshos::web::js {
 
+struct NomConnu;   // noms_connus.hpp -- inclus par vm.cpp seul
+
 // Retry : l'instruction a vu une allocation REFUSÉE avant tout effet visible
 // (ni objet écrit, ni liaison, ni trame poussée ou dépilée, ni gestionnaire,
 // ni pile sous ses opérandes) : la boucle la rembobine sur son premier octet,
@@ -69,7 +71,19 @@ class Vm final : public RootSource {
   static constexpr size_t kMaxStack = 64u * 1024u;               // cases
   static constexpr size_t kMaxSteps = 200u * 1000u * 1000u;      // par SCRIPT
 
-  explicit Vm(Heap& h);       // crée le global et les intrinsèques ; s'enregistre comme RootSource
+  // Les deux créent le global et les intrinsèques, s'enregistrent comme
+  // RootSource, puis exécutent l'AMORCE (§12.3).
+  // COMPILE SA PROPRE AMORCE (commodité des tests : `Heap h; Vm vm(h);`). Une
+  // amorce qui ne compile pas, ou qui lève en s'exécutant : naufrage_ -- tout
+  // eval() avorte (un défaut de construction, jamais une rangée de page).
+  explicit Vm(Heap& h);
+  // INSTANCIE L'AMORCE PARTAGÉE : exécute `amorce` (un Chunk compilé par
+  // compile_bootstrap SUR CE TAS) une fois, avec SA chaîne de portée -- le
+  // bytecode est partageable, les fermetures ne le sont pas (§12.3).
+  // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est bind::WindowHeap
+  // (phase C) ; retirer cette mention à son arrivée. D'ici là, seuls les tests.
+  Vm(Heap& h, Chunk* amorce);
+  [[nodiscard]] bool compiled_its_own_bootstrap_for_tests() const { return amorce_propre_; }
   ~Vm() override;             // ⚠️ se DÉSINSCRIT du tas -- qui peut être celui d'une FENÊTRE
   Vm(const Vm&) = delete;
   Vm& operator=(const Vm&) = delete;
@@ -140,6 +154,9 @@ class Vm final : public RootSource {
   // le gel : la valeur à figer est celle de la liaison, pas celle, périmée, de
   // la propriété.
   [[nodiscard]] Property* liaison_liee_for_natives(Obj* o, const Str* cle) { return liaison_liee(o, cle); }
+  // L'objet d'un Porteur (nullptr s'il n'existe pas encore : un `…Ctor` d'une
+  // tâche ultérieure). Appelant : %Install (natives_intrinsics.cpp).
+  [[nodiscard]] Obj* porteur_for_natives(Porteur p) const { return porteurs_[static_cast<size_t>(p)]; }
 
  private:
   // POURQUOI UN APPEL N'A PAS PU POUSSER SA TRAME : les deux causes n'ont pas
@@ -265,6 +282,26 @@ class Vm final : public RootSource {
   // n'y peut tourner), sans étape. Rend Next, Threw ou Retry.
   [[nodiscard]] Step convertir_sans_js(Value& v, Coerce c, bool receveur);
   [[nodiscard]] bool installer_natifs();             // le constructeur ; faux au plafond
+  // Le corps commun des deux constructeurs, AVANT l'amorce : atomes, prototypes,
+  // global, natifs, intrinsèques, tremplin. Pose naufrage_ au plafond.
+  void construire();
+  // Exécute le programme d'amorce (§12.3) sous une Interrupt locale sans source :
+  // la machine tourne DANS le constructeur. Faux : naufrage_.
+  [[nodiscard]] bool executer_amorce(Chunk* c);
+  // LE PROGRAMME COMPILÉ `c`, de la remontée à la fin : les refus de
+  // redéclaration, la remontée (rejouée une fois après collecte), la trame Fin
+  // et dispatch(). Appelants : eval() et executer_amorce().
+  [[nodiscard]] Completion lancer_programme(Chunk* c, Interrupt& in);
+  // LE REFUS NOMMÉ (§5.2, §12.2) -- LA SEULE à lire la table de noms_connus.hpp.
+  // La ligne du même nom dont le porteur correspond au receveur : (prototype) la
+  // chaîne du receveur -- celle de sa primitive pour une primitive -- contient
+  // porteurs_[p] ; (constructeur, Math…) le receveur EST porteurs_[p] ; (Global)
+  // le receveur est undefined. nullptr sinon.
+  [[nodiscard]] const NomConnu* nom_connu(const Value& receveur, const Str* nom) const;
+  // Le message du TypeError d'un appel dont l'appelé `fn` n'est pas une fonction :
+  // nommé par la table latérale (`nom`, nullptr si l'appel n'est pas `o.nom(…)`).
+  [[nodiscard]] std::u16string message_non_fonction(const Value& fn, const Value& receveur,
+                                                    const Str* nom) const;
   static constexpr uint32_t kHorsPile = 0xFFFFFFFFu; // un receveur qui n'est pas une case
   // L'EVAL (§20.2) : `direct` -- le maillon, le maillon variable et le `this`
   // de l'appelant ; sinon le global. Compile, pose les déclarations, pousse
@@ -345,6 +382,11 @@ class Vm final : public RootSource {
   // constructeur AVANT installer_natifs() pour les objets qui existent déjà,
   // par l'installateur lui-même pour les `…Ctor` (champ `definit`).
   std::array<Obj*, kPorteurCount> porteurs_{};
+  // UNE Fun PAR INTRINSÈQUE DE L'AMORCE (porteur Intrinseque), indexée par
+  // NativeId, posée sur AUCUN objet -- appelée par Op::CallIntrinsic. TRACÉES.
+  std::array<Fun*, kNativeCount> intrinseques_amorce_{};
+  Chunk* amorce_ = nullptr;         // TRACÉ : tenu jusqu'à ce que les fermetures le tiennent, et après
+  bool amorce_propre_ = false;
 };
 
 }  // namespace sshos::web::js

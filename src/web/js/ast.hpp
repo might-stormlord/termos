@@ -38,6 +38,7 @@ enum class AstKind : uint8_t {
   Conditional, // a ? b : c
   Assign,      // op (Assign, ou l'opérateur composé) ; a = cible ; b = valeur
   Sequence,    // list
+  Intrinsic,   // `%nom(a…)` -- AMORCE SEULEMENT (§12.4) : str = nom ; list = arguments
   // Instructions
   Program,     // list ; flags : Strict
   VarDecl,     // op = Var | Let | Const ; list = Declarator
@@ -81,6 +82,10 @@ enum FunFlag : uint8_t {
   kFunLexicalArguments = 64,    // posé par le COMPILATEUR (pas l'analyseur) : le corps
                                 // déclare `let`/`const arguments` à son niveau -- alors pas
                                 // d'objet `arguments` (ES2015 §9.2.12 étape 18)
+  kFunBuiltin = 128,            // posé par le COMPILATEUR en mode Bootstrap sur CHAQUE
+                                // fonction : `this` BRUT (une intégrée n'est pas du « code de
+                                // fonction » au sens du §10.4.3), PAS de `prototype`, PAS de
+                                // [[Construct]] sauf Fun::mark_bootstrap_constructor()
 };
 
 struct AstNode {

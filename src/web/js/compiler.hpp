@@ -30,6 +30,10 @@ enum class CompileMode : uint8_t {
   Program,      // un <script> : `var` et fonctions remontés dans l'objet GLOBAL
   Eval,         // eval direct : `var` remontés dans le maillon VARIABLE de l'appelant (tâche 8)
   Function,     // `new Function(p…, corps)` : gabarit [1] = la fonction, gabarit [0] = un programme vide
+  // L'AMORCE (§12.3, §12.4 ; bootstrap.hpp) : compilée comme un Program, mais
+  // `%nom(…)` est reconnu, et CHAQUE gabarit porte kFunBuiltin. Appelant :
+  // compile_bootstrap (builtins_boot.cpp) seul.
+  Bootstrap,
 };
 
 // Appelant : Vm::eval() (tâche 7) -- elle-même orpheline déclarée jusqu'au

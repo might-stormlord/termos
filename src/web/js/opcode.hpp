@@ -32,6 +32,11 @@ enum class Op : uint8_t {
   // receveur dans la case base_pile et les arguments au-dessus » -- puis
   // `Return`. Le seul code du Chunk Vm::tremplin_.
   Tremplin,
+  // Tâche 12a, EN FIN. U32U8 : u32 = NativeId, u8 = argc. Pile : a1…an -> r. Le
+  // natif (porteur Intrinseque) est appelé avec un receveur undefined HORS PILE,
+  // ses arguments convertis EN PLACE, comme ceux de Call. N'existe que dans le
+  // Chunk d'amorce : `%nom(…)` n'est analysé qu'en mode amorce (§12.4).
+  CallIntrinsic,
   kCount
 };
 
@@ -81,6 +86,7 @@ inline constexpr OpInfo kOpInfo[] = {
   {"ForInPrepare", Operande::Aucun}, {"ForInNext", Operande::U32},
   {"SetCompletion", Operande::Aucun}, {"End", Operande::Aucun},
   {"RenewBlockScope", Operande::Aucun}, {"Tremplin", Operande::Aucun},
+  {"CallIntrinsic", Operande::U32U8},
 };
 static_assert(std::size(kOpInfo) == static_cast<size_t>(Op::kCount),
               "un opcode neuf sans sa ligne de table NE COMPILE PAS");
@@ -123,9 +129,10 @@ static_assert(op_porte_son_nom(Op::PushCatchScope, "PushCatchScope"));
 static_assert(op_porte_son_nom(Op::ForInNext, "ForInNext"));
 static_assert(op_porte_son_nom(Op::Undef, "Undef") && op_porte_son_nom(Op::End, "End"));
 static_assert(op_porte_son_nom(Op::RenewBlockScope, "RenewBlockScope"));
-// Sans opérande, mais la DERNIÈRE ligne : elle seule dit que la table finit
-// bien là où l'énumération finit (tâche 8 ; Tremplin depuis 11d).
 static_assert(op_porte_son_nom(Op::Tremplin, "Tremplin"));
+// La DERNIÈRE ligne : elle seule dit que la table finit bien là où
+// l'énumération finit (tâche 8 ; Tremplin en 11d ; CallIntrinsic depuis 12a).
+static_assert(op_porte_son_nom(Op::CallIntrinsic, "CallIntrinsic"));
 
 // La longueur totale d'une instruction (opcode + opérande).
 [[nodiscard]] constexpr size_t op_length(Op op) {

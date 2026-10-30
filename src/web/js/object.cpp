@@ -129,6 +129,18 @@ void Obj::set_own_attributes(Property* p, uint8_t flags, Value value, Value gett
   p->setter = setter;
 }
 
+void Obj::set_own_value(Property* p, Value v) {
+  assert(p >= props_.data() && p < props_.data() + props_.size() && "une propriété d'un AUTRE objet");
+  assert(!(p->flags & kAccessor) && "set_own_value sur un accesseur");
+  Heap::note_write(this);
+  p->value = v;
+}
+
+void Fun::mark_bootstrap_constructor() {
+  Heap::note_write(this);
+  constructeur_amorce_ = true;
+}
+
 std::vector<uint32_t> Obj::own_keys_in_order(size_t& nb_indices) const {
   std::vector<std::pair<uint32_t, uint32_t>> indices;   // (indice, position)
   std::vector<uint32_t> r;

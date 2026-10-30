@@ -32,7 +32,9 @@
 #include <string>
 #include <unordered_set>
 
+#include "web/js/bootstrap.hpp"
 #include "web/js/compiler.hpp"
+#include "web/js/noms_connus.hpp"
 #include "web/js/number.hpp"
 #include "web/js/opcode.hpp"
 
@@ -84,6 +86,25 @@ bool nombre_indice(double d, uint32_t& out) {
   if (!(d >= 0 && d < 4294967295.0) || d != std::floor(d)) return false;
   out = static_cast<uint32_t>(d);
   return true;
+}
+
+// UN PORTEUR QUI EST UN PROTOTYPE : une méthode s'y trouve par la CHAÎNE du
+// receveur (le refus nommé, Vm::nom_connu) ; les autres (constructeurs, Math,
+// JSON, console) se reconnaissent par IDENTITÉ. Switch exhaustif : un porteur
+// neuf ne compile pas sans qu'on décide.
+bool porteur_est_un_prototype(Porteur p) {
+  switch (p) {
+    case Porteur::ObjectProto: case Porteur::FunctionProto: case Porteur::ArrayProto:
+    case Porteur::StringProto: case Porteur::NumberProto: case Porteur::BooleanProto:
+    case Porteur::DateProto: case Porteur::ErrorProto:
+      return true;
+    case Porteur::Aucun: case Porteur::Special: case Porteur::Intrinseque: case Porteur::Global:
+    case Porteur::ObjectCtor: case Porteur::ArrayCtor: case Porteur::StringCtor: case Porteur::NumberCtor:
+    case Porteur::BooleanCtor: case Porteur::Math: case Porteur::Json: case Porteur::DateCtor:
+    case Porteur::Console: case Porteur::kCount:
+      return false;
+  }
+  return false;
 }
 
 // Une valeur dans un MESSAGE d'erreur (lue en données, sans appeler de JS).
@@ -176,7 +197,26 @@ struct Vm::Trouve {
 
 // --- construction --------------------------------------------------------------
 
+// LES DEUX CONSTRUCTEURS (R3) : le même corps (construire), puis l'amorce --
+// compilée ici, ou partagée. Une amorce qui ne compile pas ou qui lève est un
+// DÉFAUT DE CONSTRUCTION (§12.3) : naufrage_, jamais une rangée de page.
 Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
+  construire();
+  if (naufrage_) return;
+  amorce_propre_ = true;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = compile_bootstrap(heap_, in, err);   // NU : rien ne collecte avant executer_amorce (§9.2)
+  if (c == nullptr || !executer_amorce(c)) naufrage_ = true;
+}
+
+Vm::Vm(Heap& h, Chunk* amorce) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
+  construire();
+  if (naufrage_) return;
+  if (amorce == nullptr || !executer_amorce(amorce)) naufrage_ = true;
+}
+
+void Vm::construire() {
   heap_.add_root_source(this);
   // Tableau LOCAL, pas une table globale : aucun constructeur global (§6.3).
   const char16_t* const noms[kAtomes] = {
@@ -254,6 +294,16 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
     }
     intr_.error_proto[i] = p;
   }
+  // Error.prototype.message = "" (ES5.1 §15.11.4.3) : une erreur construite sans
+  // argument n'a pas de `message` propre, elle hérite de celui-ci.
+  {
+    Str* vide = heap_.new_string(u"");
+    if (vide == nullptr ||
+        !intr_.error_proto[0]->add_own(heap_, atomes_[kMessage], Value::string(vide), kWritable | kConfigurable)) {
+      naufrage_ = true;
+      return;
+    }
+  }
   // LES PORTEURS QUI EXISTENT DÉJÀ, AVANT L'INSTALLATEUR. ⚠️ Chaque tâche qui
   // crée un objet porteur le range ICI de même : Math (11f), Json (13),
   // DateProto (14), Console (15). Les `…Ctor` sont remplis par l'installateur.
@@ -264,6 +314,7 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
   porteurs_[static_cast<size_t>(Porteur::StringProto)] = intr_.string_proto;
   porteurs_[static_cast<size_t>(Porteur::NumberProto)] = intr_.number_proto;
   porteurs_[static_cast<size_t>(Porteur::BooleanProto)] = intr_.boolean_proto;
+  porteurs_[static_cast<size_t>(Porteur::ErrorProto)] = intr_.error_proto[0];
   // `Math` (ES5.1 §15.8) : un objet ordinaire de classe Math, posé sur le global -- inscriptible,
   // configurable, non énumérable (§15, introduction). Ses fonctions et constantes viennent de l'installateur.
   {
@@ -320,8 +371,15 @@ Vm::Vm(Heap& h) : heap_(h), pile_(std::make_unique<Value[]>(kMaxStack)) {
 // naufragée (tout eval() avorte).
 bool Vm::installer_natifs() {
   for (const NativeEntry& e : kNatives) {
-    if (e.porteur == Porteur::Aucun || e.porteur == Porteur::Special || e.porteur == Porteur::Intrinseque)
+    if (e.porteur == Porteur::Intrinseque) {
+      // UNE INTRINSÈQUE DE L'AMORCE : une Fun, posée NULLE PART (§12.4) --
+      // Op::CallIntrinsic la trouve par son NativeId.
+      Fun* f = heap_.new_native(intr_.function_proto, e.id);
+      if (f == nullptr) return false;
+      intrinseques_amorce_[static_cast<size_t>(e.id)] = f;
       continue;
+    }
+    if (e.porteur == Porteur::Aucun || e.porteur == Porteur::Special) continue;
     Obj* porteur = porteurs_[static_cast<size_t>(e.porteur)];
     assert(porteur != nullptr && "un porteur rangé APRÈS installer_natifs()");
     Fun* f = heap_.new_native(intr_.function_proto, e.id);
@@ -382,6 +440,8 @@ void Vm::trace_roots(Tracer& t) {
   for (Obj* p : porteurs_) t.trace(p);
   t.trace(programme_);
   t.trace(tremplin_);
+  t.trace(amorce_);
+  for (Fun* f : intrinseques_amorce_) t.trace(f);
   for (Str* a : atomes_) t.trace(a);
 }
 
@@ -428,9 +488,6 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
   // rien ne s'exécute ici (abandon() vient de vider la pile et les trames),
   // et Heap::Execution le vérifie -- la collecte refuserait sous dispatch().
   if (heap_.pressure()) collecter_au_repos();
-  steps_ = 0;
-  cause_ = AbortCause::None;
-  resultat_ = Value();
   CompileError err;
   Chunk* c = Compiler::compile(heap_, source, CompileMode::Program, in, err);
   if (c == nullptr && err.heap && heap_.pressure()) {
@@ -452,6 +509,23 @@ Completion Vm::eval(std::u16string_view source, Interrupt& in) {
       return Completion{Completion::Kind::Abort, Value(), AbortCause::Heap};
     return Completion{Completion::Kind::Throw, e, AbortCause::None};
   }
+  return lancer_programme(c, in);
+}
+
+// L'AMORCE (§12.3) : son programme, exécuté une fois DANS le constructeur, sous
+// une Interrupt locale qui ne s'arrête jamais (aucune source) -- le plafond de
+// pas (kMaxSteps) borne seul. Le Chunk reste tenu par amorce_ (TRACÉ).
+bool Vm::executer_amorce(Chunk* c) {
+  amorce_ = c;
+  Interrupt in;
+  const Completion r = lancer_programme(c, in);
+  return r.kind == Completion::Kind::Normal;
+}
+
+Completion Vm::lancer_programme(Chunk* c, Interrupt& in) {
+  steps_ = 0;
+  cause_ = AbortCause::None;
+  resultat_ = Value();
   programme_ = c;   // ENRACINÉ avant toute instruction (compiler.hpp)
   {
     // Les refus de redéclaration d'abord, TOUS, avant de rien poser : un
@@ -753,6 +827,10 @@ Vm::Empile Vm::push_frame(Fun* f, Value this_v, uint32_t argv, uint32_t argc, Re
   Value this_trame = this_v;
   if (g.flags & kFunArrow) {
     this_trame = f->lexical_this();
+  } else if (g.flags & kFunBuiltin) {
+    // UNE INTÉGRÉE DE L'AMORCE n'est pas du « code de fonction » (§10.4.3) :
+    // son `this` est BRUT -- ni global, ni enveloppe (`String.prototype.trim.call(null)`
+    // lève, `Error.prototype.toString.call(1)` aussi).
   } else if (this_v.is_nullish()) {
     this_trame = Value::object(global_);
   } else if (!this_v.is_object()) {
@@ -1141,8 +1219,13 @@ Step Vm::appeler(Fun* f, Value this_v, uint32_t argv, uint32_t argc, RetourVers 
 // fonction, jamais un accesseur (§9.4) --, ou d'Object.prototype s'il n'est
 // pas un objet. L'objet est la PREMIÈRE allocation : un refus se rejoue.
 Step Vm::construire_script(Fun* f, uint32_t argv, uint32_t argc, uint32_t dest) {
-  if (f->chunk()->gabarits[f->gabarit()].flags & kFunArrow)
-    return lever(ErrorKind::TypeError, u"une fonction fléchée n'est pas un constructeur");
+  const uint8_t drapeaux = f->chunk()->gabarits[f->gabarit()].flags;
+  if (drapeaux & kFunArrow) return lever(ErrorKind::TypeError, u"une fonction fléchée n'est pas un constructeur");
+  // UNE INTÉGRÉE DE L'AMORCE n'a pas de [[Construct]] (ES5.1 §15 : « sauf
+  // mention contraire »), sauf un constructeur posé par %InstallCtor. Ici et non
+  // dans op_appel : un `new` déplié (une Bound vers une intégrée) passe aussi ici.
+  if ((drapeaux & kFunBuiltin) && !f->is_bootstrap_constructor())
+    return lever(ErrorKind::TypeError, u"une fonction intégrée n'est pas un constructeur");
   const Trouve t = trouver(f, atomes_[kPrototype], false);
   Obj* proto = (t.present && (t.prop == nullptr || !(t.prop->flags & kAccessor)) && t.valeur.is_object())
                    ? t.valeur.as_obj()
@@ -1624,6 +1707,9 @@ Box* Vm::envelopper(const Value& v) {
 Fun* Vm::creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v) {
   const FunctionTemplate& t = c->gabarits[g];
   const bool fleche = (t.flags & kFunArrow) != 0;
+  // Une intégrée de l'amorce n'a pas de `prototype` (ES5.1 §15 : « sauf mention
+  // contraire ») : %InstallCtor pose celui d'un constructeur.
+  const bool sans_prototype = fleche || (t.flags & kFunBuiltin) != 0;
   Env* scope = portee;
   if ((t.flags & kFunExpression) && t.nom != nullptr && !fleche) {
     scope = heap_.new_env(EnvKind::Declarative, nullptr, portee);
@@ -1637,7 +1723,7 @@ Fun* Vm::creer_fonction(Chunk* c, uint32_t g, Env* portee, Value this_v) {
   if (!f->add_own(heap_, atomes_[kLength], Value::number(static_cast<double>(t.parametres.size())), 0))
     return nullptr;
   if (scope != portee && !scope->object()->add_own(heap_, t.nom, Value::function(f), 0)) return nullptr;
-  if (!fleche) {
+  if (!sans_prototype) {
     PlainObj* proto = heap_.new_object(intr_.object_proto);
     if (proto == nullptr ||
         !proto->add_own(heap_, atomes_[kConstructor], Value::function(f), kWritable | kConfigurable) ||
@@ -1975,6 +2061,10 @@ Step Vm::op_nom(Op op, Str* nom) {
       pile_[sp_++] = Value::string(atomes_[kUndefined]);
       return Step::Next;
     }
+    // LE REFUS NOMMÉ (§12.2) : un global postérieur à ES5.1 le dit (`Map`).
+    if (const NomConnu* k = nom_connu(Value(), nom))
+      return lever(ErrorKind::ReferenceError, u"`" + std::u16string(nom->view()) + u"` n'existe pas au jalon 3 (" +
+                                                  std::u16string(k->edition) + u")");
     return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas défini");
   } else if (t.prop != nullptr && (t.prop->flags & kUninit)) {
     return lever(ErrorKind::ReferenceError, std::u16string(nom->view()) + u" n'est pas initialisé");
@@ -2197,7 +2287,7 @@ Step Vm::op_binaire(Op op) {
       case Op::InitGetter: case Op::InitSetter: case Op::Closure: case Op::PushBlockScope:
       case Op::PushWith: case Op::PopScope: case Op::TryBegin: case Op::TryEnd:
       case Op::PushCatchScope: case Op::ForInPrepare: case Op::ForInNext: case Op::SetCompletion:
-      case Op::End: case Op::RenewBlockScope: case Op::Tremplin: case Op::kCount:
+      case Op::End: case Op::RenewBlockScope: case Op::Tremplin: case Op::CallIntrinsic: case Op::kCount:
         assert(false && "op_binaire : opcode inattendu");
         break;
     }
@@ -2255,8 +2345,9 @@ Step Vm::op_appel(Op op, uint32_t argc) {
   const uint32_t base = sp_ - argc - (nouveau ? 1u : 2u);
   const Value fn = pile_[base];
   if (!est_fonction(fn)) {
-    return lever(ErrorKind::TypeError, decrire(fn) + (nouveau ? u" n'est pas un constructeur"
-                                                               : u" n'est pas une fonction"));
+    if (nouveau) return lever(ErrorKind::TypeError, decrire(fn) + u" n'est pas un constructeur");
+    return lever(ErrorKind::TypeError,
+                 message_non_fonction(fn, pile_[base + 1], trames_.back().chunk->callee_name_at(ip_)));
   }
   Fun* f = static_cast<Fun*>(fn.as_obj());
   if (!nouveau) return appeler(f, pile_[base + 1], base + 2, argc, RetourVers::Pile, base);
@@ -2266,6 +2357,40 @@ Step Vm::op_appel(Op op, uint32_t argc) {
   // cible, l'intrinsèque Function construit comme elle appelle ; `eval`, `call`,
   // `apply` et une fléchée n'en ont pas (ES5.1 §15 : « sauf mention contraire »).
   return appeler(f, Value(), base + 1, argc, RetourVers::Construit, base);
+}
+
+// LE REFUS NOMMÉ (§5.2, §12.2). ⚠️ LA SEULE LECTURE DE LA TABLE DES NOMS CONNUS : elle
+// ne sert qu'à RÉDIGER un message -- aucune souche n'est posée, `'find' in
+// Array.prototype` reste faux et un polyfill s'installe.
+const NomConnu* Vm::nom_connu(const Value& receveur, const Str* nom) const {
+  for (const NomConnu& k : kNomsConnus) {
+    if (k.nom != nom->view()) continue;
+    if (k.porteur == Porteur::Global) {
+      if (receveur.is_undefined()) return &k;
+      continue;
+    }
+    const Obj* cible = porteurs_[static_cast<size_t>(k.porteur)];
+    if (cible == nullptr || receveur.is_nullish()) continue;
+    if (!porteur_est_un_prototype(k.porteur)) {
+      if (receveur.as_cell() == cible) return &k;
+      continue;
+    }
+    const Obj* x = receveur.is_object() || est_fonction(receveur) ? receveur.as_obj()
+                                                                   : prototype_primitif(intr_, receveur);
+    for (; x != nullptr; x = x->prototype())
+      if (x == cible) return &k;
+  }
+  return nullptr;
+}
+
+std::u16string Vm::message_non_fonction(const Value& fn, const Value& receveur, const Str* nom) const {
+  if (nom == nullptr) return decrire(fn) + u" n'est pas une fonction";   // le message de la phase A
+  if (const NomConnu* k = nom_connu(receveur, nom)) {
+    const std::u16string_view porteur = kNomsDePorteurs[static_cast<size_t>(k->porteur)].affiche;
+    return u"`" + std::u16string(porteur) + u"." + std::u16string(k->nom) + u"` n'existe pas au jalon 3 (" +
+           std::u16string(k->edition) + u")";
+  }
+  return u"`" + std::u16string(nom->view()) + u"` n'est pas une fonction";
 }
 
 // ForInPrepare : o -> o clés 0. Les noms ÉNUMÉRABLES, prototypes compris,
@@ -2725,6 +2850,18 @@ Step Vm::executer(Op op) {
       if (t.retour == RetourVers::Construit)
         return appeler(t.callee, Value(), b + 1, sp_ - b - 1, RetourVers::Construit, b);
       return appeler(t.callee, pile_[b], b + 1, sp_ - b - 1, RetourVers::Pile, b);
+    }
+    case Op::CallIntrinsic: {
+      // a1…an -> r (§12.4). Le receveur est undefined HORS PILE ; ⚠️ `true` comme
+      // operandes_en_place est PORTEUR : les arguments SONT des cases de
+      // l'instruction, convertis EN PLACE -- `%ToString(objet)` y tourne le
+      // toString de l'utilisateur par trame, reprenable.
+      const uint32_t id = u32();
+      const uint32_t argc = ch->code[ip + 5];
+      assert(id < kNativeCount && intrinseques_amorce_[id] != nullptr);
+      const uint32_t base = sp_ - argc;
+      return appeler_natif(intrinseques_amorce_[id], Value(), kHorsPile, base, argc, /*operandes_en_place*/ true,
+                           RetourVers::Pile, base);
     }
     case Op::Throw:
       // v -> : l'exception en vol ; dispatch() cherche son gestionnaire.

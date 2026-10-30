@@ -522,7 +522,8 @@ TEST(web_js_vm_names_its_errors_and_carries_their_line) {
 
   c = vm.eval(u"var o = {};\n\no.m()", in);
   REQUIRE(c.kind == Completion::Kind::Throw);
-  CHECK_EQ(utf16_en_ascii(propre(h, c.value, u"message")), std::string("undefined n'est pas une fonction"));
+  // 12a : le refus nommé (§12.2) nomme l'appelé `o.m` -- la table latérale du Chunk.
+  CHECK_EQ(utf16_en_ascii(propre(h, c.value, u"message")), std::string("`m` n'est pas une fonction"));
   CHECK_EQ(propre(h, c.value, u"lineNumber").as_number(), 3.0);
 
   c = vm.eval(u"throw 'brut'", in);
@@ -794,7 +795,11 @@ TEST(web_js_vm_a_retry_and_an_interruption_neither_lose_nor_replay_an_effect) {
   Heap h;
   Vm vm(h);
   CHECK_EQ(ev(vm, kBancDuRefusPrep), std::string("undefined"));
-  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u;   // un mur toutes les ~4 tours
+  // ⚠️ UN OCTET AU-DELÀ DES 16 Kio (12a) : avec l'amorce, une allocation du banc
+  // REMPLISSAIT le tas exactement jusqu'au mur (live == mur, mesuré : 96 456) --
+  // pressure() est `live >= seuil`, une collecte SANS refus, que ce cas compte
+  // à tort comme un rejeu manquant. Le mur décalé d'un octet n'est plus atteint pile.
+  const size_t mur = h.live_bytes_for_tests() + 16u * 1024u + 1u;   // un mur toutes les ~4 tours
   h.set_limits_for_tests(mur, mur);
   Couperet couperet;
   h.add_root_source(&couperet);
@@ -923,8 +928,11 @@ TEST(web_js_vm_runs_the_extra_campaign_under_gc_torture) {
 TEST(web_js_vm_passes_one_safepoint_per_instruction) {
   Heap h;
   Vm vm(h);
+  // 12a : l'amorce s'exécute DANS le constructeur, par la même boucle -- ses
+  // points de sûreté sont comptés avant ; seul l'écart dit ceux du script.
+  const size_t avant = vm.safepoints_for_tests();
   CHECK_EQ(ev(vm, u"1+2"), std::string("3"));
-  CHECK_EQ(vm.safepoints_for_tests(), size_t(5));
+  CHECK_EQ(vm.safepoints_for_tests() - avant, size_t(5));
 }
 
 // §9.1 : la pile d'opérandes est un tableau de TAILLE FIXE ; la remplir est une

@@ -98,12 +98,14 @@ class Heap {
   // la spec (§10 : `new_box(Value prim, BoxClass k)`) : le tas ne connaît pas
   // les intrinsèques -- ils appartiennent à la Vm, comme pour new_object().
   [[nodiscard]] Box* new_box(Obj* prototype, Value primitive, BoxClass k);
-  // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les quatre vecteurs
+  // LE BYTECODE, CONSTRUIT HORS DU TAS PUIS SCELLÉ ICI : les cinq vecteurs
   // sont CHARGÉS à leur capacité (gabarits compris : leurs vecteurs propres),
   // comme ceux d'un Obj. nullptr au plafond -- rien n'est alors retenu.
+  // `noms_appeles` : la table latérale du refus nommé (chunk.hpp, 12a).
   [[nodiscard]] Chunk* new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
                                  std::vector<FunctionTemplate> gabarits,
-                                 std::vector<std::pair<uint32_t, uint32_t>> lignes);
+                                 std::vector<std::pair<uint32_t, uint32_t>> lignes,
+                                 std::vector<std::pair<uint32_t, uint32_t>> noms_appeles = {});
 
   // ⚠️ LA COMPTABILITÉ N'EST PAS SEULEMENT CELLE DES CELLULES : les vecteurs
   // derrière Obj (props_, index_) et Arr (dense_) vivent HORS des cellules et

@@ -21,7 +21,7 @@ Str* tombe() { return reinterpret_cast<Str*>(static_cast<uintptr_t>(1)); }
 size_t octets_hors_cellule(const Chunk& c) {
   size_t n = c.code.capacity() * sizeof(uint8_t) + c.constantes.capacity() * sizeof(Value) +
              c.gabarits.capacity() * sizeof(FunctionTemplate) +
-             c.lignes.capacity() * sizeof(std::pair<uint32_t, uint32_t>);
+             (c.lignes.capacity() + c.noms_appeles.capacity()) * sizeof(std::pair<uint32_t, uint32_t>);
   for (const FunctionTemplate& g : c.gabarits)
     n += (g.parametres.capacity() + g.vars.capacity()) * sizeof(Str*) +
          g.fonctions.capacity() * sizeof(uint32_t);
@@ -502,7 +502,8 @@ Args* Heap::new_arguments(Obj* prototype, Env* env, const std::vector<Str*>& map
 
 Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
                        std::vector<FunctionTemplate> gabarits,
-                       std::vector<std::pair<uint32_t, uint32_t>> lignes) {
+                       std::vector<std::pair<uint32_t, uint32_t>> lignes,
+                       std::vector<std::pair<uint32_t, uint32_t>> noms_appeles) {
   void* mem = allouer(sizeof(Chunk));
   if (mem == nullptr) return nullptr;
   Chunk* k = new (mem) Chunk();
@@ -510,6 +511,7 @@ Chunk* Heap::new_chunk(std::vector<uint8_t> code, std::vector<Value> constantes,
   k->constantes = std::move(constantes);
   k->gabarits = std::move(gabarits);
   k->lignes = std::move(lignes);
+  k->noms_appeles = std::move(noms_appeles);
   const size_t octets = octets_hors_cellule(*k);
   if (!charge(octets)) {
     // Rien n'est enfilé : la cellule n'a jamais existé pour le tas.

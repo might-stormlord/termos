@@ -1,6 +1,9 @@
 // LA BIBLIOTHÈQUE (phase B du J3) -- les cellules Box, les natifs, Object,
 // Function. Les familles volumineuses ont leur fichier (string, array, json,
 // date). N'inclut que harness.hpp et js_eval.hpp.
+#include <cstdio>
+#include <set>
+#include <sstream>
 #include <string>
 #ifndef NDEBUG
 #include <csignal>
@@ -500,4 +503,125 @@ TEST(web_js_function_a_bound_call_refused_by_the_heap_replays_on_intact_operands
   }
   CHECK_EQ(faux, 0);
   CHECK(rejeux > 0);
+}
+
+// --- 12a : l'amorce, les intrinsèques %nom, le refus nommé, les erreurs en JavaScript ---
+
+TEST(web_js_the_bootstrap_source_compiles) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = compile_bootstrap(h, in, err);
+  if (c == nullptr) std::printf("    amorce, ligne %u : %s\n", err.line, jstest::en_utf8(err.message).c_str());
+  REQUIRE(c != nullptr);
+  Vm a(h, c), b(h, c);                                  // UNE amorce, DEUX Vm
+  CHECK(!a.compiled_its_own_bootstrap_for_tests());
+  CHECK_EQ(ev(a, u"Error.prototype.x = 1; typeof TypeError"), std::string("function"));
+  CHECK_EQ(ev(b, u"typeof Error.prototype.x"), std::string("undefined"));   // ses objets à elle
+  Heap h2;
+  Vm v(h2);
+  CHECK(v.compiled_its_own_bootstrap_for_tests());
+}
+
+// L'AMORCE NE LIT AUCUN NOM GLOBAL : chaque GetName/SetName/TypeofName/
+// GetNameCall/DeleteName du Chunk désigne un nom DÉCLARÉ quelque part dans
+// l'amorce (paramètre, var, fonction, let/const) ou `arguments`.
+TEST(web_js_the_bootstrap_reads_no_global_name) {
+  Heap h;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = compile_bootstrap(h, in, err);
+  REQUIRE(c != nullptr);
+  std::set<std::string> declares = {"arguments"};
+  auto u8 = [](const Str* s) { return jstest::en_utf8(s->view()); };
+  for (const FunctionTemplate& g : c->gabarits) {
+    if (g.nom) declares.insert(u8(g.nom));
+    for (Str* p : g.parametres) declares.insert(u8(p));
+    for (Str* v : g.vars) declares.insert(u8(v));
+  }
+  const std::string d = disassemble_for_tests(*c);
+  std::istringstream lignes(d);
+  std::string l, fautifs;
+  while (std::getline(lignes, l)) {
+    std::istringstream mots(l);
+    std::string op, nom;
+    mots >> op >> nom;
+    if (op == "DeclLexical") declares.insert(nom);
+  }
+  std::istringstream lignes2(d);
+  while (std::getline(lignes2, l)) {
+    std::istringstream mots(l);
+    std::string op, nom;
+    mots >> op >> nom;
+    if ((op == "GetName" || op == "GetNameCall" || op == "SetName" || op == "TypeofName" || op == "DeleteName") &&
+        !declares.count(nom))
+      fautifs += nom + " ";
+  }
+  if (!fautifs.empty()) std::printf("    noms globaux lus par l'amorce : %s\n", fautifs.c_str());
+  CHECK(fautifs.empty());
+}
+
+TEST(web_js_a_user_script_cannot_call_an_intrinsic) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev_err(vm, u"%ToString(1)").rfind("SyntaxError", 0), 0u);
+  CHECK_EQ(ev_err(vm, u"eval('%NewError(0)')").rfind("SyntaxError", 0), 0u);
+}
+
+TEST(web_js_errors_are_constructed_by_the_bootstrap) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"var e = new TypeError('m'); e.message + (e instanceof Error) + e.name + Object.prototype.toString.call(e)"),
+           std::string("mtrueTypeError[object Error]"));
+  CHECK_EQ(ev(vm, u"'' + new Error('a') + '|' + RangeError('b') + '|' + new Error()"), std::string("Error: a|RangeError: b|Error"));
+  CHECK_EQ(ev(vm, u"new Error().hasOwnProperty('message') + ',' + (Error.prototype.message === '')"), std::string("false,true"));
+  CHECK_EQ(ev(vm, u"new Error({ toString: function(){ return 'z' } }).message"), std::string("z"));
+  // ⚠️ ATTENDU DU BRIEF CORRIGÉ : `true + 1` vaut 2 (node le rend) -- la virgule sépare les deux faits.
+  CHECK_EQ(ev(vm, u"var r; try { null.x } catch (e) { r = (e instanceof TypeError) + ',' + e.constructor.length } r"),
+           std::string("true,1"));
+  CHECK_EQ(ev(vm, u"var r; try { encodeURIComponent('\\uD800') } catch (e) { r = e instanceof URIError } r"), std::string("true"));
+  CHECK_EQ(ev(vm, u"Error.prototype.toString.call({ name: 'N', message: 'M' })"), std::string("N: M"));
+  CHECK_EQ(ev(vm, u"new (Error.prototype.toString)()"), std::string("THROW"));   // une intégrée non constructeur
+  CHECK_EQ(ev(vm, u"'prototype' in Error.prototype.toString"), std::string("false"));
+  CHECK_EQ(ev(vm, u"Error.prototype.toString.call(1)"), std::string("THROW"));   // this BRUT : pas d'enveloppe
+}
+
+// LE PENDANT DE 11b POUR CallIntrinsic : `%ToString(objet)` (dans le constructeur
+// d'Error de l'amorce) convertit son argument EN PLACE, reprenable -- sous torture,
+// et avec un arrêt à CHAQUE consultation, ni perdu ni rejoué.
+TEST(web_js_an_intrinsic_converts_its_argument_in_place_under_torture_and_interruptions) {
+  Heap h;
+  h.set_gc_stress_for_tests(true);
+  Vm vm(h);
+  int appels = 0;
+  Interrupt in([&] { return (++appels % 2) == 0; });
+  Completion c = vm.eval(u"var log = '', s = ''; for (var i = 0; i < 10; i++)"
+                         u" s += new Error({ toString: function(){ log += 't'; return 'm' + i } }).message; s + log", in);
+  int reprises = 0;
+  while (c.kind == Completion::Kind::Interrupted && reprises < 100000) {
+    ++reprises;
+    Interrupt suite([&] { return (++appels % 2) == 0; });
+    c = vm.resume(suite);
+  }
+  REQUIRE(c.kind == Completion::Kind::Normal);
+  CHECK_EQ(jstest::texte(c.value), std::string("m0m1m2m3m4m5m6m7m8m9tttttttttt"));   // un `t` par appel : jamais rejoué
+  CHECK(reprises > 0);
+  CHECK(h.collections_for_tests() > 100);
+}
+
+// R8 (§5.2, §12.2) : un message qui NOMME ce qui manque -- sans aucune souche.
+TEST(web_js_a_post_es51_name_is_refused_by_name_without_a_stub) {
+  Heap h;
+  Vm vm(h);
+  CHECK_EQ(ev_err(vm, u"[].find(function(){})"), std::string("TypeError: `Array.prototype.find` n'existe pas au jalon 3 (ES2015)"));
+  CHECK_EQ(ev_err(vm, u"'abc'.startsWith('a')"), std::string("TypeError: `String.prototype.startsWith` n'existe pas au jalon 3 (ES2015)"));
+  CHECK_EQ(ev_err(vm, u"Object.assign({}, {})"), std::string("TypeError: `Object.assign` n'existe pas au jalon 3 (ES2015)"));
+  CHECK_EQ(ev_err(vm, u"new Map()"), std::string("ReferenceError: `Map` n'existe pas au jalon 3 (ES2015)"));
+  CHECK_EQ(ev(vm, u"typeof Map === 'undefined'"), std::string("true"));
+  // `Array.prototype` comme EXPRESSION exige le global `Array` (12c, APRÈS cette tâche
+  // dans l'entrelacement) : le prototype est atteint par un littéral.
+  CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find ? 1 : 2"), std::string("2"));
+  CHECK_EQ(ev(vm, u"'find' in Object.getPrototypeOf([])"), std::string("false"));
+  CHECK_EQ(ev_err(vm, u"({}).foo()"), std::string("TypeError: `foo` n'est pas une fonction"));
+  CHECK_EQ(ev(vm, u"Object.getPrototypeOf([]).find = function(){ return 1 }; [].find()"), std::string("1"));   // le polyfill s'installe
 }

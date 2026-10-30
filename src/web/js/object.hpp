@@ -62,6 +62,12 @@ class Obj : public Cell {
   // (Global Constraints : jamais un champ) ; `p` appartient à CET objet. Appelle
   // Heap::note_write(this) : l'époque Debug la compte (R6).
   void set_own_attributes(Property* p, uint8_t flags, Value value, Value getter, Value setter);
+  // LA SEULE ÉCRITURE D'UN NATIF SUR LA VALEUR d'une propriété de données
+  // EXISTANTE (Global Constraints : jamais un champ) ; `p` appartient à CET objet.
+  // Appelle Heap::note_write(this) : l'époque Debug la compte (R6). Ignore
+  // `writable` : c'est une écriture INTERNE (la `length` d'une intégrée).
+  // Premier appelant de production : %Install (natives_intrinsics.cpp, 12a).
+  void set_own_value(Property* p, Value v);
   // LES CLÉS PROPRES DANS L'ORDRE D'ÉNUMÉRATION (Object.keys, getOwnPropertyNames,
   // for-in) : les clés d'INDICE de props_ en ordre NUMÉRIQUE croissant, puis les
   // autres en ordre d'insertion (le comportement des navigateurs ; ES5.1 se tait,
@@ -221,6 +227,10 @@ class Fun final : public Obj {
   [[nodiscard]] Fun* bound_target() const { return cible_; }
   [[nodiscard]] const Value& bound_this() const { return this_lexical_; }   // le même champ que la fléchée
   [[nodiscard]] const std::vector<Value>& bound_args() const { return args_lies_; }
+  // UNE FONCTION DE L'AMORCE POSÉE COMME CONSTRUCTEUR (%InstallCtor : Error…) :
+  // kFunBuiltin lui refuse [[Construct]] sinon. Compte l'époque Debug (object.cpp).
+  void mark_bootstrap_constructor();
+  [[nodiscard]] bool is_bootstrap_constructor() const { return constructeur_amorce_; }
 
  private:
   friend class Heap;
@@ -246,6 +256,7 @@ class Fun final : public Obj {
   Value this_lexical_;
   Fun* cible_ = nullptr;
   std::vector<Value> args_lies_;   // CHARGÉ au tas à sa capacité (new_bound), déchargé par detruire()
+  bool constructeur_amorce_ = false;
 };
 
 // L'OBJET `arguments` LIÉ (ES5.1 §10.6, non strict ; précision du 6 septembre

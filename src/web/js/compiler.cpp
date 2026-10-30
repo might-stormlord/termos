@@ -26,6 +26,7 @@
 
 #include "web/js/ast.hpp"
 #include "web/js/ast_parser.hpp"
+#include "web/js/native.hpp"
 #include "web/js/opcode.hpp"
 
 namespace sshos::web::js {
@@ -99,8 +100,8 @@ class Compilation {
   template <class T>
   bool reserver(std::vector<T>& v, size_t n, size_t& compte);
   void rendre() {
-    h_.decharge(compte_code_ + compte_lignes_);
-    compte_code_ = compte_lignes_ = 0;
+    h_.decharge(compte_code_ + compte_lignes_ + compte_noms_);
+    compte_code_ = compte_lignes_ = compte_noms_ = 0;
   }
   uint32_t emettre(Op op);                     // rend le pc de l'instruction
   void emettre_u8(Op op, uint32_t x);
@@ -134,6 +135,7 @@ class Compilation {
   void mise_a_jour(uint32_t id);
   void affectation(uint32_t id);
   void arguments(const AstNode& appel, Op op);
+  void intrinseque(uint32_t id);               // `%nom(…)`, mode Bootstrap seulement
 
   // --- instructions ---------------------------------------------------------
   void instr(uint32_t id);
@@ -170,10 +172,14 @@ class Compilation {
   std::vector<Value> constantes_;
   std::vector<FunctionTemplate> gabarits_;
   std::vector<std::pair<uint32_t, uint32_t>> lignes_;
-  // CE QUE code_ ET lignes_ IMPUTENT AU TAS PENDANT LA COMPILATION, à leur
-  // capacité. Rendu au scellement (new_chunk recharge le montant final) ou
-  // par le destructeur sur un échec : la symétrie est celle du ~Heap.
-  size_t compte_code_ = 0, compte_lignes_ = 0;
+  // LA TABLE LATÉRALE DU REFUS NOMMÉ (chunk.hpp) : (pc d'un Call dont l'appelé
+  // est `o.nom`, indice de `nom`). Croissante par construction : le code n'est
+  // jamais qu'ALLONGÉ (corps de fonctions et copies de finally compris).
+  std::vector<std::pair<uint32_t, uint32_t>> noms_appeles_;
+  // CE QUE code_, lignes_ ET noms_appeles_ IMPUTENT AU TAS PENDANT LA
+  // COMPILATION, à leur capacité. Rendu au scellement (new_chunk recharge le
+  // montant final) ou par le destructeur sur un échec : la symétrie est celle du ~Heap.
+  size_t compte_code_ = 0, compte_lignes_ = 0, compte_noms_ = 0;
   std::unordered_map<uint64_t, uint32_t> nombres_;
   TableDeTextes chaines_;
   TableDeTextes noms_;
@@ -324,6 +330,8 @@ uint32_t Compilation::nouveau_gabarit(uint32_t fnoeud, bool* neuf) {
   if (f.str != kNone) g.nom = nom(S(f.str));
   for (uint32_t p : f.list) g.parametres.push_back(nom(S(p)));
   g.flags = f.flags;
+  // UNE INTÉGRÉE (§12.3) : `this` brut, ni `prototype` ni [[Construct]].
+  if (mode_ == CompileMode::Bootstrap) g.flags |= kFunBuiltin;
   g.ligne = f.line;
   const uint32_t i = static_cast<uint32_t>(gabarits_.size());
   gabarits_.push_back(std::move(g));
@@ -513,6 +521,7 @@ void Compilation::expr(uint32_t id) {
         expr(n.list[i]);
       }
       return;
+    case AstKind::Intrinsic: intrinseque(id); return;
     default:
       echouer(u"nœud d'expression inattendu (défaut interne du compilateur)", n.line, n.col);
       return;
@@ -526,6 +535,52 @@ void Compilation::arguments(const AstNode& appel, Op op) {
     return;
   }
   emettre_u8(op, static_cast<uint32_t>(appel.list.size()));
+}
+
+// `%nom(a…)` (§12.4). `%Call(f, t, a…)` est un appel ORDINAIRE (f, t, a…, Call n) :
+// un natif ne peut pas appeler de JS, et l'amorce ne peut pas compter sur
+// Function.prototype.call, qu'un script peut écraser. Sinon : la ligne de
+// kNatives de porteur Intrinseque et de même nom (recherche linéaire), dont
+// l'arité doit être exactement le nombre d'arguments ; puis les arguments et
+// `CallIntrinsic id argc`. Un nom inconnu ou une arité fausse : une erreur de
+// compilation NOMMÉE -- un défaut de construction de l'amorce (bootstrap.hpp).
+void Compilation::intrinseque(uint32_t id) {
+  const AstNode& n = N(id);
+  const std::u16string_view nom = S(n.str);
+  // L'analyseur ne produit ce nœud qu'en mode amorce (AstParser, `amorce`) : c'est
+  // LUI le garde d'un script d'utilisateur (cas web_js_a_user_script_cannot_call_an_intrinsic).
+  assert(mode_ == CompileMode::Bootstrap && "`%nom` hors de l'amorce");
+  if (nom == u"Call") {
+    if (n.list.size() < 2) {
+      echouer(u"%Call exige une fonction et un receveur", n.line, n.col);
+      return;
+    }
+    for (uint32_t a : n.list) expr(a);
+    situer(n);
+    if (n.list.size() - 2 > 255) {
+      echouer(u"un appel à plus de 255 arguments n'est pas pris en charge", n.line, n.col);
+      return;
+    }
+    emettre_u8(Op::Call, static_cast<uint32_t>(n.list.size() - 2));
+    return;
+  }
+  const NativeEntry* ligne = nullptr;
+  for (const NativeEntry& e : kNatives)
+    if (e.porteur == Porteur::Intrinseque && e.nom == nom) ligne = &e;
+  if (ligne == nullptr) {
+    echouer(u"intrinsèque inconnue %" + std::u16string(nom), n.line, n.col);
+    return;
+  }
+  if (n.list.size() != ligne->arite) {
+    echouer(u"intrinsèque %" + std::u16string(nom) + u" : nombre d'arguments différent de son arité", n.line,
+            n.col);
+    return;
+  }
+  for (uint32_t a : n.list) expr(a);
+  situer(n);
+  const uint32_t pc = emettre(Op::CallIntrinsic);
+  ecrire_u32(pc + 1, static_cast<uint32_t>(ligne->id));
+  if (!echec_) code_[pc + 5] = static_cast<uint8_t>(n.list.size());
 }
 
 // ÉPINE GAUCHE BINAIRE ET LOGIQUE, PAR UNE BOUCLE.
@@ -601,7 +656,20 @@ void Compilation::chaine_gauche(uint32_t id) {
         situer(n);
         // `eval(x)` : l'appelé est le NOM NU eval, au pied de l'épine.
         const bool direct = eval_direct && i == epine.size() - 1;
+        const uint32_t pc = ici();
         arguments(n, direct ? Op::CallEval : Op::Call);
+        // LE REFUS NOMMÉ (§12.2) : un appelé `o.nom` laisse son nom à la table
+        // latérale, que seule la rédaction d'un message lit (Vm::op_appel).
+        if (!direct && !echec_ && N(n.a).kind == AstKind::Member) {
+          const uint32_t k = cst_nom(S(N(n.a).str));
+          if (!echec_) {
+            if (!reserver(noms_appeles_, 1, compte_noms_)) {
+              echouer_tas(u"script trop volumineux : son bytecode dépasse le plafond mémoire du moteur");
+              return;
+            }
+            noms_appeles_.emplace_back(pc, k);
+          }
+        }
         if (appele) emettre(Op::Undef);   // f()() : `this` indéfini
         break;
       }
@@ -1404,7 +1472,8 @@ Chunk* Compilation::compiler() {
   for (size_t k = 0; k < file_.size() && !echec_; ++k) corps_de_fonction(file_[k]);
   if (echec_) return nullptr;
   rendre();   // new_chunk charge le montant FINAL des mêmes vecteurs
-  Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_));
+  Chunk* c = h_.new_chunk(std::move(code_), std::move(constantes_), std::move(gabarits_), std::move(lignes_),
+                          std::move(noms_appeles_));
   if (c == nullptr) epuise();
   return c;
 }
@@ -1413,6 +1482,7 @@ void Compilation::programme() {
   const AstNode& prog = N(ast_.root);
   FunctionTemplate p;
   p.flags = prog.flags;
+  if (mode_ == CompileMode::Bootstrap) p.flags |= kFunBuiltin;
   p.ligne = prog.line;
   gabarits_.push_back(std::move(p));
   g_ = 0;
@@ -1444,7 +1514,7 @@ Chunk* Compiler::compile(Heap& h, std::u16string_view source, CompileMode mode, 
   err = CompileError{};
   Ast ast;
   {
-    AstParser p(source);
+    AstParser p(source, mode == CompileMode::Bootstrap);
     ParseError perr;
     if (!p.parse_program(ast, in, perr)) {
       err.message = std::move(perr.message);

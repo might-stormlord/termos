@@ -38,6 +38,13 @@ class Chunk final : public Cell {
   // Appelant : Vm::lever(), qui pose `lineNumber` sur l'erreur qu'elle lève
   // (§19.1 : la rangée porte le message ET la ligne).
   [[nodiscard]] uint32_t line_of(uint32_t pc) const;
+  // LA TABLE LATÉRALE DU REFUS NOMMÉ (§12.2, décision contestée n° 8) : pour
+  // chaque `Call` dont l'appelé est `o.nom`, (pc du Call, indice de `nom` dans
+  // constantes), triée par pc. Lue SEULEMENT par la rédaction d'un message.
+  std::vector<std::pair<uint32_t, uint32_t>> noms_appeles;
+  // Le nom de l'appelé du `Call` au pc donné ; nullptr si l'appel n'est pas
+  // nommé. Appelant : Vm::op_appel (le message « … n'est pas une fonction »).
+  [[nodiscard]] Str* callee_name_at(uint32_t pc) const;
 
  private:
   friend class Heap;

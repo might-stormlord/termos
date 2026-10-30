@@ -3,6 +3,7 @@
 #pragma once
 #include "web/js/ast.hpp"
 #include "web/js/ast_parser.hpp"
+#include "web/js/bootstrap.hpp"
 #include "web/js/bornes.hpp"
 #include "web/js/casse.hpp"
 #include "web/js/chunk.hpp"

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "web/js/native.hpp"
 #include "web/js/opcode.hpp"
 #include "web/js/string.hpp"
 
@@ -18,6 +19,14 @@ uint32_t Chunk::line_of(uint32_t pc) const {
                              [](uint32_t p, const std::pair<uint32_t, uint32_t>& e) { return p < e.first; });
   if (it == lignes.begin()) return 0;
   return std::prev(it)->second;
+}
+
+Str* Chunk::callee_name_at(uint32_t pc) const {
+  auto it = std::lower_bound(noms_appeles.begin(), noms_appeles.end(), pc,
+                             [](const std::pair<uint32_t, uint32_t>& e, uint32_t p) { return e.first < p; });
+  if (it == noms_appeles.end() || it->first != pc || it->second >= constantes.size()) return nullptr;
+  const Value& v = constantes[it->second];
+  return v.is_string() ? v.as_str() : nullptr;
 }
 
 namespace {
@@ -126,6 +135,12 @@ std::string disassemble_for_tests(const Chunk& c) {
       case Operande::U32:
       case Operande::U32U8: {
         const uint32_t x = lire_u32(c.code, pc + 1);
+        if (op == Op::CallIntrinsic) {
+          // `CallIntrinsic %Nom argc` : le NativeId en clair.
+          r += x < kNativeCount ? " %" + en_utf8(kNatives[x].nom) : " <natif " + std::to_string(x) + ">";
+          r += " " + std::to_string(c.code[pc + 5]);
+          break;
+        }
         if (op == Op::Const || opere_sur_un_nom(op)) {
           if (x >= c.constantes.size()) {
             r += " <constante " + std::to_string(x) + " hors table>";

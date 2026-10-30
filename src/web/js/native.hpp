@@ -52,6 +52,7 @@ enum class Porteur : uint8_t {
   ObjectCtor, ObjectProto, FunctionProto, ArrayCtor, ArrayProto,
   StringCtor, StringProto, NumberCtor, NumberProto, BooleanCtor, BooleanProto,
   Math, Json, DateCtor, DateProto, Console,
+  ErrorProto,   // 12a : Error.prototype (error_proto[0]), où l'amorce pose toString
   kCount
 };
 inline constexpr size_t kPorteurCount = static_cast<size_t>(Porteur::kCount);
@@ -69,6 +70,7 @@ inline constexpr NomDePorteur kNomsDePorteurs[] = {
   {u"BooleanProto", u"Boolean.prototype"},
   {u"Math", u"Math"}, {u"Json", u"JSON"}, {u"DateCtor", u"Date"},
   {u"DateProto", u"Date.prototype"}, {u"Console", u"console"},
+  {u"ErrorProto", u"Error.prototype"},
 };
 static_assert(std::size(kNomsDePorteurs) == kPorteurCount, "un porteur sans son nom NE COMPILE PAS");
 
@@ -157,6 +159,21 @@ enum class NativeId : uint16_t {
   EncodeURIComponent,            // §15.1.3.4
   Escape,                        // annexe B.2.1
   Unescape,                      // annexe B.2.2
+  // --- 12a : les INTRINSÈQUES DE L'AMORCE (porteur Intrinseque, natives_intrinsics.cpp) :
+  // `%Nom(…)`, résolues par le compilateur d'amorce, posées NULLE PART (§12.4) ---
+  IntrInstall,                   // %Install(porteur, nom, f, longueur)
+  IntrInstallCtor,               // %InstallCtor(nom, f, genre, longueur)
+  IntrToString,                  // %ToString(x)
+  IntrToNumber,                  // %ToNumber(x)
+  IntrToObject,                  // %ToObject(x)
+  IntrToUint32,                  // %ToUint32(x)
+  IntrToInteger,                 // %ToInteger(x)
+  IntrCheckCoercible,            // %CheckCoercible(x)
+  IntrIsCallable,                // %IsCallable(x)
+  IntrThrowTypeError,            // %ThrowTypeError(m)
+  IntrThrowRangeError,           // %ThrowRangeError(m)
+  IntrNewError,                  // %NewError(genre)
+  IntrDefineData,                // %DefineData(o, nom, v, drapeaux)
   kCount
 };
 
@@ -258,6 +275,21 @@ Completion nat_encode_uri(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_encode_uri_component(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_escape(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_unescape(Vm&, const Value&, const Value*, size_t, Interrupt&);
+
+// --- 12a : les intrinsèques de l'amorce ---
+Completion intr_install(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_install_ctor(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_to_number(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_to_object(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_to_uint32(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_to_integer(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_check_coercible(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_is_callable(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_throw_type_error(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_throw_range_error(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_new_error(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion intr_define_data(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -424,6 +456,35 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
   {NativeId::Unescape, Porteur::Global, u"unescape", nat_unescape, nullptr, 1,
    Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  // --- 12a. Les intrinsèques : `arite` est le nombre EXACT d'arguments que le
+  // compilateur d'amorce exige ; le receveur est toujours undefined (hors pile).
+  // Les conversions d'arguments EN PLACE, comme pour tout natif (CallIntrinsic). ---
+  {NativeId::IntrInstall, Porteur::Intrinseque, u"Install", intr_install, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrInstallCtor, Porteur::Intrinseque, u"InstallCtor", intr_install_ctor, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrToString, Porteur::Intrinseque, u"ToString", intr_to_string, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrToNumber, Porteur::Intrinseque, u"ToNumber", intr_to_number, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrToObject, Porteur::Intrinseque, u"ToObject", intr_to_object, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToObject}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrToUint32, Porteur::Intrinseque, u"ToUint32", intr_to_uint32, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrToInteger, Porteur::Intrinseque, u"ToInteger", intr_to_integer, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrCheckCoercible, Porteur::Intrinseque, u"CheckCoercible", intr_check_coercible, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrIsCallable, Porteur::Intrinseque, u"IsCallable", intr_is_callable, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrThrowTypeError, Porteur::Intrinseque, u"ThrowTypeError", intr_throw_type_error, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrThrowRangeError, Porteur::Intrinseque, u"ThrowRangeError", intr_throw_range_error, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrNewError, Porteur::Intrinseque, u"NewError", intr_new_error, nullptr, 1,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::IntrDefineData, Porteur::Intrinseque, u"DefineData", intr_define_data, nullptr, 4,
+   Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
 static_assert(kNativeCount == static_cast<size_t>(NativeId::kCount), "un NativeId sans sa ligne NE COMPILE PAS");

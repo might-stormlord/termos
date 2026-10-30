@@ -193,8 +193,8 @@ AstOp op_affectation(const Token& t) {
 
 class Descente {
  public:
-  Descente(Lexer& lx, size_t& profondeur, Ast& ast, Interrupt& in, ParseError& err)
-      : lx_(lx), prof_(profondeur), ast_(ast), in_(in), err_(err) {}
+  Descente(Lexer& lx, size_t& profondeur, Ast& ast, Interrupt& in, ParseError& err, bool amorce = false)
+      : lx_(lx), prof_(profondeur), ast_(ast), in_(in), err_(err), amorce_(amorce) {}
 
   [[nodiscard]] bool programme();
   [[nodiscard]] bool parametres_seuls(std::vector<uint32_t>& noms);
@@ -225,6 +225,9 @@ class Descente {
   Ast& ast_;
   Interrupt& in_;
   ParseError& err_;
+  // LE MODE AMORCE (§12.4) : `%nom(…)` n'est reconnu que là -- jamais dans un
+  // script d'utilisateur, où `%` en position d'opérande reste une erreur ordinaire.
+  const bool amorce_;
   Token cur_;
   bool echec_ = false;
   // Le jeton CONSOMMÉ juste avant cur_ était-il l'un des mots qui annoncent
@@ -290,6 +293,7 @@ class Descente {
   uint32_t nouveau();
   bool arguments_d_appel(uint32_t appel);
   uint32_t primaire();
+  uint32_t intrinseque();   // `%nom(…)`, mode amorce seulement
   uint32_t tableau();
   uint32_t objet();
   uint32_t gabarit();
@@ -1394,6 +1398,10 @@ uint32_t Descente::primaire() {
         case Punct::Ellipsis:
           refuser(u"...");
           return kNone;
+        case Punct::Percent:
+          if (amorce_) return intrinseque();
+          echouer(u"expression attendue");
+          return kNone;
         default:
           echouer(u"expression attendue");
           return kNone;
@@ -1405,6 +1413,27 @@ uint32_t Descente::primaire() {
       echouer(u"expression attendue");
       return kNone;
   }
+}
+
+// `%nom(a…)` (§12.4) : `%`, un identifiant, puis des arguments lus comme ceux
+// d'un appel (affectation() : kMaxNestingDepth compris). Le compilateur, en
+// mode Bootstrap, résout le nom ; ici, seule la forme est vérifiée.
+uint32_t Descente::intrinseque() {
+  const uint32_t l = cur_.line, c = cur_.col;
+  if (!avancer()) return kNone;   // `%`
+  if (cur_.tok != Tok::Ident) {
+    echouer(u"nom d'intrinsèque attendu après `%`");
+    return kNone;
+  }
+  const uint32_t i = noeud(AstKind::Intrinsic, l, c);
+  n(i).str = chaine(cur_.text);
+  if (!avancer()) return kNone;
+  if (!est(Punct::LParen)) {
+    echouer(u"`(` attendu après une intrinsèque");
+    return kNone;
+  }
+  if (!arguments_d_appel(i)) return kNone;
+  return i;
 }
 
 uint32_t Descente::tableau() {
@@ -1746,6 +1775,11 @@ class Rendu {
         t(" " + chaine(nd.str) + ")");
         break;
       case AstKind::Index: forme("index", {nd.a, nd.b}); break;
+      case AstKind::Intrinsic:
+        t("(%" + chaine(nd.str));
+        for (const uint32_t f : nd.list) { t(" "); x(f); }
+        t(")");
+        break;
       case AstKind::Call:
       case AstKind::New:
         t(nd.kind == AstKind::Call ? "(call " : "(new ");
@@ -1849,11 +1883,11 @@ class Rendu {
 
 }  // namespace
 
-AstParser::AstParser(std::u16string_view source) : lx_(source) {}
+AstParser::AstParser(std::u16string_view source, bool amorce) : lx_(source), amorce_(amorce) {}
 
 bool AstParser::parse_program(Ast& out, Interrupt& in, ParseError& err) {
   err = ParseError{};
-  Descente d(lx_, profondeur_, out, in, err);
+  Descente d(lx_, profondeur_, out, in, err, amorce_);
   return d.programme();
 }
 

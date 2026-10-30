@@ -28,7 +28,10 @@ struct ParseError {
 
 class AstParser {
  public:
-  explicit AstParser(std::u16string_view source);
+  // `amorce` : la syntaxe `%nom(…)` est reconnue en position d'expression
+  // primaire. Faux pour tout script d'utilisateur : `%` n'y commence rien, et
+  // l'erreur d'analyse est l'ordinaire (§12.4).
+  explicit AstParser(std::u16string_view source, bool amorce = false);
   // FAUX sur erreur ; `err` est alors TOUJOURS renseignée. Consulte `in` À
   // CHAQUE NŒUD (via le lexeur, à chaque jeton). La compilation n'est PAS
   // reprenable (§8) : une interruption ABANDONNE, et l'appelant recompile.
@@ -46,6 +49,7 @@ class AstParser {
  private:
   Lexer lx_;
   size_t profondeur_ = 0;
+  bool amorce_ = false;
 };
 
 // Rendu S-EXPRESSION de l'arbre, POUR LES TESTS : « (+ 1 (* 2 3)) ». Suffixé
