@@ -2387,8 +2387,9 @@ std::u16string Vm::message_non_fonction(const Value& fn, const Value& receveur, 
   if (nom == nullptr) return decrire(fn) + u" n'est pas une fonction";   // le message de la phase A
   if (const NomConnu* k = nom_connu(receveur, nom)) {
     const std::u16string_view porteur = kNomsDePorteurs[static_cast<size_t>(k->porteur)].affiche;
-    return u"`" + std::u16string(porteur) + u"." + std::u16string(k->nom) + u"` n'existe pas au jalon 3 (" +
-           std::u16string(k->edition) + u")";
+    const std::u16string qui = porteur.empty() ? std::u16string(k->nom)
+                                               : std::u16string(porteur) + u"." + std::u16string(k->nom);
+    return u"`" + qui + u"` n'existe pas au jalon 3 (" + std::u16string(k->edition) + u")";
   }
   return u"`" + std::u16string(nom->view()) + u"` n'est pas une fonction";
 }
