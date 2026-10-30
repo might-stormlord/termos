@@ -98,6 +98,27 @@ enum class NativeId : uint16_t {
   // des INTRINSÈQUES (IntrinsicId), reconnues par le répartiteur ---
   FunctionProtoBind,            // §15.3.4.5
   FunctionProtoToString,        // §15.3.4.2
+  // --- 11e : String et String.prototype (ES5.1 §15.5) ---
+  String,                       // §15.5.1.1, §15.5.2.1 -- DÉFINIT StringCtor
+  StringFromCharCode,           // §15.5.3.2
+  StringProtoToString,          // §15.5.4.2
+  StringProtoValueOf,           // §15.5.4.3
+  StringProtoCharAt,            // §15.5.4.4
+  StringProtoCharCodeAt,        // §15.5.4.5
+  StringProtoConcat,            // §15.5.4.6
+  StringProtoIndexOf,           // §15.5.4.7
+  StringProtoLastIndexOf,       // §15.5.4.8
+  StringProtoLocaleCompare,     // §15.5.4.9
+  StringProtoMatch,             // §15.5.4.10 -- refus nommé (satellite)
+  StringProtoSearch,            // §15.5.4.12 -- refus nommé (satellite)
+  StringProtoSlice,             // §15.5.4.13
+  StringProtoSubstring,         // §15.5.4.15
+  StringProtoToLowerCase,       // §15.5.4.16
+  StringProtoToLocaleLowerCase, // §15.5.4.17 -- alias (§20.1 n° 3)
+  StringProtoToUpperCase,       // §15.5.4.18
+  StringProtoToLocaleUpperCase, // §15.5.4.19 -- alias
+  StringProtoTrim,              // §15.5.4.20
+  StringProtoSubstr,            // annexe B.2.3
   kCount
 };
 
@@ -138,6 +159,26 @@ Completion nat_object_proto_property_is_enumerable(Vm&, const Value&, const Valu
 Completion nat_object_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_function_proto_bind(Vm&, const Value&, const Value*, size_t, Interrupt&);
 Completion nat_function_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+
+Completion nat_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_construct(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_from_char_code(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_to_string(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_value_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_char_at(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_char_code_at(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_concat(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_index_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_last_index_of(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_locale_compare(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_match(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_search(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_slice(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_substring(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_substr(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_to_lower_case(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_to_upper_case(Vm&, const Value&, const Value*, size_t, Interrupt&);
+Completion nat_string_proto_trim(Vm&, const Value&, const Value*, size_t, Interrupt&);
 
 inline constexpr NativeEntry kNatives[] = {
   {NativeId::FunctionPrototype, Porteur::Special, u"", nat_function_prototype, nullptr, 0,
@@ -183,6 +224,50 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Fonction, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::FunctionProtoToString, Porteur::FunctionProto, u"toString", nat_function_proto_to_string, nullptr, 0,
    Verif::Fonction, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  // --- 11e : String. Le receveur des génériques : ToString (avec CheckObjectCoercible) ;
+  // toString et valueOf ne le sont pas (Verif::Chaine). ---
+  // `String()` est "" mais `String(undefined)` est "undefined" : l'argument undefined n'est pas converti, argc décide.
+  {NativeId::String, Porteur::Global, u"String", nat_string, nat_string_construct, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToString}, Coerce::None, true, Porteur::StringCtor},
+  {NativeId::StringFromCharCode, Porteur::StringCtor, u"fromCharCode", nat_string_from_char_code, nullptr, 1,
+   Verif::Aucune, Coerce::None, {Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber, Coerce::ToNumber}, Coerce::ToNumber, true, Porteur::Aucun},
+  {NativeId::StringProtoToString, Porteur::StringProto, u"toString", nat_string_proto_to_string, nullptr, 0,
+   Verif::Chaine, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoValueOf, Porteur::StringProto, u"valueOf", nat_string_proto_value_of, nullptr, 0,
+   Verif::Chaine, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoCharAt, Porteur::StringProto, u"charAt", nat_string_proto_char_at, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoCharCodeAt, Porteur::StringProto, u"charCodeAt", nat_string_proto_char_code_at, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoConcat, Porteur::StringProto, u"concat", nat_string_proto_concat, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToString, Coerce::ToString, Coerce::ToString, Coerce::ToString, Coerce::ToString, Coerce::ToString, Coerce::ToString}, Coerce::ToString, true, Porteur::Aucun},
+  {NativeId::StringProtoIndexOf, Porteur::StringProto, u"indexOf", nat_string_proto_index_of, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToString, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoLastIndexOf, Porteur::StringProto, u"lastIndexOf", nat_string_proto_last_index_of, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToString, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoLocaleCompare, Porteur::StringProto, u"localeCompare", nat_string_proto_locale_compare, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToString}, Coerce::None, true, Porteur::Aucun},
+  // ⚠️ RETIRÉ PAR R5 (satellite RegExp) : refus nommé, sans cas.
+  {NativeId::StringProtoMatch, Porteur::StringProto, u"match", nat_string_proto_match, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoSearch, Porteur::StringProto, u"search", nat_string_proto_search, nullptr, 1,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoSlice, Porteur::StringProto, u"slice", nat_string_proto_slice, nullptr, 2,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoSubstring, Porteur::StringProto, u"substring", nat_string_proto_substring, nullptr, 2,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoToLowerCase, Porteur::StringProto, u"toLowerCase", nat_string_proto_to_lower_case, nullptr, 0,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoToLocaleLowerCase, Porteur::StringProto, u"toLocaleLowerCase", nat_string_proto_to_lower_case, nullptr, 0,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoToUpperCase, Porteur::StringProto, u"toUpperCase", nat_string_proto_to_upper_case, nullptr, 0,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoToLocaleUpperCase, Porteur::StringProto, u"toLocaleUpperCase", nat_string_proto_to_upper_case, nullptr, 0,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoTrim, Porteur::StringProto, u"trim", nat_string_proto_trim, nullptr, 0,
+   Verif::Aucune, Coerce::ToString, {}, Coerce::None, true, Porteur::Aucun},
+  {NativeId::StringProtoSubstr, Porteur::StringProto, u"substr", nat_string_proto_substr, nullptr, 2,
+   Verif::Aucune, Coerce::ToString, {Coerce::ToNumber, Coerce::ToNumber}, Coerce::None, true, Porteur::Aucun},
 };
 inline constexpr size_t kNativeCount = std::size(kNatives);
 static_assert(kNativeCount == static_cast<size_t>(NativeId::kCount), "un NativeId sans sa ligne NE COMPILE PAS");
