@@ -278,6 +278,9 @@ struct Descripteur {
   uint32_t champs = 0;
   Value valeur, getter, setter;
   bool ecrivable = false, enumerable = false, configurable = false;
+  // Le Throw de [[DefineOwnProperty]] (ronde 1 de 13, m2) : FAUX, un REJET (« Reject »
+  // de §8.12.9 et §15.4.5.1) rend `false` sans lever ; toute autre erreur lève.
+  bool jeter = true;
   [[nodiscard]] bool accesseur() const { return (champs & (kChGet | kChSet)) != 0; }   // IsAccessorDescriptor
   [[nodiscard]] bool donnees() const { return (champs & (kChValeur | kChEcrivable)) != 0; }   // IsDataDescriptor
 };
@@ -433,14 +436,16 @@ Resultat appliquer(const Actuelle& c, const Descripteur& d) {
   return r;
 }
 
-Completion rejet(Vm& vm, const Str* cle, std::u16string_view pourquoi) {
+// LE REJET : une TypeError nommée si Throw est vrai, sinon `false` (aucune allocation).
+Completion rejet(Vm& vm, const Str* cle, std::u16string_view pourquoi, bool jeter) {
+  if (!jeter) return native_value(Value::boolean(false));
   return native_throw(vm, ErrorKind::TypeError,
                       u"Object.defineProperty : `" + std::u16string(cle->view()) + u"` " + std::u16string(pourquoi));
 }
 
-Completion rejet_selon(Vm& vm, const Actuelle& c, const Str* cle) {
+Completion rejet_selon(Vm& vm, const Actuelle& c, const Str* cle, bool jeter) {
   return rejet(vm, cle, c.presente ? u"ne peut pas être redéfinie ainsi (non configurable)"
-                                   : u"ne peut pas être ajoutée : l'objet n'est pas extensible");
+                                   : u"ne peut pas être ajoutée : l'objet n'est pas extensible", jeter);
 }
 
 // ÉCRIRE LE RÉSULTAT -- ALLOUER D'ABORD (R6) : la place d'une propriété neuve,
@@ -474,7 +479,7 @@ Completion poser_resultat(Vm& vm, Obj* o, Str* cle, const Actuelle& c, const Res
 Completion definir_ordinaire(Vm& vm, Obj* o, Str* cle, const Descripteur& d) {
   const Actuelle c = propre(vm, o, cle);
   const Verdict v = valider(c, d, o->extensible());
-  if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+  if (v == Verdict::Rejet) return rejet_selon(vm, c, cle, d.jeter);
   if (v == Verdict::Ecrire) {
     // Une virtuelle d'une Box String n'est ni configurable ni inscriptible : tout
     // descripteur accepté y est sans effet (étape 6) -- jamais Ecrire.
@@ -535,7 +540,7 @@ Completion definir_dans_tableau(Vm& vm, Arr* a, Str* cle, const Descripteur& d) 
     const bool tronque = (d.champs & kChValeur) && n < ancienne;
     const bool fige = (d.champs & kChEcrivable) && !d.ecrivable;
     const Verdict v = valider(c, nd, a->extensible());
-    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle, d.jeter);
     if (v == Verdict::Rien) return native_value(Value::undefined());
     // Étape 3.l : la troncature s'ARRÊTE au premier indice non configurable
     // (Arr::set_length) -- un rejet APRÈS l'écriture. L'erreur se fabrique donc
@@ -549,22 +554,23 @@ Completion definir_dans_tableau(Vm& vm, Arr* a, Str* cle, const Descripteur& d) 
       }
     }
     Value erreur;
-    if (arretee) {
+    if (arretee && d.jeter) {
       erreur = vm.make_error(ErrorKind::TypeError, u"Object.defineProperty : la troncature de `length` bute sur un indice non configurable");
       if (erreur.is_undefined()) return native_heap_refusal();
     }
     // ÉCRIRE ENSUITE.
     if (n != ancienne) (void)a->set_length(h, n);   // faux : arrêtée -- `arretee` l'a prévu
     if (fige && longueur_ecrivable) a->make_length_readonly();
-    if (arretee) return Completion{Completion::Kind::Throw, erreur, AbortCause::None};
+    if (arretee) return d.jeter ? Completion{Completion::Kind::Throw, erreur, AbortCause::None}
+                                : native_value(Value::boolean(false));   // le rejet de 3.l, Throw faux
     return native_value(Value::undefined());
   }
   if (indice_de(cle->view(), i)) {
     if (i >= ancienne && !longueur_ecrivable)                                                       // 4.b
-      return rejet(vm, cle, u"ne peut pas être ajoutée au-delà d'une `length` non inscriptible");
+      return rejet(vm, cle, u"ne peut pas être ajoutée au-delà d'une `length` non inscriptible", d.jeter);
     const Actuelle c = propre(vm, a, cle);
     const Verdict v = valider(c, d, a->extensible());
-    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
+    if (v == Verdict::Rejet) return rejet_selon(vm, c, cle, d.jeter);
     if (v == Verdict::Rien) return native_value(Value::undefined());
     if (i < a->dense().size()) {
       // UNE CASE DENSE dont le RÉSULTAT reste une donnée ordinaire {W, E, C} (m3,
@@ -602,15 +608,18 @@ bool fonction_ou_rien(const Value& v) { return v.is_undefined() || est_fonction(
 }  // namespace
 
 // %DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable,
-// configurable) : [[DefineOwnProperty]](P, Desc, true) -- un rejet est une
-// TypeError NOMMÉE. Rend undefined (l'habillage rend O).
+// configurable, jeter) : [[DefineOwnProperty]](P, Desc, Throw = jeter). Un REJET
+// est une TypeError NOMMÉE si `jeter` est vrai (defineProperty, defineProperties,
+// create), et rend `false` sinon (Walk de JSON.parse, §15.12.2 : Throw = false) ;
+// toute AUTRE erreur (RangeError d'une `length`, « trop de propriétés », un défaut
+// de l'amorce) lève dans les deux cas. Rend `true` si la définition a eu lieu.
 Completion intr_define_own(Vm& vm, const Value&, const Value* argv, size_t argc, Interrupt&) {
   const Value o = arg(argv, argc, 0), p = arg(argv, argc, 1), ch = arg(argv, argc, 2);
   if (!o.is_object() || !p.is_string() || !ch.is_number() || ch.as_number() < 0 || ch.as_number() > 63 ||
       ch.as_number() != std::floor(ch.as_number()) || !booleen(arg(argv, argc, 4)) ||
       !fonction_ou_rien(arg(argv, argc, 5)) || !fonction_ou_rien(arg(argv, argc, 6)) ||
-      !booleen(arg(argv, argc, 7)) || !booleen(arg(argv, argc, 8)))
-    return defaut(vm, u"%DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable)");
+      !booleen(arg(argv, argc, 7)) || !booleen(arg(argv, argc, 8)) || !booleen(arg(argv, argc, 9)))
+    return defaut(vm, u"%DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable, jeter)");
   Descripteur d;
   d.champs = static_cast<uint32_t>(ch.as_number());
   d.valeur = arg(argv, argc, 3);
@@ -619,10 +628,13 @@ Completion intr_define_own(Vm& vm, const Value&, const Value* argv, size_t argc,
   d.setter = arg(argv, argc, 6);
   d.enumerable = arg(argv, argc, 7).as_bool();
   d.configurable = arg(argv, argc, 8).as_bool();
+  d.jeter = arg(argv, argc, 9).as_bool();
   if (d.accesseur() && d.donnees()) return defaut(vm, u"%DefineOwn : un descripteur à la fois de données et d'accesseur");
   Obj* x = o.as_obj();
-  if (x->cell_kind() == CellKind::Arr) return definir_dans_tableau(vm, static_cast<Arr*>(x), p.as_str(), d);
-  return definir_ordinaire(vm, x, p.as_str(), d);
+  Completion r = x->cell_kind() == CellKind::Arr ? definir_dans_tableau(vm, static_cast<Arr*>(x), p.as_str(), d)
+                                                 : definir_ordinaire(vm, x, p.as_str(), d);
+  if (r.kind == Completion::Kind::Normal && r.value.is_undefined()) r.value = Value::boolean(true);
+  return r;
 }
 
 // %GetOwnPropDesc(O, P) (ES5.1 §15.2.3.3 étapes 3-4, §8.10.4) : undefined, ou un

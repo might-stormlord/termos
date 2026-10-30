@@ -104,7 +104,7 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     if ((champs & 12) && (champs & 3)) %ThrowTypeError('un descripteur ne peut pas être à la fois de données et d’accesseur');
     return [champs, valeur, ecrivable, getter, setter, enumerable, configurable];
   }
-  function definir(O, nom, x) { %DefineOwn(O, nom, x[0], x[1], x[2], x[3], x[4], x[5], x[6]); }
+  function definir(O, nom, x) { %DefineOwn(O, nom, x[0], x[1], x[2], x[3], x[4], x[5], x[6], true); }
 
   %Install('ObjectCtor', 'defineProperty', function (O, P, Attributes) {
     if (!estObjet(O)) %ThrowTypeError('Object.defineProperty exige un objet');
@@ -587,19 +587,23 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
   // stricte, itérative) et %JsonQuote (Quote). ⚠️ AUCUN passage par un prototype
   // qu'une page peut écraser : les listes internes par %DenseAppend (ou leur partie
   // dense pré-remplie), l'assemblage par %JoinStrings (jamais `r += …` en boucle :
-  // 12c), les clés par %OwnEnumerableKeys. hasOwnProperty et Boolean.prototype.valueOf
-  // ORIGINAUX, capturés PENDANT l'amorce (avant tout script), comme `appliquer`.
-  var aPropre = estObjet.hasOwnProperty, valeurBooleenne = true.valueOf;
+  // 12c), les clés par %OwnEnumerableKeys. Boolean.prototype.valueOf ORIGINAL,
+  // capturé PENDANT l'amorce (avant tout script), comme `appliquer`.
+  var valeurBooleenne = true.valueOf;
   // [[DefineOwnProperty]](P, {[[Value]]: v, [[Writable]]: true, [[Enumerable]]: true,
-  // [[Configurable]]: true}) -- 51 : value | writable | enumerable | configurable.
-  function definirDonnee(O, P, v) { %DefineOwn(O, P, 51, v, true, void 0, void 0, true, true); }
+  // [[Configurable]]: true}, jeter) -- 51 : value | writable | enumerable | configurable.
+  // Rend faux sur un REJET si `jeter` est faux ; toute autre erreur lève.
+  function definirDonnee(O, P, v, jeter) { return %DefineOwn(O, P, 51, v, true, void 0, void 0, true, true, jeter); }
   function contient(liste, x) {
     for (var k = 0; k < liste.length; k++) if (liste[k] === x) return true;
     return false;
   }
 
-  // §15.12.2 Walk. RÉCURSIVE EN JAVASCRIPT : des trames de la MACHINE (jamais la
-  // pile C++), et la profondeur d'un texte analysé est bornée par kMaxNestingDepth.
+  // §15.12.2 Walk. RÉCURSIVE EN JAVASCRIPT : des trames de la MACHINE, jamais la
+  // pile C++. La profondeur d'un TEXTE analysé est bornée par kMaxNestingDepth, mais
+  // un réviseur peut greffer, sur un frère pas encore marché, une structure plus
+  // profonde -- ou cyclique : la borne EFFECTIVE est la pile de la machine (une
+  // RangeError nommée, « pile d'exécution épuisée », jamais un plantage).
   // Les clés d'un objet : celles d'Object.keys (étape 3.c.i), lues AVANT la marche.
   function marcher(holder, name, reviver) {
     var val = holder[name], i, len, cles;
@@ -615,19 +619,19 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     return %Call(reviver, holder, name, val);
   }
   // Étapes 3.b.iii-iv et 3.c.iii : [[Delete]](P, false) et
-  // [[DefineOwnProperty]](P, …, false) -- un REFUS est SILENCIEUX (Throw = false) ;
-  // %DefineOwn lève (Throw = true), d'où le catch, qui n'entoure qu'elle (aucun
-  // JavaScript de la page ne tourne dedans).
+  // [[DefineOwnProperty]](P, …, false) -- un REJET est SILENCIEUX (Throw = false) :
+  // le `delete` de l'amorce (non stricte) rend faux, %DefineOwn(…, false) aussi ;
+  // toute AUTRE erreur sort.
   function revoir(val, P, reviver) {
     var nouveau = marcher(val, P, reviver);
-    if (nouveau === void 0) { delete val[P]; return; }
-    try { definirDonnee(val, P, nouveau); } catch (refus) {}
+    if (nouveau === void 0) delete val[P];
+    else definirDonnee(val, P, nouveau, false);
   }
   %Install('Json', 'parse', function (text, reviver) {
     var j = %JsonParse(%ToString(text)), racine;
     if (!%IsCallable(reviver)) return j;
     racine = {};
-    definirDonnee(racine, '', j);
+    definirDonnee(racine, '', j, true);
     return marcher(racine, '', reviver);
   }, 2);
 
@@ -702,16 +706,17 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
       return r;
     }
 
-    // Étape 4 : le remplaçant, fonction ou liste. Une liste : les propriétés PROPRES
-    // d'indice, en ordre croissant (ES5.1 ; node lit 0..length-1 par [[Get]], ce
-    // qui ne diffère que pour un trou couvert par un indice hérité).
+    // Étape 4 : le remplaçant, fonction ou liste. Une liste : « each value v of a
+    // property of replacer that has an array index property name », en ordre
+    // croissant -- PAS « own » : un indice HÉRITÉ compte. Lu par [[Get]] sur
+    // 0..length-1 (la forme d'ES2015, celle de node) ; un trou non couvert donne
+    // undefined, ignoré.
     if (estObjet(replacer)) {
       if (%IsCallable(replacer)) remplacant = replacer;
       else if (%IsArray(replacer)) {
         liste = [];
         len = replacer.length;
         for (i = 0; i < len; i++) {
-          if (!%Call(aPropre, replacer, i)) continue;
           v = replacer[i];
           item = void 0;
           if (typeof v === 'string') item = v;
@@ -739,7 +744,7 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     }
     // Étapes 9-11 : l'enveloppe { "": value }.
     enveloppe = {};
-    definirDonnee(enveloppe, '', value);
+    definirDonnee(enveloppe, '', value, true);
     return chaineDe('', enveloppe);
   }, 3);
 })();)js";

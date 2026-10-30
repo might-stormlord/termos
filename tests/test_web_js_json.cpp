@@ -98,6 +98,55 @@ TEST(web_js_json_parse_walks_the_reviver_as_es51_says) {
   // Un refus de [[DefineOwnProperty]] est SILENCIEUX (Throw = false) : le réviseur a gelé le porteur.
   CHECK_EQ(ev(vm, u"JSON.parse('{\"a\": 1, \"b\": 2}', function(k, v){ if (k === 'a') Object.freeze(this); return k === '' ? v : 9 }).b"),
            std::string("2"));
+  // Le [[Delete]](P, false) aussi : le réviseur gèle le porteur puis rend undefined.
+  CHECK_EQ(ev(vm, u"var g = JSON.parse('{\"a\": 1, \"b\": 2}', function(k, v){ if (k === 'a') Object.freeze(this); return k === '' ? v : void 0 });"
+                  u" g.a + ',' + g.b + ',' + Object.isFrozen(g)"),
+           std::string("1,2,true"));
+  // m4 de la revue : un réviseur qui GREFFE un cycle sur un frère pas encore marché --
+  // la borne effective est la pile de la machine, une RangeError nommée.
+  CHECK_EQ(ev_err(vm, u"JSON.parse('{\"a\": 1, \"b\": {}}', function(k, v){ if (k === 'a') this.b.c = this; return v })")
+               .rfind("RangeError", 0), 0u);
+}
+
+// m2 de la revue (ronde 1) : %DefineOwn(…, jeter = false) rend `false` sur le SEUL
+// rejet de §8.12.9 / §15.4.5.1 ; toute autre erreur lève. Appelée en direct : depuis
+// une page, Walk n'atteint aucune autre erreur (ses clés sont des indices ou des
+// clés ordinaires ; « trop de propriétés » est derrière le plafond du tas).
+TEST(web_js_json_define_own_without_throw_rejects_quietly_and_lets_the_rest_out) {
+  Heap h;
+  Vm vm(h);
+  REQUIRE(ev(vm, u"var g = Object.freeze({a: 1}), t = [1, 2]; 0") == "0");
+  const Value g = vm.global()->find_own(h.intern(u"g"))->value;
+  const Value t = vm.global()->find_own(h.intern(u"t"))->value;
+  Str* a = h.new_string(u"a");
+  Str* z = h.new_string(u"z");
+  Str* longueur = h.new_string(u"length");
+  REQUIRE(a != nullptr && z != nullptr && longueur != nullptr);
+  Interrupt in;
+  const auto definir = [&](Value o, Str* cle, double champs, Value v, bool jeter) {
+    const Value argv[] = {o, Value::string(cle), Value::number(champs), v, Value::boolean(true), Value(), Value(),
+                          Value::boolean(true), Value::boolean(true), Value::boolean(jeter)};
+    return intr_define_own(vm, Value(), argv, 10, in);
+  };
+  // Les deux REJETS (non configurable, non extensible) : faux, rien d'écrit.
+  Completion c = definir(g, a, 51, Value::number(9), false);
+  CHECK(c.kind == Completion::Kind::Normal && c.value.is_bool() && !c.value.as_bool());
+  c = definir(g, z, 51, Value::number(9), false);
+  CHECK(c.kind == Completion::Kind::Normal && c.value.is_bool() && !c.value.as_bool());
+  CHECK_EQ(ev(vm, u"g.a + ',' + ('z' in g)"), std::string("1,false"));
+  // Throw vrai : le même rejet lève (les appelants de defineProperty).
+  CHECK(definir(g, a, 51, Value::number(9), true).kind == Completion::Kind::Throw);
+  // Une définition qui a lieu : vrai.
+  c = definir(t, a, 51, Value::number(9), false);
+  CHECK(c.kind == Completion::Kind::Normal && c.value.is_bool() && c.value.as_bool());
+  // AUTRE CHOSE qu'un rejet SORT, même Throw faux : une `length` invalide (RangeError,
+  // §15.4.5.1 3.d), et un défaut de l'amorce (TypeError nommée).
+  c = definir(t, longueur, 1, Value::number(1.5), false);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK_EQ(jstest::en_utf8(vm.describe_exception(c.value)).rfind("RangeError", 0), 0u);
+  c = definir(t, a, 64, Value::number(9), false);
+  REQUIRE(c.kind == Completion::Kind::Throw);
+  CHECK(jstest::en_utf8(vm.describe_exception(c.value)).find("défaut de l'amorce") != std::string::npos);
 }
 
 // REVIEW FOCUS N° 3 (second volet) : un cycle -> TypeError, jamais une boucle.
@@ -144,6 +193,10 @@ TEST(web_js_json_stringify_follows_the_rest_of_es51) {
   // L'appel est RÉENTRANT : un toJSON qui rappelle JSON.stringify a son propre état.
   CHECK_EQ(ev(vm, u"var y = {toJSON: function(){ return JSON.stringify([this.v], null, 1) }, v: 1}; JSON.stringify([y, [y]], null, 2)"),
            std::string("[\n  \"[\\n 1\\n]\",\n  [\n    \"[\\n 1\\n]\"\n  ]\n]"));
+  // La liste : « a property of replacer » -- PAS « own » (m1 de la revue, ronde 1) :
+  // un indice HÉRITÉ compte, lu par [[Get]] sur 0..length-1 (node de même). En
+  // DERNIER : Array.prototype reste touché pour la suite de ce Vm.
+  CHECK_EQ(ev(vm, u"Array.prototype[1] = 'b'; JSON.stringify({a: 1, b: 2}, ['a', , ])"), std::string("{\"a\":1,\"b\":2}"));
 }
 
 // RULING DU CONTRÔLEUR (29 octobre) : un substitut ISOLÉ s'écrit échappé (ES2019,
@@ -166,21 +219,27 @@ TEST(web_js_json_stringify_escapes_a_lone_surrogate_and_keeps_a_pair) {
 TEST(web_js_json_survives_a_page_that_overrides_the_prototypes) {
   Heap h;
   Vm vm(h);
-  REQUIRE(ev(vm, u"var appels = 0;"
+  REQUIRE(ev(vm, u"var appels = 0, J = JSON; JSON = null;"
+                  u" Object.prototype.hasOwnProperty = function(){ appels++; return false };"
+                  u" Function.prototype.call = function(){ appels++ };"
+                  u" Function.prototype.apply = function(){ appels++ };"
                   u" Array.prototype.join = function(){ appels++; return 'JOIN' };"
                   u" Array.prototype.push = function(){ appels++; return 0 };"
                   u" Object.keys = function(){ appels++; return ['zz'] };"
                   u" Object.defineProperty(Array.prototype, 0, {get: function(){ appels++; return 'P0' },"
                   u"   set: function(v){ appels++ }, configurable: true}); 1") == "1");
-  CHECK_EQ(ev(vm, u"JSON.stringify({a: [1, [2, {b: 'c'}]], d: [[]]}, null, 1)"),
+  CHECK_EQ(ev(vm, u"J.stringify({a: [1, [2, {b: 'c'}]], d: [[]]}, null, 1)"),
            std::string("{\n \"a\": [\n  1,\n  [\n   2,\n   {\n    \"b\": \"c\"\n   }\n  ]\n ],\n \"d\": [\n  []\n ]\n}"));
-  CHECK_EQ(ev(vm, u"JSON.stringify({a: 1, b: 2}, ['b', 'a'])"), std::string("{\"b\":2,\"a\":1}"));
-  CHECK_EQ(ev(vm, u"var r = JSON.parse('{\"x\": [7, {\"y\": [8]}]}', function(k, v){ return v }); r.x[1].y[0] + r.x[0]"),
+  CHECK_EQ(ev(vm, u"J.stringify({a: 1, b: 2}, ['b', 'a'])"), std::string("{\"b\":2,\"a\":1}"));
+  CHECK_EQ(ev(vm, u"var r = J.parse('{\"x\": [7, {\"y\": [8]}]}', function(k, v){ return v }); r.x[1].y[0] + r.x[0]"),
            std::string("15"));
-  CHECK_EQ(ev(vm, u"var o = {}; o.o = o; try { JSON.stringify(o) } catch (e) { e instanceof TypeError }"), std::string("true"));
-  CHECK_EQ(ev(vm, u"appels"), std::string("0"));
+  CHECK_EQ(ev(vm, u"var o = {}; o.o = o; try { J.stringify(o) } catch (e) { e instanceof TypeError }"), std::string("true"));
+  // toJSON et un remplaçant FONCTION : appelés par %Call, jamais par call/apply de la page.
+  CHECK_EQ(ev(vm, u"J.stringify({a: {toJSON: function(){ return 1 }}, b: [2]}, function(k, v){ return v })"),
+           std::string("{\"a\":1,\"b\":[2]}"));
+  CHECK_EQ(ev(vm, u"appels + ',' + (JSON === null)"), std::string("0,true"));
   // Un TROU dans un tableau de la page HÉRITE de l'accesseur : [[Get]] de la norme l'appelle.
-  CHECK_EQ(ev(vm, u"JSON.stringify([, 1]) + appels"), std::string("[\"P0\",1]1"));
+  CHECK_EQ(ev(vm, u"J.stringify([, 1]) + appels"), std::string("[\"P0\",1]1"));
 }
 
 // %JsonParse polle : un texte de 4 Mi unités rend la main à un arrêt, la reprise
@@ -207,6 +266,12 @@ TEST(web_js_json_parse_of_a_long_text_yields_to_a_stop) {
   const Completion f = vm.resume(suite2);
   REQUIRE(f.kind == Completion::Kind::Normal);
   CHECK_EQ(f.value.as_number(), 4194312.0);   // les deux `"` intérieurs échappés, plus les deux de la citation
+  // I1 de la revue (ronde 1) : la garde Str::kMaxLength de %JsonQuote. 4 Mi `"`
+  // s'écrivent en 8 Mi + 2 unités : RangeError ; 4 Mi - 1 tombent EXACTEMENT sur la
+  // limite (2 × 4194303 + 2 = 8388608).
+  REQUIRE(ev(vm, u"s = null; var q = '\"'; while (q.length < 4194304) q += q; q.length") == "4194304");
+  CHECK_EQ(ev_err(vm, u"JSON.stringify(q)").rfind("RangeError", 0), 0u);
+  CHECK_EQ(ev(vm, u"JSON.stringify(q.substring(0, 4194303)).length"), std::string("8388608"));
 }
 
 TEST(web_js_json_survives_the_gc_torture) {

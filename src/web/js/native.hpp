@@ -176,7 +176,7 @@ enum class NativeId : uint16_t {
   IntrNewError,                  // %NewError(genre)
   IntrDefineData,                // %DefineData(o, nom, v, drapeaux)
   // --- 12b : les descripteurs et les habillages ---
-  IntrDefineOwn,                 // %DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable)
+  IntrDefineOwn,                 // %DefineOwn(O, P, champs, valeur, ecrivable, getter, setter, enumerable, configurable, jeter)
   IntrGetOwnPropDesc,            // %GetOwnPropDesc(O, P)
   IntrObjectCreate,              // %ObjectCreate(proto)
   IntrOwnEnumerableKeys,         // %OwnEnumerableKeys(o)
@@ -570,7 +570,7 @@ inline constexpr NativeEntry kNatives[] = {
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   // --- 12b. Aucune conversion : l'amorce passe des valeurs déjà au bon type
   // (%ToString, `!!`, un littéral) ; un type faux est un défaut de l'amorce, nommé. ---
-  {NativeId::IntrDefineOwn, Porteur::Intrinseque, u"DefineOwn", intr_define_own, nullptr, 9,
+  {NativeId::IntrDefineOwn, Porteur::Intrinseque, u"DefineOwn", intr_define_own, nullptr, 10,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},
   {NativeId::IntrGetOwnPropDesc, Porteur::Intrinseque, u"GetOwnPropDesc", intr_get_own_prop_desc, nullptr, 2,
    Verif::Aucune, Coerce::None, {}, Coerce::None, true, Porteur::Aucun},

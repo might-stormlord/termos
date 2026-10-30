@@ -245,8 +245,15 @@ TEST(web_js_object_an_object_argument_is_converted_once_by_the_dispatcher) {
     h.set_gc_stress_for_tests(true);
     Vm vm(h);
     // L'amorce collecte DANS le constructeur (125 fois sous torture, 12a) : seul l'écart compte.
+    // 10 tours et non 200 (revue de 13) : sous la torture, en Debug ASan, 200 tours
+    // coûtaient ~18 s (~40 collectes par tour) ; chaque tour exerce la même fenêtre
+    // de conversion sous collecte, et une double conversion donnerait calls = 2 × ok.
+    const std::u16string dix =
+        u"var calls = 0, ok = 0; for (var i = 0; i < 10; i++)"
+        u" if (({ab: 1}).hasOwnProperty({ toString: function(){ calls++; return 'ab' } })) ok++;"
+        u" '' + ok + ',' + calls";
     const size_t apres_amorce = h.collections_for_tests();
-    CHECK_EQ(ev(vm, src), std::string("200,200"));
+    CHECK_EQ(ev(vm, dix), std::string("10,10"));
     CHECK(h.collections_for_tests() - apres_amorce > 100);
   }
   {
