@@ -5,6 +5,13 @@
 // `void 0`. Une seule IIFE : aucune `var` de tête ne fuit dans le global.
 #include "web/js/bootstrap.hpp"
 
+#include <cassert>
+#include <memory>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
 namespace sshos::web::js {
 namespace {
 inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
@@ -575,10 +582,115 @@ inline constexpr std::u16string_view kSourceAmorce = uR"js((function () {
     return reduire(%ToObject(this), callbackfn, arguments.length, initialValue, -1, 'reduceRight');
   }, 1);
 })();)js";
+
+// L'IMAGE D'AMORCE (12a, étape 8 ; déclenchée en 12c : la compilation de la
+// source dépassait 2 ms en Release). La source se compile UNE fois par processus,
+// dans un tas temporaire, et le résultat est recopié HORS du tas : du code, des
+// nombres, des textes. Chaque Vm SCELLE ensuite l'image dans son propre tas
+// (seal_bootstrap) : internement des noms, chaînes de contenu, new_chunk.
+BootstrapImage produire_image() {
+  BootstrapImage img;
+  Heap h;
+  Interrupt in;   // sans source : rien ne l'arrête
+  Chunk* c = Compiler::compile(h, kSourceAmorce, CompileMode::Bootstrap, in, img.erreur);
+  if (c == nullptr) return img;   // un DÉFAUT DE CONSTRUCTION : chaque Vm fera naufrage
+  img.code = c->code;
+  img.constantes.reserve(c->constantes.size());
+  for (const Value& v : c->constantes) {
+    if (v.is_number()) {
+      img.constantes.push_back({v.as_number(), false});
+    } else {
+      assert(v.is_string() && "une constante d'amorce est un nombre ou une chaîne");
+      img.constantes.push_back({std::u16string(v.as_str()->view()), v.as_str()->interned()});
+    }
+  }
+  const auto texte = [](const Str* s) {
+    assert(s->interned() && "un nom de gabarit est interné");
+    return std::u16string(s->view());
+  };
+  img.gabarits.reserve(c->gabarits.size());
+  for (const FunctionTemplate& g : c->gabarits) {
+    BootstrapImage::Gabarit x;
+    x.entree = g.entree;
+    if (g.nom != nullptr) x.nom = texte(g.nom);
+    for (const Str* p : g.parametres) x.parametres.push_back(texte(p));
+    for (const Str* v : g.vars) x.vars.push_back(texte(v));
+    x.fonctions = g.fonctions;
+    x.flags = g.flags;
+    x.ligne = g.ligne;
+    img.gabarits.push_back(std::move(x));
+  }
+  img.lignes = c->lignes;
+  img.noms_appeles = c->noms_appeles;
+  img.motifs.reserve(c->motifs.size());
+  for (const auto& m : c->motifs) img.motifs.push_back(*m);   // RegexProgram : des vecteurs et un texte, copiable
+  img.valide = true;
+  return img;
+}
+
 }  // namespace
 
+const BootstrapImage& bootstrap_image() {
+  static const BootstrapImage image = produire_image();
+  return image;
+}
+
+Chunk* seal_bootstrap(Heap& h, const BootstrapImage& image) {
+  if (!image.valide) return nullptr;
+  std::vector<Value> constantes;
+  constantes.reserve(image.constantes.size());
+  for (const BootstrapImage::Constante& k : image.constantes) {
+    if (const double* d = std::get_if<double>(&k.valeur)) {
+      constantes.push_back(Value::number(*d));
+      continue;
+    }
+    const std::u16string& t = std::get<std::u16string>(k.valeur);
+    Str* x = k.nom ? h.intern(t) : h.new_string(t);
+    if (x == nullptr) return nullptr;
+    constantes.push_back(Value::string(x));
+  }
+  std::vector<FunctionTemplate> gabarits;
+  gabarits.reserve(image.gabarits.size());
+  for (const BootstrapImage::Gabarit& g : image.gabarits) {
+    FunctionTemplate x;
+    x.entree = g.entree;
+    if (g.nom.has_value() && (x.nom = h.intern(*g.nom)) == nullptr) return nullptr;
+    for (const std::u16string& p : g.parametres) {
+      Str* n = h.intern(p);
+      if (n == nullptr) return nullptr;
+      x.parametres.push_back(n);
+    }
+    for (const std::u16string& v : g.vars) {
+      Str* n = h.intern(v);
+      if (n == nullptr) return nullptr;
+      x.vars.push_back(n);
+    }
+    x.fonctions = g.fonctions;
+    x.flags = g.flags;
+    x.ligne = g.ligne;
+    gabarits.push_back(std::move(x));
+  }
+  std::vector<std::unique_ptr<RegexProgram>> motifs;
+  motifs.reserve(image.motifs.size());
+  for (const RegexProgram& m : image.motifs) motifs.push_back(std::make_unique<RegexProgram>(m));
+  return h.new_chunk(image.code, std::move(constantes), std::move(gabarits), image.lignes, image.noms_appeles,
+                     std::move(motifs));
+}
+
 Chunk* compile_bootstrap(Heap& h, Interrupt& in, CompileError& err) {
-  return Compiler::compile(h, kSourceAmorce, CompileMode::Bootstrap, in, err);
+  (void)in;   // l'image se compile une fois, sans source d'arrêt (bootstrap.hpp)
+  err = CompileError{};
+  const BootstrapImage& image = bootstrap_image();
+  if (!image.valide) {
+    err = image.erreur;
+    return nullptr;
+  }
+  Chunk* c = seal_bootstrap(h, image);
+  if (c == nullptr) {
+    err.message = u"amorce : le tas est plein au scellement";
+    err.heap = true;
+  }
+  return c;
 }
 
 }  // namespace sshos::web::js

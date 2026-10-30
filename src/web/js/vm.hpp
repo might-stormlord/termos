@@ -77,17 +77,20 @@ class Vm final : public RootSource {
 
   // Les deux créent le global et les intrinsèques, s'enregistrent comme
   // RootSource, puis exécutent l'AMORCE (§12.3).
-  // COMPILE SA PROPRE AMORCE (commodité des tests : `Heap h; Vm vm(h);`). Une
-  // amorce qui ne compile pas, ou qui lève en s'exécutant : naufrage_ -- tout
-  // eval() avorte (un défaut de construction, jamais une rangée de page).
+  // SCELLE SA PROPRE AMORCE (commodité des tests : `Heap h; Vm vm(h);`) :
+  // compile_bootstrap, c'est-à-dire l'IMAGE du processus (bootstrap.hpp, compilée
+  // une fois) scellée dans CE tas. Une amorce qui ne compile pas, un tas qui n'a
+  // pas la place du scellement, ou une amorce qui lève en s'exécutant : naufrage_
+  // -- tout eval() avorte (un défaut de construction, jamais une rangée de page).
   explicit Vm(Heap& h);
-  // INSTANCIE L'AMORCE PARTAGÉE : exécute `amorce` (un Chunk compilé par
-  // compile_bootstrap SUR CE TAS) une fois, avec SA chaîne de portée -- le
+  // INSTANCIE L'AMORCE PARTAGÉE : exécute `amorce` (un Chunk scellé par
+  // compile_bootstrap ou seal_bootstrap SUR CE TAS) une fois, avec SA chaîne de portée -- le
   // bytecode est partageable, les fermetures ne le sont pas (§12.3).
   // ⚠️ ORPHELINE DÉCLARÉE : son appelant de production est bind::WindowHeap
   // (phase C) ; retirer cette mention à son arrivée. D'ici là, seuls les tests.
   // ⚠️ LE CONTRAT D'ENRACINEMENT DU CHUNK PARTAGÉ : une Vm vivante le tient
-  // (amorce_, TRACÉ) -- et PERSONNE d'autre. Entre compile_bootstrap() et la
+  // (amorce_, TRACÉ) -- et PERSONNE d'autre (l'IMAGE, hors du tas, ne tient
+  // aucun Chunk : re-sceller en refait un). Entre compile_bootstrap() et la
   // première Vm, et chaque fois qu'aucune Vm vivante de ce tas ne le tient, il
   // n'est enraciné par rien : une collecte au repos le libère, et la Vm suivante
   // exécuterait un Chunk détruit. L'APPELANT qui garde l'amorce pour plusieurs

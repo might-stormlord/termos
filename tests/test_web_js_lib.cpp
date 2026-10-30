@@ -718,6 +718,66 @@ TEST(web_js_a_faulty_bootstrap_is_a_construction_defect) {
   CHECK_EQ(ev(leve, u"1"), std::string("ABORT"));
   Vm absente(h, nullptr);
   CHECK_EQ(ev(absente, u"1"), std::string("ABORT"));
+  // L'IMAGE (12c) : une image NON VALIDE (la source n'a pas compilé) ne se scelle
+  // pas -- compile_bootstrap rend alors nullptr, et Vm(h) fait naufrage par la
+  // même branche que `absente` ci-dessus.
+  CHECK(seal_bootstrap(h, BootstrapImage{}) == nullptr);
+}
+
+// L'IMAGE D'AMORCE (12a étape 8, déclenchée en 12c par la règle 12a-8) : produite
+// UNE fois par processus, scellée dans chaque tas. Deux tas, deux Chunk scellés,
+// le MÊME bytecode ; les noms internés, le contenu non (§7.1), comme la compilation.
+TEST(web_js_two_heaps_seal_the_same_bootstrap_image) {
+  const BootstrapImage& image = bootstrap_image();
+  REQUIRE(image.valide);
+  CHECK(&image == &bootstrap_image());
+  Heap h1, h2;
+  Chunk* a = seal_bootstrap(h1, image);
+  Chunk* b = seal_bootstrap(h2, image);
+  REQUIRE(a != nullptr && b != nullptr);
+  CHECK(disassemble_for_tests(*a) == disassemble_for_tests(*b));
+  CHECK(disassemble_for_tests(*a).size() > 10000);
+  size_t noms = 0, contenus = 0;
+  for (const Value& v : a->constantes)
+    if (v.is_string()) ++(v.as_str()->interned() ? noms : contenus);
+  CHECK(noms > 0 && contenus > 0);
+  CHECK_EQ(a->gabarits.size(), image.gabarits.size());
+  CHECK_EQ(a->motifs.size(), image.motifs.size());
+  CHECK_EQ(a->noms_appeles.size(), image.noms_appeles.size());
+  // Le bytecode SCELLÉ est celui d'une compilation directe de la même source :
+  // celle de l'image (deux Vm, l'une par Vm(h), l'autre par le Chunk d'un autre
+  // scellement, se comportent pareil sur l'intégrée la plus récente).
+  Heap h3;
+  Interrupt in;
+  CompileError err;
+  Chunk* c = compile_bootstrap(h3, in, err);
+  REQUIRE(c != nullptr);
+  Vm v(h3, c);
+  CHECK_EQ(ev(v, u"[3, 1, 2].sort().join('') + typeof RegExp.prototype.exec"), std::string("123function"));
+}
+
+// LE PLAFOND DU TAS REFUSE LE SCELLEMENT : nullptr, rien de retenu ; et une Vm dont
+// le tas a la place de construire() mais PAS de l'amorce fait NAUFRAGE -- tout
+// eval() avorte, jamais une rangée de page (§12.3).
+TEST(web_js_a_heap_cap_refuses_to_seal_the_bootstrap) {
+  const BootstrapImage& image = bootstrap_image();
+  Heap mesure;
+  const size_t vide = mesure.live_bytes_for_tests();
+  REQUIRE(seal_bootstrap(mesure, image) != nullptr);
+  const size_t besoin = mesure.live_bytes_for_tests() - vide;
+  CHECK(besoin > 10000);
+  Heap petit(besoin / 2);
+  CHECK(seal_bootstrap(petit, image) == nullptr);
+  // construire() seul : Vm(h, nullptr) bâtit tout sauf l'amorce.
+  Heap h0;
+  { Vm sans(h0, nullptr); }
+  const size_t base = h0.live_bytes_for_tests();
+  Heap h(base + besoin / 2);
+  Vm vm(h);
+  CHECK_EQ(ev(vm, u"1"), std::string("ABORT"));
+  Heap large(base + 64u * besoin);
+  Vm entiere(large);
+  CHECK_EQ(ev(entiere, u"[1, 2].length"), std::string("2"));
 }
 
 // SANS NOM DANS LA TABLE LATÉRALE, LE MESSAGE DE LA PHASE A : la recherche par pc

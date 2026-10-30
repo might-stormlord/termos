@@ -110,7 +110,9 @@ std::string charge_machine() {
 }
 }  // namespace
 
-// R3 (12a) : LE COÛT DE L'AMORCE, que CHAQUE Vm paie -- compile_bootstrap seul,
+// R3 (12a) : LE COÛT DE L'AMORCE, que CHAQUE Vm paie -- compile_bootstrap seul
+// (depuis 12c : le SCELLEMENT de l'image, compilée une fois par processus -- la
+// règle ci-dessous s'est déclenchée en 12c, à 2,2-2,5 ms),
 // puis `Vm vm(h)` entier (construction, compilation, exécution de l'amorce).
 // Protocole du §16.2 : dix passes, min ET max SÉPARÉS, la charge consignée.
 // En Release ET en Debug (dix passes : la mesure est courte). Il imprime, il
