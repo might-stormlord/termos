@@ -336,7 +336,7 @@ void Compilation::juger_refs_amorce() {
     return std::find(v.begin(), v.end(), n) != v.end();
   };
   for (const RefAmorce& r : refs_amorce_) {
-    bool resolu = r.gabarit != 0 && contient(r.visibles, r.nom);
+    bool resolu = contient(r.visibles, r.nom);   // vide au programme de tête (noter_ref_amorce)
     for (uint32_t g = r.gabarit; !resolu && g != 0 && g < parent_amorce_.size(); g = parent_amorce_[g]) {
       if (declare_dans(g, r.nom)) resolu = true;
       else if (parent_amorce_[g] != 0 && contient(visibles_amorce_[g], r.nom)) resolu = true;
