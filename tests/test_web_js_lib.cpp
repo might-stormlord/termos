@@ -909,6 +909,8 @@ TEST(web_js_define_property_on_length_indices_arguments_and_string_boxes) {
   CHECK_EQ(ev(vm, u"var s2 = new String('ab'); Object.defineProperty(s2, 0, {value: 'a'}); Object.defineProperty(s2, 'length', {value: 2});"
                   u" var e = Object.getOwnPropertyDescriptor(s2, 1); '' + e.value + e.writable + e.enumerable + e.configurable"),
            std::string("bfalsetruefalse"));
+  // §8.12.9 étape 6 : rien n'est écrit -- aucune propriété réelle ne double une virtuelle (node : 3).
+  CHECK_EQ(ev(vm, u"'' + Object.getOwnPropertyNames(s2).length"), std::string("3"));
   CHECK_EQ(ev(vm, u"Object.defineProperty(new String('ab'), 'length', {value: 3})"), std::string("THROW"));
   CHECK_EQ(ev(vm, u"var l = Object.getOwnPropertyDescriptor([1,2], 'length'); '' + l.value + l.writable + l.enumerable + l.configurable"),
            std::string("2truefalsefalse"));

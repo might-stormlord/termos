@@ -499,14 +499,13 @@ Completion definir_dans_tableau(Vm& vm, Arr* a, Str* cle, const Descripteur& d) 
       if (static_cast<double>(n) != x) return native_throw(vm, ErrorKind::RangeError, u"longueur de tableau invalide");
       nd.valeur = Value::number(n);
     }
-    // Étapes 3.h-i : `writable: false` en même temps qu'une troncature est
-    // DIFFÉRÉ après les suppressions -- validé ici comme s'il était vrai.
+    // Étapes 3.g-j : une troncature d'une `length` non inscriptible est rejetée --
+    // valider() le fait (10.a.ii : la valeur change) ; `writable: false` en même
+    // temps qu'une troncature est DIFFÉRÉ après les suppressions (3.h-i, 3.m) --
+    // le valider vrai ou faux revient au même (10.a ne regarde qu'une `length`
+    // déjà non inscriptible), seul l'ORDRE des écritures compte, ci-dessous.
     const bool tronque = (d.champs & kChValeur) && n < ancienne;
     const bool fige = (d.champs & kChEcrivable) && !d.ecrivable;
-    if (tronque) {
-      if (!longueur_ecrivable) return rejet_selon(vm, c, cle);                                     // 3.g
-      if (fige) nd.ecrivable = true;
-    }
     const Verdict v = valider(c, nd, a->extensible());
     if (v == Verdict::Rejet) return rejet_selon(vm, c, cle);
     if (v == Verdict::Rien) return native_value(Value::undefined());
